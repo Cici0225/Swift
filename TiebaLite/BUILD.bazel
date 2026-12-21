@@ -12,11 +12,11 @@ exports_files([
 
 swift_library(
     name = "tiebalite_lib",
-    srcs = ["AppDelegate.swift"],
+    srcs = ["AppDelegate.swift", "PlatformShell.swift"],
     features = ["swift.enable_v6"],
     # Xcode build uses PRODUCT_MODULE_NAME = tiebalite (see $(PRODUCT_MODULE_NAME) in Info.plist).
     module_name = "tiebalite",
-    deps = ["//Sources/TiebaNative:TiebaNative"],
+    deps = ["//Sources/TiebaNative:TiebaNative", "//Modules/Zhihu:ZhihuModule", "//Modules/Weibo:WeiboModule"],
 )
 
 # 图标按部署底线二选一（rules_apple/actool.bzl 的硬规矩）：≥26 可以用 Icon Composer 的

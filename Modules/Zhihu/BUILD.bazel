@@ -1,0 +1,18 @@
+load("@rules_swift//swift:swift_library.bzl", "swift_library")
+
+package(default_visibility = ["//visibility:public"])
+
+swift_library(
+    name = "ZhihuModule",
+    srcs = glob(["ZhihuPlusPlus/**/*.swift"]),
+    features = ["swift.enable_v6"],
+    module_name = "ZhihuModule",
+)
+
+filegroup(
+    name = "zhihu_resources",
+    srcs = glob([
+        "ZhihuPlusPlus/Assets.xcassets/**",
+        "ZhihuPlusPlus/Resources/**",
+    ], exclude = ["ZhihuPlusPlus/Assets.xcassets/AppIcon.appiconset/**"]),
+)

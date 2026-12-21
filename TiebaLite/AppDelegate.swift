@@ -39,7 +39,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UIWindowSceneDelegate {
 
     let window = UIWindow(windowScene: windowScene)
     self.window = window
-    TiebaNavigator.shared.install(in: window)
+    let tiebaRoot = TiebaNavigator.shared.install(in: window)
+    window.rootViewController = PlatformShellViewController(tiebaRoot: tiebaRoot)
     // 纯原生启动路径（主题/启动图/偏好下发）。必须早于 makeKeyAndVisible：
     // 启动图要在首帧前就位。
     TiebaAppBootstrap.shared.start(in: window)

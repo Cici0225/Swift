@@ -21,13 +21,13 @@ ios_application(
         "ipad",
     ],
     infoplists = ["//TiebaLite:app_info_plist"],
-    minimum_os_version = "17.0",
+    minimum_os_version = "26.0",
     # Unset unless --config=device (or --define=apple.device_signing=1) is passed.
     provisioning_profile = select({
         "//TiebaLite:device_signing": "//Signing:profile_app",
         "//conditions:default": None,
     }),
-    resources = ["//TiebaLite:app_resources"],
+    resources = ["//TiebaLite:app_resources", "//Modules/Zhihu:zhihu_resources", "//Modules/Weibo:weibo_resources"],
     # 不把 workspace 状态/git 版本烙进产物：AppleBundle 的 stamp 默认 -1（跟随 --stamp），
     # 显式写 0 可让 action 结果在换机器/换 commit 时照样命中缓存（本仓 Info.plist 里的版本号
     # 是静态值，没有 stamping 依赖）。
