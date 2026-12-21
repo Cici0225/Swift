@@ -13,3 +13,4 @@
 > CI run #11 同样排队 15 分钟被取消，再次触发。
 
 <!-- CI retrigger 2026-12-22 -->
+<!-- CI retrigger 2 -->
