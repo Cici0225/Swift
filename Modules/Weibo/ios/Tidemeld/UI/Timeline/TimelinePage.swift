@@ -18,27 +18,11 @@ struct TimelinePage: View {
 }
 
 /// Home's navigation controls are attached to the TabView by HomeTabs.
+/// 壳模式下信息流由壳平台菜单决定（WeiboEntry.setFeed），这里不再放
+/// 信息流选择菜单，只保留账号 / 发微博按钮。
 struct TimelineToolbar: ToolbarContent {
     @Environment(AppGraph.self) private var graph
     var body: some ToolbarContent {
-        ToolbarItem(placement: .principal) {
-            Menu {
-                Picker(
-                    "信息流",
-                    selection: Binding(
-                        get: { graph.settings.settings.feedSelection },
-                        set: { choice in graph.settings.update { $0.feedSelection = choice } })
-                ) {
-                    ForEach(FeedSelection.allCases) { Text($0.label).tag($0) }
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Text(graph.settings.settings.feedSelection.label).font(.headline)
-                    Image(systemName: "chevron.down").font(.caption)
-                }
-            }
-            .accessibilityLabel("选择信息流")
-        }
         ToolbarItem(placement: .topBarLeading) {
             Button("账号管理", systemImage: "person") { graph.router.push(.accounts) }
                 .labelStyle(.iconOnly)

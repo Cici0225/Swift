@@ -1,0 +1,175 @@
+# Swift 三合一 XcodeGen 工程（全 SwiftUI 壳 + 三个 framework 模块）。
+# 生成：xcodegen generate --spec project.yml（或 bash scripts/build-ipa.sh）
+# 最低 iOS 26；未签名 IPA 由 scripts/build-ipa.sh 打到 build/prebuilt.ipa。
+name: Swift
+options:
+  minimumXcodeGenVersion: 2.46.0
+  bundleIdPrefix: com.cici0225
+  developmentLanguage: zh-Hans
+  createIntermediateGroups: true
+  deploymentTarget:
+    iOS: "26.0"
+configs:
+  Debug: debug
+  Release: release
+packages:
+  # TiebaPure 的 protobuf 运行时（与上游锁定版本一致）。
+  SwiftProtobuf:
+    url: https://github.com/apple/swift-protobuf
+    exactVersion: 1.38.1
+settings:
+  base:
+    IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    SWIFT_VERSION: "5.0"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  TiebaModule:
+    type: framework
+    platform: iOS
+    sources:
+      - path: Modules/Tieba/TiebaPure
+        excludes:
+          # App 图标不用（壳用 App/AppIcon.icon）；Info.plist 由
+          # GENERATE_INFOPLIST_FILE 生成，避免与源文件冲突。
+          - Resources/Assets.xcassets/AppIcon.appiconset
+          - Resources/Info.plist
+      - path: Modules/Tieba/TiebaEntry.swift
+      # 许可证随 framework 分发：App 包根目录只能有一份 LICENSE
+      # （微博 About 页按 Bundle.main/LICENSE 读取），贴吧/知乎的
+      # LICENSE 分别放进各自 framework，避免资源重名冲突。
+      - path: Modules/Tieba/LICENSE
+        buildPhase: resources
+      - path: Modules/Tieba/LICENSES
+        buildPhase: resources
+    dependencies:
+      - package: SwiftProtobuf
+        product: SwiftProtobuf
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.cici0225.swift.tieba
+        PRODUCT_NAME: TiebaModule
+        DEFINES_MODULE: YES
+        GENERATE_INFOPLIST_FILE: YES
+        SKIP_INSTALL: YES
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @loader_path/Frameworks"
+  ZhihuModule:
+    type: framework
+    platform: iOS
+    sources:
+      - path: Modules/Zhihu/ZhihuPlusPlus
+        excludes:
+          # Assets.xcassets（AccentColor）放 App resources（见 Swift target），
+          # framework 里再放一份会与 App 的同名 catalog 重复编译。
+          - Assets.xcassets
+          # 表情 PNG/映射表按 Bundle.main 读取，放 App resources 平铺。
+          - Resources/Emojis
+      - path: Modules/Zhihu/LICENSE
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.cici0225.swift.zhihu
+        PRODUCT_NAME: ZhihuModule
+        DEFINES_MODULE: YES
+        GENERATE_INFOPLIST_FILE: YES
+        SKIP_INSTALL: YES
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @loader_path/Frameworks"
+  WeiboModule:
+    type: framework
+    platform: iOS
+    sources:
+      - path: Modules/Weibo/ios/Tidemeld
+        excludes:
+          # Assets.xcassets（PlatformWeibo/PlatformX）放 App resources，
+          # Image("PlatformWeibo") 按主包读取；AppIcon 不用。
+          - Resources/Assets.xcassets
+          - Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.cici0225.swift.weibo
+        PRODUCT_NAME: WeiboModule
+        DEFINES_MODULE: YES
+        GENERATE_INFOPLIST_FILE: YES
+        SKIP_INSTALL: YES
+        # 微博上游工程为 Swift 6 语言模式，其余模块 Swift 5。
+        SWIFT_VERSION: "6.0"
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @loader_path/Frameworks"
+  Swift:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+        excludes:
+          - AppIcon.icon
+      # 图标：Icon Composer .icon（由集成者从 TiebaLite/AppIcon.icon 移入）。
+      - path: App/AppIcon.icon
+        buildPhase: resources
+      # 知乎 Assets（AccentColor；AppIcon.appiconset 排除）。
+      # 与微博 Assets.xcassets 同名 catalog 并存，actool 合并编译，
+      # 两边资产名（AccentColor / PlatformWeibo / PlatformX）不冲突。
+      - path: Modules/Zhihu/ZhihuPlusPlus/Assets.xcassets
+        buildPhase: resources
+        excludes:
+          - AppIcon.appiconset
+      - path: Modules/Weibo/ios/Tidemeld/Resources/Assets.xcassets
+        buildPhase: resources
+        excludes:
+          - AppIcon.appiconset
+      # 知乎评论表情：56 PNG + emoji_mapping.json 平铺到包根目录
+      # （CommentEmoji 按 Bundle.main / UIImage(named:) 读取）。
+      # PNG 不入仓，构建前由 scripts/fetch-assets.sh 拉取。
+      - path: Modules/Zhihu/ZhihuPlusPlus/Resources/Emojis
+        buildPhase: resources
+      # 微博/X 运行时资源（均按 Bundle.main 读取）。
+      - path: Modules/Weibo/protocol/x-web.json
+        buildPhase: resources
+      - path: Modules/Weibo/LICENSE
+        buildPhase: resources
+      - path: Modules/Weibo/docs/PRIVACY.md
+        buildPhase: resources
+      - path: Modules/Weibo/docs/TERMS.md
+        buildPhase: resources
+    dependencies:
+      - target: TiebaModule
+        embed: true
+      - target: ZhihuModule
+        embed: true
+      - target: WeiboModule
+        embed: true
+      # SwiftProtobuf 若解析为动态库需随 App 嵌入；静态时此项无产物。
+      - package: SwiftProtobuf
+        product: SwiftProtobuf
+        embed: true
+    settings:
+      base:
+        # 新基底新 bundle id：三平台重新登录，旧 TiebaLite 数据不迁移。
+        PRODUCT_BUNDLE_IDENTIFIER: com.cici0225.swift
+        PRODUCT_NAME: Swift
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Swift
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UIApplicationSupportsMultipleScenes: NO
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.social-networking
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
+        # 视频画中画/后台播放（微博 Info.plist 原有声明）。
+        INFOPLIST_KEY_UIBackgroundModes: audio
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: 用于将图片保存到相册
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: 用于选择要发布的图片
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: 用于录制语音
+        CODE_SIGN_STYLE: Automatic
+schemes:
+  Swift:
+    build:
+      targets:
+        Swift: all
+    run:
+      config: Debug
+    archive:
+      config: Release

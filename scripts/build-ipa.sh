@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# XcodeGen + xcodebuild 构建未签名真机 IPA -> build/prebuilt.ipa
+# 供 SideStore / AltStore 重签侧载；不需要 Apple 账号或任何 secret。
+#
+# 前置：先跑 scripts/fetch-assets.sh 拉知乎表情 PNG（本脚本只警告不拉取，
+# 避免与 fetch-assets.sh 互相递归调用）。
+# 环境变量：CONFIGURATION=Release|Debug（默认 Release）。
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+ROOT="$PWD"
+CONFIGURATION="${CONFIGURATION:-Release}"
+DERIVED_DATA=build/DerivedData
+PRODUCTS="$DERIVED_DATA/Build/Products/${CONFIGURATION}-iphoneos"
+APP_PATH="$PRODUCTS/Swift.app"
+IPA_PATH=build/prebuilt.ipa
+
+echo "== toolchain =="
+xcodebuild -version
+swift --version || true
+
+if ! command -v xcodegen >/dev/null 2>&1; then
+  echo "xcodegen not found, installing via brew..."
+  brew install xcodegen
+fi
+xcodegen --version
+
+emoji_count=$(ls Modules/Zhihu/ZhihuPlusPlus/Resources/Emojis/*.png 2>/dev/null | wc -l | tr -d ' ')
+if [ "$emoji_count" != "56" ]; then
+  echo "::warning::知乎表情 PNG 为 $emoji_count/56，请先跑 scripts/fetch-assets.sh（缺失时评论表情不显示）"
+fi
+if [ ! -d App/AppIcon.icon ]; then
+  echo "::error::App/AppIcon.icon 不存在（应由集成者从 TiebaLite/AppIcon.icon 移入）" >&2
+  exit 1
+fi
+
+echo "== xcodegen generate =="
+xcodegen generate --spec project.yml
+
+echo "== xcodebuild ($CONFIGURATION, unsigned) =="
+xcodebuild \
+  -project Swift.xcodeproj \
+  -scheme Swift \
+  -configuration "$CONFIGURATION" \
+  -destination 'generic/platform=iOS' \
+  -derivedDataPath "$DERIVED_DATA" \
+  CODE_SIGNING_ALLOWED=NO \
+  CODE_SIGNING_REQUIRED=NO \
+  CODE_SIGN_IDENTITY= \
+  build
+
+if [ ! -d "$APP_PATH" ]; then
+  echo "::error::构建产物不存在: $APP_PATH" >&2
+  ls -la "$PRODUCTS" || true
+  exit 1
+fi
+
+echo "== package $IPA_PATH =="
+echo "MinimumOSVersion: $(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP_PATH/Info.plist" 2>/dev/null || echo unknown)"
+echo "BundleIdentifier: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist" 2>/dev/null || echo unknown)"
+ls "$APP_PATH/Frameworks" 2>/dev/null || echo "(no Frameworks dir)"
+
+staging=$(mktemp -d)
+trap 'rm -rf "$staging"' EXIT
+mkdir -p "$staging/Payload" build
+cp -R "$APP_PATH" "$staging/Payload/Swift.app"
+rm -f "$IPA_PATH"
+if command -v ditto >/dev/null 2>&1; then
+  (cd "$staging" && ditto -c -k --sequesterRsrc Payload "$ROOT/$IPA_PATH")
+else
+  (cd "$staging" && zip -qry "$ROOT/$IPA_PATH" Payload)
+fi
+
+echo "built: $IPA_PATH ($(wc -c <"$IPA_PATH" | tr -d ' ') bytes)"
+unzip -l "$IPA_PATH" | head -30

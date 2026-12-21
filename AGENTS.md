@@ -9,11 +9,14 @@ Swift 是贴吧 + 知乎 + 微博/X 三合一 iOS 客户端（自用侧载，不
 - 顶栏平台菜单：聚合 / 微博 / 贴吧 / 知乎 / X；聚合流不含 X（X 需梯子）。
 - 图标：原版雨燕轮廓三色渐变（蓝翼→珊瑚身→青尾，纯白底，液态玻璃质感）。
 
-## 架构边界
-- 壳层 = TiebaLite（UIKit/Bazel）：顶栏、底栏玻璃胶囊、平台切换、转场、主题。
-- 模块层：Modules/Zhihu（知乎++）、Modules/Weibo（Tidemeld iOS，含 X），SwiftUI 页面经 UIHostingController 嵌入。
-- 只动壳层与模块衔接，不改贴吧功能模块内部；不新增自动化操作（不自动发帖/点赞/抢票等），写操作保持用户点击触发。
-- 三平台登录态各自独立存储，互不干扰；账号统一管理放 M4。
+## 架构边界（2026-12-21 换基底）
+- 全 SwiftUI + XcodeGen。壳层 App/：顶栏五项菜单、统一底栏（首页/关注/我的/搜索）、
+  聚合流、共用「我的」页、主题跟随系统。
+- 模块层 framework：Modules/Tieba（TiebaPure）、Modules/Zhihu（知乎++）、
+  Modules/Weibo（Tidemeld iOS，含 X），经公开入口（TiebaEntry/ZhihuEntry/WeiboEntry）衔接。
+- 只动壳层与模块衔接，不改各平台功能内部；不新增自动化操作（不自动发帖/点赞等），
+  写操作保持用户点击触发；TiebaPure 发帖等实验功能有风控风险，默认不主动使用。
+- 三平台登录态各自独立存储，互不干扰。
 
 ## 分工与协作
 - Muse 主开发（建仓、架构、整合、聚合流、CI）；豆包审查补位（真机反馈、SwiftUI 复核、Apple 文档）。

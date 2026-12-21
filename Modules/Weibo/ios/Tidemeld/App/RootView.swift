@@ -16,6 +16,8 @@ struct RootView: View {
             NavigationStack {
                 TermsPage { graph.settings.update { $0.acceptedTermsVersion = ContentTerms.version } }
             }
+            // 条款页阶段壳栏不显示。
+            .onAppear { WeiboEntry.notifyChromeVisibility(false) }
             .tint(AppTheme.accent)
             .preferredColorScheme(graph.settings.settings.themeMode.colorScheme)
         } else {
@@ -52,8 +54,23 @@ struct RootView: View {
                 default: break
                 }
             }
+            // 壳栏可见性：当前页签栈为空（在根页）才显示，详情 push 时隐藏。
+            // onAppear 补初始值（也是壳切回本平台时的再同步）。
+            .onAppear {
+                WeiboEntry.notifyChromeVisibility(chromeVisible)
+                WeiboEntry.notifyUnread(graph.unread.state.any)
+            }
+            .onChange(of: chromeVisible) { _, visible in
+                WeiboEntry.notifyChromeVisibility(visible)
+            }
+            .onChange(of: graph.unread.state.any) { _, unread in
+                WeiboEntry.notifyUnread(unread)
+            }
     }
 
+    private var chromeVisible: Bool {
+        (graph.router.paths[graph.router.tab] ?? []).isEmpty
+    }
 }
 
 /// The home page owns both bars and their controls. TabView does not forward
@@ -83,6 +100,8 @@ private struct HomeTabs: View {
                 TabRoot(tab: .settings) { SettingsPage() }
             }
         }
+        // 壳模式：底栏由壳层提供，自带 TabView 底栏隐藏（本体保留）。
+        .toolbarVisibility(.hidden, for: .tabBar)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { homeToolbar }

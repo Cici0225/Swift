@@ -1,91 +1,60 @@
 import SwiftUI
 
-enum MainTab: String, CaseIterable, Hashable {
-    case home
-    case hot
-    case daily
-    case account
+/// 首页顶栏高度（不含状态栏），首页列表据此留出顶部空间。
+/// 顶栏只剩品牌字标 + 搜索框 + 设置一行，不再有「推荐 / 发现」分段。
+let homeHeaderHeight: CGFloat = 52
 
-    var title: String {
-        switch self {
-        case .home: return "首页"
-        case .hot: return "热榜"
-        case .daily: return "日报"
-        case .account: return "我的"
-        }
-    }
-
-    var icon: String {
-        switch self {
-        case .home: return "house"
-        case .hot: return "flame"
-        case .daily: return "newspaper"
-        case .account: return "person.crop.circle"
-        }
-    }
-}
-
-/// 主界面的横向页面。首页的「推荐」「发现」是两页，都归属底部的“首页” Tab，
-/// 所以在推荐上左滑先到发现，再左滑才到热榜，和知乎官方的嵌套滑动一致。
-enum MainPage: Hashable, CaseIterable {
-    case recommend
-    case discover
-    case hot
-    case daily
-    case account
-
-    var tab: MainTab {
-        switch self {
-        case .recommend, .discover: return .home
-        case .hot: return .hot
-        case .daily: return .daily
-        case .account: return .account
-        }
-    }
-
-    var source: RecommendationSource? {
-        switch self {
-        case .recommend: return .web
-        case .discover: return .android
-        default: return nil
-        }
-    }
-
-    static func page(for source: RecommendationSource) -> MainPage {
-        source == .web ? .recommend : .discover
-    }
-}
-
-/// 首页顶栏高度（不含状态栏），首页两页的列表据此留出顶部空间。
-let homeHeaderHeight: CGFloat = 92
-
-/// 主界面：各页横向排成可跟手翻页的容器，底部是自绘的悬浮 Tab 栏。
+/// 主界面：首页 / 关注 / 搜索 / 我的四页横向排成可跟手翻页的容器，
+/// 底栏由壳层绘制，本模块只经 `ZhihuShellController` 与壳层同步选中页与详情可见性。
 ///
 /// 系统 TabView 不支持左右滑动切换，所以改用分页 ScrollView 承载各页的导航栈。
-/// 进入详情页后禁用翻页并隐藏 Tab 栏，横向手势留给全屏右滑返回（见 `FullScreenSwipeBack`）。
+/// 进入详情页后禁用翻页，横向手势留给全屏右滑返回（见 `FullScreenSwipeBack`），
+/// 同时通知壳层收起底栏。
 struct MainTabView: View {
-    @AppStorage("selectedTab") private var selection: MainTab = .home
-    @Environment(AppSettings.self) private var settings
-    @State private var routers = Dictionary(uniqueKeysWithValues: MainPage.allCases.map { ($0, Router()) })
-    @State private var scrolledPage: MainPage?
-    /// 翻页进度（0 = 推荐页），驱动首页标签下划线和 Tab 栏高亮跟手移动。
+    let controller: ZhihuShellController
+    @State private var routers: [ZhihuShellTab: Router]
+    @State private var scrolledPage: ZhihuShellTab?
+    /// 翻页进度（0 = 首页），驱动首页顶栏随页面一起移出屏幕。
     @State private var pageProgress: CGFloat = 0
-    /// Tab 栏是否收起（进入详情页时）。单独用状态驱动并显式加动画：
-    /// 右滑返回时导航路径是在关闭了动画的事务里更新的，直接跟随路径会让 Tab 栏闪现。
-    @State private var barHidden = false
 
-    private var currentPage: MainPage { scrolledPage ?? initialPage }
-    private var initialPage: MainPage {
-        selection == .home ? MainPage.page(for: settings.recommendationSource) : MainPage.allCases.first { $0.tab == selection }!
+    init(controller: ZhihuShellController) {
+        self.controller = controller
+        let routers = Dictionary(uniqueKeysWithValues: ZhihuShellTab.allCases.map { ($0, Router()) })
+        _routers = State(initialValue: routers)
+        // 壳层可能预设了非首页的选中页，首帧就停在那一页，避免顶栏 / 页面闪现。
+        _scrolledPage = State(initialValue: controller.selected)
+        _pageProgress = State(initialValue: CGFloat(ZhihuShellTab.allCases.firstIndex(of: controller.selected) ?? 0))
+        // 壳层动作操作当前页的导航栈。闭包弱引用 controller，避免
+        // controller -> handler -> controller 的循环；routers 中的 Router 由闭包与视图共同持有。
+        controller.reselectHandler = { [weak controller] in
+            guard let controller, let router = routers[controller.selected] else { return }
+            // 在详情页时先回到根页面，已在根页面时滚回顶部。
+            if router.path.isEmpty {
+                router.scrollToTop()
+            } else {
+                router.popToRoot()
+            }
+        }
+        controller.openSettingsHandler = { [weak controller] in
+            guard let controller else { return }
+            routers[controller.selected]?.open(.settings)
+        }
+        controller.openRouteHandler = { [weak controller] route in
+            guard let controller, let router = routers[controller.selected] else { return false }
+            router.open(route)
+            return true
+        }
     }
+
+    private var currentPage: ZhihuShellTab { scrolledPage ?? controller.selected }
     private var isAtRoot: Bool { routers[currentPage]!.path.isEmpty }
-    private var homeAtRoot: Bool { routers[.recommend]!.path.isEmpty && routers[.discover]!.path.isEmpty }
+    private var homeAtRoot: Bool { routers[.home]!.path.isEmpty }
 
     var body: some View {
         GeometryReader { proxy in
             ScrollView(.horizontal) {
                 HStack(spacing: 0) {
-                    ForEach(MainPage.allCases, id: \.self) { page in
+                    ForEach(ZhihuShellTab.allCases, id: \.self) { page in
                         TabRoot(page: page, router: routers[page]!)
                             .containerRelativeFrame(.horizontal)
                             .id(page)
@@ -97,69 +66,53 @@ struct MainTabView: View {
             .scrollPosition(id: $scrolledPage)
             .scrollIndicators(.hidden)
             .scrollDisabled(!isAtRoot)
-            // 键盘让位由各页自己处理（见 `KeyboardAvoidance`），翻页容器和悬浮 Tab 栏保持不动。
+            // 键盘让位由各页自己处理（见 `KeyboardAvoidance`），翻页容器保持不动。
             .ignoresSafeArea(.keyboard)
             .modifier(PageProgressTracker(progress: $pageProgress))
             .overlay(alignment: .top) {
-                // 首页顶栏固定在推荐 / 发现两页上方；滑向热榜时随页面一起移出屏幕。
+                // 首页顶栏固定在首页上方；滑向其他页时随页面一起移出屏幕。
                 if homeAtRoot {
                     HomeHeader(
-                        progress: min(max(pageProgress, 0), 1),
-                        onSelect: { source in
-                            withAnimation(.snappy) { scrolledPage = MainPage.page(for: source) }
+                        onSearch: {
+                            withAnimation(.snappy) { controller.selected = .search }
                         },
-                        onOpen: { route in
-                            routers[currentPage.tab == .home ? currentPage : .recommend]!.open(route)
-                        }
+                        onOpenSettings: { controller.openSettings() }
                     )
-                    .offset(x: -max(0, pageProgress - 1) * proxy.size.width)
+                    .offset(x: -max(0, pageProgress) * proxy.size.width)
+                    .allowsHitTesting(currentPage == .home)
                     .transition(.opacity)
                 }
             }
-            .overlay(alignment: .bottom) {
-                // 推荐、发现两页都对应“首页” Tab，高亮在这两页之间保持不动。
-                MainTabBar(selection: selection, progress: max(0, pageProgress - 1)) { tab in
-                    if tab == selection {
-                        // 在详情页时先回到根页面，已在根页面时滚回顶部。
-                        let router = routers[currentPage]!
-                        if router.path.isEmpty {
-                            router.scrollToTop()
-                        } else {
-                            router.popToRoot()
-                        }
-                    } else {
-                        let target = tab == .home ? MainPage.page(for: settings.recommendationSource) : MainPage.allCases.first { $0.tab == tab }!
-                        withAnimation(.snappy) { scrolledPage = target }
-                    }
-                }
-                .offset(y: barHidden ? 120 : 0)
-                .opacity(barHidden ? 0 : 1)
-                .allowsHitTesting(!barHidden)
-            }
         }
         .onChange(of: isAtRoot) { _, atRoot in
-            // 推迟到下一轮主循环，脱离导航更新所在的“禁用动画”事务，动画才会生效。
+            // 推迟到下一轮主循环，脱离导航更新所在的“禁用动画”事务，
+            // 壳层底栏的收起 / 恢复动画才会生效。
             DispatchQueue.main.async {
-                withAnimation(atRoot ? .spring(duration: 0.4, bounce: 0.15) : .easeIn(duration: 0.2)) {
-                    barHidden = !atRoot
-                }
+                controller.onDetailVisibilityChanged?(!atRoot)
             }
         }
-        .onAppear {
-            let page = initialPage
-            scrolledPage = page
-            pageProgress = CGFloat(MainPage.allCases.firstIndex(of: page) ?? 0)
+        .onChange(of: controller.selected) { _, page in
+            // 壳层底栏 / 顶栏搜索按钮改了选中页：滚过去。
+            // 与下方 scrolledPage 的回写靠相等判断防环。
+            guard scrolledPage != page else { return }
+            withAnimation(.snappy) { scrolledPage = page }
         }
         .onChange(of: scrolledPage) { _, page in
-            guard let page else { return }
-            selection = page.tab
-            // 记住上次停留的首页标签，下次打开 App 或点“首页” Tab 时回到这里。
-            if let source = page.source { settings.recommendationSource = source }
+            // 用户横向滑动翻页：把新页同步给壳层底栏高亮。
+            guard let page, controller.selected != page else { return }
+            controller.selected = page
+        }
+        .onAppear {
+            let page = controller.selected
+            scrolledPage = page
+            pageProgress = CGFloat(ZhihuShellTab.allCases.firstIndex(of: page) ?? 0)
+            // 补报当前详情可见性（首次出现或从其他平台切回时），壳层据此决定底栏显隐。
+            controller.onDetailVisibilityChanged?(!isAtRoot)
         }
     }
 }
 
-/// 读取横向翻页进度。`onScrollGeometryChange` 需要 iOS 18；iOS 17 上高亮在翻页结束后再移动。
+/// 读取横向翻页进度。`onScrollGeometryChange` 需要 iOS 18；iOS 17 上顶栏在翻页结束后再移动。
 private struct PageProgressTracker: ViewModifier {
     @Binding var progress: CGFloat
 
@@ -176,128 +129,17 @@ private struct PageProgressTracker: ViewModifier {
     }
 }
 
-/// iOS 26 用系统 `UITabBar`，拿到原生的 Liquid Glass 透镜效果（按住拖动时选中块会变成放大镜一样的玻璃泡）；
-/// 更早的系统用自绘的悬浮 Tab 栏。
-private struct MainTabBar: View {
-    let selection: MainTab
-    let progress: CGFloat
-    let onSelect: (MainTab) -> Void
-
-    var body: some View {
-        if #available(iOS 26.0, *) {
-            SystemTabBar(selection: selection, onSelect: onSelect)
-        } else {
-            FloatingTabBar(selection: selection, progress: progress, onSelect: onSelect)
-        }
-    }
-}
-
-@available(iOS 26.0, *)
-private struct SystemTabBar: UIViewRepresentable {
-    let selection: MainTab
-    let onSelect: (MainTab) -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator(onSelect: onSelect) }
-
-    func makeUIView(context: Context) -> UITabBar {
-        let bar = UITabBar()
-        bar.items = MainTab.allCases.enumerated().map { index, tab in
-            UITabBarItem(
-                title: tab.title,
-                image: UIImage(systemName: tab.icon),
-                selectedImage: UIImage(systemName: tab.icon + ".fill")
-            ).then { $0.tag = index }
-        }
-        bar.delegate = context.coordinator
-        bar.selectedItem = bar.items?[MainTab.allCases.firstIndex(of: selection) ?? 0]
-        return bar
-    }
-
-    func updateUIView(_ bar: UITabBar, context: Context) {
-        context.coordinator.onSelect = onSelect
-        let index = MainTab.allCases.firstIndex(of: selection) ?? 0
-        if bar.selectedItem?.tag != index {
-            bar.selectedItem = bar.items?[index]
-        }
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITabBar, context: Context) -> CGSize? {
-        let width = proposal.width ?? UIScreen.main.bounds.width
-        return CGSize(width: width, height: uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
-    }
-
-    final class Coordinator: NSObject, UITabBarDelegate {
-        var onSelect: (MainTab) -> Void
-        init(onSelect: @escaping (MainTab) -> Void) { self.onSelect = onSelect }
-
-        func tabBar(_ tabBar: UITabBar, didSelect item: UITabBarItem) {
-            onSelect(MainTab.allCases[item.tag])
-        }
-    }
-}
-
-private extension UITabBarItem {
-    func then(_ configure: (UITabBarItem) -> Void) -> UITabBarItem {
-        configure(self)
-        return self
-    }
-}
-
-private struct FloatingTabBar: View {
-    let selection: MainTab
-    let progress: CGFloat
-    let onSelect: (MainTab) -> Void
-
-    var body: some View {
-        let tabs = MainTab.allCases
-        let position: CGFloat = {
-            if #available(iOS 18.0, *) { return min(max(progress, 0), CGFloat(tabs.count - 1)) }
-            return CGFloat(tabs.firstIndex(of: selection) ?? 0)
-        }()
-        HStack(spacing: 0) {
-            ForEach(tabs, id: \.self) { tab in
-                let distance = abs(CGFloat(tabs.firstIndex(of: tab)!) - position)
-                Button {
-                    onSelect(tab)
-                } label: {
-                    VStack(spacing: 2) {
-                        Image(systemName: tab.icon).font(.system(size: 20, weight: .medium))
-                        Text(tab.title).font(.system(size: 10, weight: .medium))
-                    }
-                    .foregroundStyle(distance < 0.5 ? Color.accentColor : Color.primary)
-                    .frame(maxWidth: .infinity, minHeight: 50)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .background(alignment: .leading) {
-            GeometryReader { proxy in
-                let width = proxy.size.width / CGFloat(tabs.count)
-                Capsule()
-                    .fill(Color.primary.opacity(0.08))
-                    .frame(width: width, height: proxy.size.height)
-                    .offset(x: width * position)
-            }
-        }
-        .padding(4)
-        .glassSurface(in: Capsule())
-        .padding(.horizontal, 24)
-        .padding(.bottom, 4)
-    }
-}
-
 /// 每页拥有独立的导航栈与路由。
 private struct TabRoot: View {
-    let page: MainPage
+    let page: ZhihuShellTab
     let router: Router
 
     var body: some View {
         @Bindable var router = router
         NavigationStack(path: $router.path) {
             rootView
-                // 给悬浮 Tab 栏让出位置；只加在根页面，详情页 Tab 栏隐藏后不占空间。
-                .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 64) }
+                // 给壳层悬浮底栏让出位置；只加在根页面，详情页底栏收起后不占空间。
+                .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 84) }
                 .background(FullScreenSwipeBack())
                 .navigationDestination(for: Route.self) { route in
                     // 加在每个详情页上：加在 NavigationStack 外面时，推入的页面收不到这段安全区。
@@ -322,11 +164,78 @@ private struct TabRoot: View {
     @ViewBuilder
     private var rootView: some View {
         switch page {
-        case .recommend: HomeFeedView(source: .web)
-        case .discover: HomeFeedView(source: .android)
-        case .hot: HotListView()
-        case .daily: DailyView()
+        case .home: HomeFeedView(source: .web)
+        case .following: FollowingPlaceholderView()
+        case .search: SearchCompositeView()
         case .account: AccountView()
+        }
+    }
+}
+
+/// 关注页占位：知乎++ 暂无通知接口，关注动态暂时无法在这里显示。
+private struct FollowingPlaceholderView: View {
+    var body: some View {
+        ContentUnavailableView {
+            Label("关注", systemImage: "bell.slash")
+        } description: {
+            Text("知乎++ 暂无通知接口，关注的人的新动态暂时无法在这里显示。")
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.background)
+        .navigationTitle("关注")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// 搜索页复合视图：热榜 / 发现 / 搜索三段，ZStack 保活——
+/// 首次切到的分段才挂载，挂载后切走不销毁，列表数据与状态保留。
+/// 三段共用搜索页的导航栈，详情都 push 在这一栈上。
+private struct SearchCompositeView: View {
+    private enum Segment: String, CaseIterable, Hashable {
+        case hot = "热榜"
+        case discover = "发现"
+        case search = "搜索"
+    }
+
+    @State private var segment: Segment = .hot
+    @State private var visited: Set<Segment> = [.hot]
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("搜索", selection: $segment) {
+                ForEach(Segment.allCases, id: \.self) { segment in
+                    Text(segment.rawValue).tag(segment)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, Theme.pagePadding + 4)
+            .padding(.vertical, 8)
+            .background(Theme.background)
+
+            ZStack {
+                if visited.contains(.hot) {
+                    HotListView(showsNavigationTitle: false)
+                        .opacity(segment == .hot ? 1 : 0)
+                        .allowsHitTesting(segment == .hot)
+                }
+                if visited.contains(.discover) {
+                    // 发现流以官方安卓 App 身份请求；顶栏空间由分段控件占，不再留首页顶栏高度。
+                    HomeFeedView(source: .android, topInset: 0, hidesNavigationBar: false)
+                        .opacity(segment == .discover ? 1 : 0)
+                        .allowsHitTesting(segment == .discover)
+                }
+                if visited.contains(.search) {
+                    // searchable 只在搜索分段激活时注册，否则隐藏的分段也会把搜索框挂到导航栏上。
+                    SearchView(isActive: segment == .search, showsNavigationTitle: false)
+                        .opacity(segment == .search ? 1 : 0)
+                        .allowsHitTesting(segment == .search)
+                }
+            }
+        }
+        .navigationTitle(segment.rawValue)
+        .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: segment) { _, newValue in
+            visited.insert(newValue)
         }
     }
 }

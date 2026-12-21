@@ -6,6 +6,14 @@ extension EnvironmentValues {
     @Entry var isCurrentNavigationPage = true
 }
 
+/// 壳模式全局开关：底栏由壳层提供，自带 tabBar 的滚动隐藏一律不操作
+/// （tabBarHidesOnScroll / tabBarVisible / TabBarFade 全部受此开关控制）。
+/// 本项目恒为壳模式，故默认关；代码保留，置 true 即恢复原行为。
+/// 页面自己的 bottomBar 滚动隐藏不受影响。
+enum TabBarScrollHiding {
+    @MainActor static var isEnabled = false
+}
+
 /// Whether bars that give way to reading show, as the content scrolls: they go
 /// as it scrolls on (the finger going up) and come back as it scrolls back,
 /// once it has moved [threshold] one way, so a nudge leaves them as they are;
@@ -115,6 +123,8 @@ struct HideOnScroll: ViewModifier {
     }
 
     private func finishScrolling() {
+        // 壳模式：不碰 tabBar（也不写回它的 visible 绑定）。
+        if tabBar, !TabBarScrollHiding.isEnabled { return }
         // Navigation can interrupt the fade before it commits the hidden
         // state. Save its intended result and ignore its late completion.
         if tabBar { visible = hider.visible }
@@ -123,6 +133,7 @@ struct HideOnScroll: ViewModifier {
     }
 
     private func scrolled(_ position: ScrollHider.Position) {
+        if tabBar, !TabBarScrollHiding.isEnabled { return }
         guard active else { return }
         hider.scrolled(to: position)
         if !enabled {
@@ -167,7 +178,7 @@ struct HideOnScroll: ViewModifier {
 @MainActor
 enum TabBarFade {
     static func out(then done: @escaping () -> Void) {
-        guard let bar = tabs()?.tabBar else { return done() }
+        guard TabBarScrollHiding.isEnabled, let bar = tabs()?.tabBar else { return done() }
         UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .curveEaseIn]) {
             bar.alpha = 0
         } completion: { _ in
@@ -178,13 +189,16 @@ enum TabBarFade {
     /// Brings it back from a fade if it is still up. Hidden, it stays faded, as
     /// showing it fades it in from there.
     static func back() {
-        guard let tabs = tabs(), !tabs.isTabBarHidden, tabs.tabBar.alpha < 1 else { return }
+        guard TabBarScrollHiding.isEnabled,
+            let tabs = tabs(), !tabs.isTabBarHidden, tabs.tabBar.alpha < 1
+        else { return }
         UIView.animate(withDuration: 0.2, delay: 0, options: .beginFromCurrentState) { tabs.tabBar.alpha = 1 }
     }
 
     /// Brings it back, after it has had time to show, should it have come back
     /// some way that left it faded: up but faded, it would still take taps.
     static func checkShown() {
+        guard TabBarScrollHiding.isEnabled else { return }
         Task {
             try? await Task.sleep(for: .milliseconds(500))
             back()
@@ -215,12 +229,24 @@ extension View {
     /// The tab bar under the page, likewise. The system's own way, shrinking it
     /// to two buttons, brings it back only at the top or the end, and has no
     /// way to bring it back with an animation.
-    func tabBarHidesOnScroll() -> some View { modifier(TabBarHidesOnScroll()) }
+    @MainActor @ViewBuilder
+    func tabBarHidesOnScroll() -> some View {
+        if TabBarScrollHiding.isEnabled {
+            modifier(TabBarHidesOnScroll())
+        } else {
+            self
+        }
+    }
 
     /// Shows or hides the tab bar as [visible] says, for a page whose lists set
     /// it through `HideOnScroll(tabBar: true)`.
+    @MainActor @ViewBuilder
     func tabBarVisible(_ visible: Bool) -> some View {
-        modifier(PageTabBarVisibility(visible: visible))
+        if TabBarScrollHiding.isEnabled {
+            modifier(PageTabBarVisibility(visible: visible))
+        } else {
+            self
+        }
     }
 }
 

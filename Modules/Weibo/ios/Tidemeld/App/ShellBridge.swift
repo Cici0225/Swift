@@ -1,0 +1,259 @@
+import Foundation
+import UIKit
+
+/// 聚合流里的一条微博，壳层只读展示；点开走 openAggregateItem(id:owner:)。
+public struct WeiboAggregateItem: Identifiable, Sendable {
+    public let id: String
+    /// 来源账号 id（"weibo:<uid>"）；游客为 ""。
+    public let owner: String
+    public let authorName: String
+    public let title: String
+    public let text: String
+    public let sourceLabel: String
+    public let avatarURL: URL?
+    public let date: Date?
+    public let imageURLs: [URL]
+
+    public init(
+        id: String, owner: String, authorName: String, title: String, text: String,
+        sourceLabel: String, avatarURL: URL?, date: Date?, imageURLs: [URL]
+    ) {
+        self.id = id
+        self.owner = owner
+        self.authorName = authorName
+        self.title = title
+        self.text = text
+        self.sourceLabel = sourceLabel
+        self.avatarURL = avatarURL
+        self.date = date
+        self.imageURLs = imageURLs
+    }
+}
+
+public struct WeiboAggregatePage: Sendable {
+    public let items: [WeiboAggregateItem]
+    public let nextCursor: String?
+    public let hasMore: Bool
+
+    public init(items: [WeiboAggregateItem], nextCursor: String?, hasMore: Bool) {
+        self.items = items
+        self.nextCursor = nextCursor
+        self.hasMore = hasMore
+    }
+}
+
+/// 壳层账号行展示用：name 为 nil 表示未登录。
+public struct WeiboAccountSummary: Sendable {
+    public let name: String?
+    public let avatarURL: URL?
+    public let isLoggedIn: Bool
+    public let detail: String?
+
+    public init(name: String?, avatarURL: URL?, isLoggedIn: Bool, detail: String?) {
+        self.name = name
+        self.avatarURL = avatarURL
+        self.isLoggedIn = isLoggedIn
+        self.detail = detail
+    }
+}
+
+extension WeiboEntry {
+    /// true = 在页签根页（壳栏可见），详情 push 时 false。设置时若已有
+    /// 最近状态会立即补发一次，壳层无需等下一次变化。
+    public static var onChromeVisibilityChanged: ((Bool) -> Void)? {
+        get { chromeVisibilityChanged }
+        set {
+            chromeVisibilityChanged = newValue
+            if let lastChromeVisibility { newValue?(lastChromeVisibility) }
+        }
+    }
+
+    /// 微博通知未读状态变化；设置时同样补发最近状态（如有）。
+    public static var onUnreadChange: ((Bool) -> Void)? {
+        get { unreadChange }
+        set {
+            unreadChange = newValue
+            if let lastUnread { newValue?(lastUnread) }
+        }
+    }
+
+    static func notifyChromeVisibility(_ visible: Bool) {
+        lastChromeVisibility = visible
+        chromeVisibilityChanged?(visible)
+    }
+
+    static func notifyUnread(_ unread: Bool) {
+        lastUnread = unread
+        unreadChange?(unread)
+    }
+
+    /// 壳底栏选页签："home" / "search" / "notifications" / "settings"。
+    /// notifications 未登录（页签不存在）或名字不认识时返回 false；
+    /// 重复选当前页签（且在根页）触发 reselect（回顶 / 刷新）。
+    @discardableResult
+    public static func selectTab(_ name: String) -> Bool {
+        let tab: AppTab
+        switch name.lowercased() {
+        case "home": tab = .home
+        case "search": tab = .search
+        case "notifications": tab = .notifications
+        case "settings": tab = .settings
+        default: return false
+        }
+        let graph = ensureGraph()
+        if tab == .notifications, graph.session.state.uid == nil { return false }
+        // selection 的 setter 在重复选当前根页时 bump reselects。
+        graph.router.selection.wrappedValue = tab
+        return true
+    }
+
+    /// feed "weibo" = 当前会话账号；"x" = 第一个未过期的 X 账号。
+    /// 本模块不保存自己账号的头像，avatarURL 恒为 nil。
+    public static func accountSummary(feed: String) -> WeiboAccountSummary {
+        let graph = ensureGraph()
+        switch feed.lowercased() {
+        case "weibo":
+            if let account = graph.session.account {
+                return WeiboAccountSummary(
+                    name: account.screenName ?? account.uid, avatarURL: nil,
+                    isLoggedIn: true,
+                    detail: account.screenName == nil ? nil : account.uid)
+            }
+            if case .signedOut(expired: true) = graph.session.state {
+                let expired = graph.accounts.accounts.first {
+                    $0.platform == .weibo && $0.expired
+                }
+                return WeiboAccountSummary(
+                    name: expired?.name, avatarURL: nil, isLoggedIn: false,
+                    detail: "登录已过期")
+            }
+            return WeiboAccountSummary(name: nil, avatarURL: nil, isLoggedIn: false, detail: nil)
+        case "x":
+            let accounts = graph.accounts.accounts.filter { $0.platform == .x }
+            if let account = accounts.first(where: { !$0.expired }) {
+                let active = accounts.filter { !$0.expired }.count
+                return WeiboAccountSummary(
+                    name: account.name, avatarURL: nil, isLoggedIn: true,
+                    detail: active > 1 ? "\(active) 个账号" : nil)
+            }
+            if let account = accounts.first {
+                return WeiboAccountSummary(
+                    name: account.name, avatarURL: nil, isLoggedIn: false,
+                    detail: "登录已过期")
+            }
+            return WeiboAccountSummary(name: nil, avatarURL: nil, isLoggedIn: false, detail: nil)
+        default:
+            return WeiboAccountSummary(name: nil, avatarURL: nil, isLoggedIn: false, detail: nil)
+        }
+    }
+
+    /// 在当前页签栈 push 账号管理页（已在栈顶则不重复 push）。
+    public static func openAccounts() {
+        let graph = ensureGraph()
+        guard graph.router.paths[graph.router.tab]?.last != .accounts else { return }
+        graph.router.push(.accounts)
+    }
+
+    /// 打开登录 sheet 并直达对应平台（"weibo" / "x"；其它值进平台选择页）。
+    public static func showLogin(feed: String) {
+        let graph = ensureGraph()
+        graph.router.loginPlatform = SocialPlatform(rawValue: feed.lowercased())
+        graph.router.showingLogin = true
+    }
+
+    /// 聚合流的微博关注流一页。已登录用关注时间线分页（cursor 即 maxId）；
+    /// 游客用 guestTimeline 首屏且无分页（cursor 非 nil 时返回空页）。
+    public static func aggregatePage(cursor: String?) async throws -> WeiboAggregatePage {
+        let graph = ensureGraph()
+        if let uid = graph.session.state.uid {
+            let page = try await graph.api.fetchHomeTimeline(uid: uid, maxId: cursor)
+            return aggregatePage(of: page, owner: "weibo:\(uid)")
+        }
+        guard cursor == nil else {
+            return WeiboAggregatePage(items: [], nextCursor: nil, hasMore: false)
+        }
+        try await graph.guestTimeline.refresh()
+        // refresh 期间列表被重置（如页签首次 start）时结果会被 PagedList
+        // 丢弃，此时 state 还不是 ready，再取一次首屏。
+        if graph.guestTimeline.state.list == nil {
+            try await graph.guestTimeline.refresh()
+        }
+        let page = Paged<Status>(items: graph.guestTimeline.items, nextCursor: nil)
+        return aggregatePage(of: page, owner: "")
+    }
+
+    private static func aggregatePage(of page: Paged<Status>, owner: String) -> WeiboAggregatePage {
+        cacheAggregateStatuses(page.items)
+        let items = page.items.map { status in
+            WeiboAggregateItem(
+                id: status.id,
+                owner: owner,
+                authorName: status.user?.screenName ?? "",
+                title: "",
+                text: plainStatusText(status.text),
+                sourceLabel: "微博",
+                avatarURL: status.user?.avatarURL.flatMap { URL(string: $0) },
+                date: status.createdAt,
+                imageURLs: (status.pics + status.mixedPics).compactMap {
+                    URL(string: $0.variant(for: 400).url)
+                })
+        }
+        return WeiboAggregatePage(
+            items: items, nextCursor: page.nextCursor, hasMore: page.nextCursor != nil)
+    }
+
+    private static func cacheAggregateStatuses(_ statuses: [Status]) {
+        for status in statuses {
+            if aggregateStatuses[status.id] == nil {
+                aggregateStatusOrder.append(status.id)
+            }
+            aggregateStatuses[status.id] = status
+        }
+        while aggregateStatusOrder.count > 500 {
+            aggregateStatuses.removeValue(forKey: aggregateStatusOrder.removeFirst())
+        }
+    }
+
+    /// 打开聚合条目详情：切回 home 页签并 push 详情，缓存的 Status 作
+    /// initial。owner 为当前账号或游客（""）走 .status；owner 是其它
+    /// 未过期微博账号走 .account(owner, .status)；owner 不认识返回 false。
+    @discardableResult
+    public static func openAggregateItem(id: String, owner: String) -> Bool {
+        guard !id.isEmpty else { return false }
+        let graph = ensureGraph()
+        let route: Route
+        if owner.isEmpty || owner == graph.session.state.uid.map({ "weibo:\($0)" }) {
+            route = .status(id: id, initial: aggregateStatuses[id])
+        } else if let account = graph.accounts.find(owner),
+            account.platform == .weibo, !account.expired
+        {
+            route = .account(owner, .status(id: id, initial: aggregateStatuses[id]))
+        } else {
+            return false
+        }
+        graph.router.tab = .home
+        if graph.router.paths[.home]?.last != route {
+            graph.router.push(route)
+        }
+        return true
+    }
+
+    /// 微博热搜词（置顶 + 榜单，去重保序）。
+    public static func hotSearchWords() async throws -> [String] {
+        let hot = try await ensureGraph().api.fetchHotSearch()
+        var seen = Set<String>()
+        return (hot.pinned + hot.items).map(\.word).filter { seen.insert($0).inserted }
+    }
+
+    /// 选 search 页签并打开搜索结果（游客走网页搜索，与热搜页一致）。
+    public static func openSearch(query: String) {
+        let graph = ensureGraph()
+        _ = selectTab("search")
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let guest = graph.session.account == nil
+        let route: Route = guest ? .web(weiboSearchURL(trimmed)) : .searchResults(trimmed)
+        guard graph.router.paths[.search]?.last != route else { return }
+        graph.router.openSearch(trimmed, asGuest: guest)
+    }
+}

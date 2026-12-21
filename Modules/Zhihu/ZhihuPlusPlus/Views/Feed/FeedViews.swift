@@ -67,12 +67,17 @@ struct FeedItemMenu: View {
 
 // MARK: - 首页
 
-/// 首页的一页：「推荐」用网页版推荐算法，「发现」以官方安卓 App 身份请求同一地址。
-/// 顶栏由 `MainTabView` 统一叠在两页上方，这里只留出它的高度。
+/// 推荐流一页：「推荐」用网页版推荐算法（首页），「发现」以官方安卓 App 身份请求
+/// 同一地址（搜索页复合视图的分段）。首页顶栏由 `MainTabView` 叠在列表上方，
+/// 这里以 `topInset` 留出它的高度；复合视图里顶栏空间由分段控件占，传 0 并保留导航栏。
 struct HomeFeedView: View {
+    private let topInset: CGFloat
+    private let hidesNavigationBar: Bool
     @State private var loader: PagedLoader<FeedItem>
 
-    init(source: RecommendationSource) {
+    init(source: RecommendationSource, topInset: CGFloat = homeHeaderHeight, hidesNavigationBar: Bool = true) {
+        self.topInset = topInset
+        self.hidesNavigationBar = hidesNavigationBar
         _loader = State(initialValue: PagedLoader<FeedItem>(
             include: ZhihuAPI.feedInclude,
             appHeaders: { source.appHeaders },
@@ -91,68 +96,53 @@ struct HomeFeedView: View {
 
     var body: some View {
         FeedListView(loader: loader, onOpen: { LastReadReporter.shared.read($0) })
-            .toolbar(.hidden, for: .navigationBar)
+            .toolbar(hidesNavigationBar ? .hidden : .visible, for: .navigationBar)
             .safeAreaInset(edge: .top, spacing: 0) {
-                Color.clear.frame(height: homeHeaderHeight)
+                Color.clear.frame(height: topInset)
             }
     }
 }
 
-/// 首页顶栏：品牌字标 + 轮播热搜的搜索框 + 设置入口，下面是「推荐 / 发现」两个标签。
-/// `progress` 为 0 时在推荐、1 时在发现；标签是系统分段控件，翻页过半时切换选中项。
+/// 首页顶栏：品牌字标 + 轮播热搜的搜索框 + 设置入口。
+/// 搜索框切到壳层的搜索页（热榜 / 发现 / 搜索复合页），设置经当前页路由打开。
 struct HomeHeader: View {
-    let progress: CGFloat
-    let onSelect: (RecommendationSource) -> Void
-    /// 顶栏在导航栈之外，搜索 / 设置交给当前首页的路由打开。
-    let onOpen: (Route) -> Void
+    let onSearch: () -> Void
+    let onOpenSettings: () -> Void
     @State private var hotQueries: [String] = []
     @State private var hotIndex = 0
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                Text("知乎++")
-                    .font(.system(size: 22, weight: .heavy, design: .rounded))
-                    .foregroundStyle(Theme.brand)
+        HStack(spacing: 10) {
+            Text("知乎++")
+                .font(.system(size: 22, weight: .heavy, design: .rounded))
+                .foregroundStyle(Theme.brand)
 
-                Button {
-                    onOpen(.search)
-                } label: {
-                    Label {
-                        Text(hotQueries.isEmpty ? "搜索知乎内容" : hotQueries[hotIndex % hotQueries.count])
-                            .lineLimit(1)
-                            .id(hotIndex)
-                            .transition(.push(from: .bottom))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    } icon: {
-                        Image(systemName: "magnifyingglass")
-                    }
-                    .foregroundStyle(.secondary)
-                    .clipped()
+            Button {
+                onSearch()
+            } label: {
+                Label {
+                    Text(hotQueries.isEmpty ? "搜索知乎内容" : hotQueries[hotIndex % hotQueries.count])
+                        .lineLimit(1)
+                        .id(hotIndex)
+                        .transition(.push(from: .bottom))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } icon: {
+                    Image(systemName: "magnifyingglass")
                 }
-                .glassButton()
-                .buttonBorderShape(.capsule)
-
-                Button {
-                    onOpen(.settings)
-                } label: {
-                    Image(systemName: "slider.horizontal.3")
-                }
-                .glassButton()
-                .buttonBorderShape(.circle)
-                .accessibilityLabel("设置")
+                .foregroundStyle(.secondary)
+                .clipped()
             }
+            .glassButton()
+            .buttonBorderShape(.capsule)
 
-            Picker("首页", selection: Binding(
-                get: { progress < 0.5 ? RecommendationSource.allCases[0] : RecommendationSource.allCases[1] },
-                set: { onSelect($0) }
-            )) {
-                ForEach(RecommendationSource.allCases, id: \.self) { source in
-                    Text(source.label).tag(source)
-                }
+            Button {
+                onOpenSettings()
+            } label: {
+                Image(systemName: "slider.horizontal.3")
             }
-            .pickerStyle(.segmented)
-            .frame(width: 160)
+            .glassButton()
+            .buttonBorderShape(.circle)
+            .accessibilityLabel("设置")
         }
         .padding(.horizontal, Theme.pagePadding + 4)
         .padding(.top, 6)
@@ -174,6 +164,9 @@ struct HomeHeader: View {
 // MARK: - 热榜
 
 struct HotListView: View {
+    /// 搜索页复合视图里标题由复合视图统一设置（随分段变化），这里关掉自己的，
+    /// 避免 ZStack 中隐藏的分段也往导航栏注册标题。
+    var showsNavigationTitle = true
     @Environment(Router.self) private var router
     @State private var loader = PagedLoader<FeedItem>(
         initialURL: { ZhihuAPI.hotListURL },
@@ -215,7 +208,20 @@ struct HotListView: View {
             .task { await loader.loadIfNeeded() }
             .scrollsToTop(on: router.scrollToTopRequest, first: loader.items.first?.id, proxy: proxy)
         }
-        .navigationTitle("热榜")
+        .navigationTitleIf("热榜", shown: showsNavigationTitle)
+    }
+}
+
+extension View {
+    /// 条件导航标题：`shown` 为 false 时不注册标题（而不是注册空标题覆盖外层）。
+    /// 调用处该值恒定，分支切换不会重置视图状态。
+    @ViewBuilder
+    func navigationTitleIf(_ title: String, shown: Bool) -> some View {
+        if shown {
+            navigationTitle(title)
+        } else {
+            self
+        }
     }
 }
 
@@ -475,6 +481,12 @@ struct DailyStoryView: View {
 // MARK: - 搜索
 
 struct SearchView: View {
+    /// 搜索页复合视图中是否为当前分段：非激活时不注册 `searchable`，
+    /// 否则 ZStack 里隐藏的搜索分段也会把搜索框挂到导航栏上。
+    /// 作为详情页（`.search` 路由）打开时恒为 true。
+    var isActive = true
+    /// 复合视图里标题由复合视图统一设置，这里关掉自己的。
+    var showsNavigationTitle = true
     @Environment(Router.self) private var router
     @State private var text = ""
     @State private var submitted = ""
@@ -491,6 +503,27 @@ struct SearchView: View {
     }
 
     var body: some View {
+        Group {
+            if isActive {
+                list.searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索知乎内容")
+            } else {
+                list
+            }
+        }
+        .navigationTitleIf("搜索", shown: showsNavigationTitle)
+        .navigationBarTitleDisplayMode(.inline)
+        .onSubmit(of: .search) { search(text) }
+        .onChange(of: text) { _, newValue in
+            if newValue.isEmpty { submitted = "" }
+        }
+        .task {
+            if hotQueries.isEmpty {
+                hotQueries = (try? await ZhihuAPI.hotSearch()) ?? []
+            }
+        }
+    }
+
+    private var list: some View {
         List {
             if submitted.isEmpty {
                 if !history.isEmpty {
@@ -529,18 +562,6 @@ struct SearchView: View {
             }
         }
         .listStyle(.plain)
-        .navigationTitle("搜索")
-        .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索知乎内容")
-        .onSubmit(of: .search) { search(text) }
-        .onChange(of: text) { _, newValue in
-            if newValue.isEmpty { submitted = "" }
-        }
-        .task {
-            if hotQueries.isEmpty {
-                hotQueries = (try? await ZhihuAPI.hotSearch()) ?? []
-            }
-        }
     }
 
     @ViewBuilder

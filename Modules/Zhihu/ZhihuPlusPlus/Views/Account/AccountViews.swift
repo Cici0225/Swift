@@ -238,18 +238,8 @@ struct SettingsView: View {
     var body: some View {
         @Bindable var settings = settings
         Form {
-            Section("推荐") {
-                Picker("首页默认标签", selection: $settings.recommendationSource) {
-                    ForEach(RecommendationSource.allCases) { source in
-                        Text(source.label).tag(source)
-                    }
-                }
-                ForEach(RecommendationSource.allCases) { source in
-                    LabeledContent(source.label, value: source.detail)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-            }
+            // 首页固定推荐单流、发现并入搜索页（见 MainTabView），
+            // 不再提供「首页默认标签」选择；recommendationSource 仅保留存储兼容。
             Section {
                 Toggle("质量过滤", isOn: $settings.qualityFilter)
                 Toggle("屏蔽盐选付费内容", isOn: $settings.blockPaidContent)
