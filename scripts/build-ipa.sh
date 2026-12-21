@@ -82,6 +82,12 @@ staging=$(mktemp -d)
 trap 'rm -rf "$staging"' EXIT
 mkdir -p "$staging/Payload" build
 cp -R "$APP_PATH" "$staging/Payload/Swift.app"
+# 对实际入包的副本再补一次并校验（run #22 补写未进包）。
+chmod -R u+w "$staging/Payload/Swift.app"
+if ! /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$staging/Payload/Swift.app/Info.plist" >/dev/null 2>&1; then
+  /usr/libexec/PlistBuddy -c 'Add :MinimumOSVersion string 26.0' "$staging/Payload/Swift.app/Info.plist"
+fi
+echo "staging MinimumOSVersion: $(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$staging/Payload/Swift.app/Info.plist")"
 rm -f "$IPA_PATH"
 if command -v ditto >/dev/null 2>&1; then
   (cd "$staging" && ditto -c -k --sequesterRsrc Payload "$ROOT/$IPA_PATH")

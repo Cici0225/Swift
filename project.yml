@@ -153,6 +153,8 @@ targets:
         PRODUCT_MODULE_NAME: SwiftApp
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: YES
+        # 生成的 Info.plist 默认不含 MinimumOSVersion，Package 自检需要。
+        INFOPLIST_KEY_MinimumOSVersion: "26.0"
         INFOPLIST_KEY_CFBundleDisplayName: Swift
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
