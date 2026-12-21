@@ -1,0 +1,340 @@
+// 吧页（旧实现）：数据 TiebaForumFeedAPI（frsPage proto +
+// 关注/签到表单通道），列表 = TiebaKindListContentView 的 feed 行（与信息流卡片
+// 同一份 TiebaRowMetrics/TiebaFeedRowView），吧名片/分段/排序/分类行做进滚动头
+// （TiebaForumHeaderView），FAB、分类 sheet、顶栏更多菜单全在原生。
+//
+// 拆分（行为不变）：生命周期/属性在本文件；数据面 → +Data.swift，交互面 → +Action.swift，
+// 布局与状态 → +Layout.swift，板块分页与 JXPagingView 代理 → +Paging.swift。
+import JXPagingView
+import UIKit
+
+final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
+  var contentSizeRegistration: UITraitChangeRegistration?
+  var screenTitle: String? { nil }
+  var screenRightBarItems: [UIBarButtonItem]? { barItems() }
+
+  let forumName: String
+  let routeForumId: String
+
+  let list = TiebaKindListContentView()
+  let stateView = TiebaStateContentView()
+  let stateHeaderHost = UIView()
+  var stateHeader: TiebaForumHeaderView?
+  var stateHeaderHeight: NSLayoutConstraint?
+  /// 空态页头宽 = 内容列宽（与列表页头同列同宽，量多少画多少）。
+  var stateHeaderWidth: NSLayoutConstraint?
+
+  // FAB（原 GlassView + HdrPressable 的等价：iOS 26 起原生液态玻璃圆钮）
+  let fab = UIButton(type: .system)
+
+  // ── 数据（原 forumStore 的分桶，按 tab 各一份）──
+  var card: TiebaForumCard?
+  var buckets: [[TiebaTypedFeedItem]] = [[], [], []]
+  var pages = [1, 1, 1]
+  var hasMores = [true, true, true]
+  var currentTab = 0
+
+  // ── F-A：服务端板块 + JXPagingView（吧头 + 吸顶板块栏 + 左右分页）──
+  /// 当前生效的板块序（首屏由 frs/page.nav_tab_info 解析；无 navTab 时回退三档）。
+  var boards: [TiebaForumBoard] = TiebaForumBoards.fallback
+  var boardsResolved = false
+  /// 吸顶板块胶囊栏（JXPagingView 的 pin section header）。
+  let boardsBar = TiebaForumBoardsBarView(frame: .zero)
+  /// 吧头（JXPagingView 的 tableHeaderView）：动态模式下只留吧名片，三行交给吸顶栏。
+  var pagingHeader: TiebaForumHeaderView?
+  var pagingBuilt = false
+  var lastPagingHeaderHeight = 0
+  var boardLists: [Int: TiebaForumBoardListView] = [:]
+  var currentPalette = TiebaChromePalette.listPalette()
+  lazy var pagingView = JXPagingView(delegate: self, listContainerType: .scrollView)
+  var sortType = 0
+  var classifyId: String?
+  var classifies: [TiebaForumClassify] = []
+  var expandedIds: Set<String> = []
+  var likeMirror: [String: Bool] = [:]
+  /// 吧默认排序只播种一次（进新吧会话）。
+  var didSeedSort = false
+  var loadingBoards: Set<Int> = []
+  var isLoading: Bool { loadingBoards.contains(currentTab) }
+  var isLoadingMore = false
+  /// 在途请求集合：同一份**语义**（tab/page/sort/classify）请求不重复发（见 load 的开头守卫）。
+  /// sort/classifyId 必须进键：切排序/切分类后同一 (tab, page) 已是另一份请求，
+  /// 只按 (tab, page) 去重会把新请求静默吞掉、旧请求随后按旧语义落地。
+  struct LoadKey: Hashable {
+    let tab: Int
+    let page: Int
+    let sort: Int
+    let classifyId: String?
+  }
+  var inFlightLoads: Set<LoadKey> = []
+  var isUserRefresh = false
+  var loadSeq = 0
+  /// 行页发布（页键守卫 + 整页后台测量都收敛在 driver）：每个板块一份，滚动位置互不干扰。
+  var drivers: [Int: TiebaRowPageDriver] = [:]
+  var recordedVisit = false
+  var lastScrollY: CGFloat = 0
+  /// 上次已排预热的可见区间（滚动回调会高频重复同一段，用它收紧触发条件）。
+  var lastWarmupRange: (start: Int, end: Int)?
+  /// 顶边沿只认一次跨越：到达顶部时给一记克制回弹，后续贴顶帧不再重复起动画。
+  var wasAtTop = true
+  /// C3：iPad 指针高亮（圆形）。实例必须强引用（UIPointerInteraction.delegate 是 weak）。
+  var fabPointer: TiebaPointerInteraction?
+  var fabHidden = false
+  /// touchDown 与 touchDragEnter 共用同一按压入口：同一次按压只发一次触觉。
+  var fabPressActive = false
+  /// 滚动方向门：累积 ΔY > 14pt 才翻转（上游 ListView.swift:1023-1029），见 TiebaScrollDirectionGate。
+  var fabDirectionGate = TiebaScrollDirectionGate()
+  var fabFunction = "refresh"
+
+  /// 偏好实时观察（RAII：持有即订阅、释放即注销）。隐藏媒体/显示 IP/图片网格/字号
+  /// 这类行级偏好在设置页改动后立即重推行（行版本串已含这些键，缓存自动失效）；
+  /// 此前只靠 viewWillAppear 现读，改完退回本页之前看到的还是旧排版。
+  private var preferenceObservation: TiebaPreferenceObservation?
+
+  var isLoggedIn: Bool { !TiebaBackgroundSnapshot.shared.bduss.isEmpty }
+
+  init(name: String, forumId: String) {
+    // 吧名规范形 = 不带"吧"后缀：标题/链接/浏览记录都自己追加"吧"，路由参数若带
+    // （深链、分享链人工写成"XX吧"）就会叠成"XX吧吧"（用户实证）。
+    self.forumName = name.hasSuffix("吧") ? String(name.dropLast()) : name
+    self.routeForumId = forumId
+    super.init(nibName: nil, bundle: nil)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  // MARK: - 生命周期
+
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    view.backgroundColor = TiebaListAppearance.pageBackground
+    applyPalette()
+    contentSizeRegistration = registerForTraitChanges([
+      UITraitPreferredContentSizeCategory.self,
+    ]) { (controller: TiebaForumViewController, _: UITraitCollection) in
+      controller.applyPalette()
+      // headerSpec 里含字号/行高测量，必须随 trait 重建；否则字号放大后
+      // 列表头仍用旧高度，会压到导航栏/关注按钮上。
+      controller.updateHeader()
+      controller.stateHeader?.invalidateIntrinsicContentSize()
+      controller.stateHeader?.setNeedsLayout()
+      controller.view.setNeedsLayout()
+      TiebaTypography.invalidateForSystemContentSizeCategoryChange()
+      controller.publish(fresh: true)
+    }
+    // 偏好广播订阅（设置页改隐藏媒体/显示 IP/图片网格/正文字号/界面字号时本页可能
+    // 就在屏或在栈里）：重推列表行与页头，不等到下次 viewWillAppear。
+    // 这个闭包本身就在主 actor 隔离域里（非 Sendable 闭包继承外层隔离），广播又是
+    // queue: .main 投递，不需要 assumeIsolated 断言。
+    preferenceObservation = TiebaPreferenceChange.observe(keys: [
+      "hideMedia", "showIpLocation", "imageGridLayout",
+      TiebaTypography.bodySizeKey, TiebaTypography.uiSizeKey,
+    ]) { [weak self] in
+      guard let self else { return }
+      // 页头（含空态页头）随界面字号重排；列表行只在分页就绪后才发布。
+      self.updateHeader()
+      guard self.pagingBuilt else { return }
+      self.publish(fresh: true)
+    }
+    fabFunction = TiebaPreferenceSnapshot.string("forumFabFunction") ?? "refresh"
+    stateView.isHidden = true
+    stateView.isDark = TiebaChromeTheme.current.dark
+    // 吧页骨架：thread 卡片（旧实现同款：6 行、thread 变体）
+    stateView.skeletonVariant = .thread
+    stateView.skeletonCount = 6
+    stateView.onButtonPress = { [weak self] _ in self?.load(tab: self?.currentTab ?? 0, page: 1) }
+    // 改前症状：加载态骨架从 view 顶边（y=0）起画，被状态栏+玻璃导航栏压住上沿；
+    // 同屏对比的首页/消息页骨架都有 top 8 内白。
+    // 改后行为：骨架顶部留 8pt（左右 0，行卡自带 marginH），与 ExploreFeed 同口径。
+    stateView.skeletonInsets = UIEdgeInsets(top: 8, left: 0, bottom: 24, right: 0)
+    stateHeaderHost.isHidden = true
+    fab.tintColor = TiebaSimpleRowPalette.default.base.text
+    for subview in [list, stateHeaderHost, stateView, fab] as [UIView] {
+      subview.translatesAutoresizingMaskIntoConstraints = false
+      view.addSubview(subview)
+    }
+    let headerHeight = stateHeaderHost.heightAnchor.constraint(equalToConstant: 0)
+    stateHeaderHeight = headerHeight
+    // 空态页头与列表里的页头同列：宿主居中且等于内容列宽（宽随布局趟改写）。
+    let headerWidth = stateHeaderHost.widthAnchor.constraint(equalToConstant: 0)
+    stateHeaderWidth = headerWidth
+    NSLayoutConstraint.activate([
+      stateHeaderHost.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+      // 评审 H7：推入页的 view 从屏幕最顶开始（导航栏浮在上面），空态页头钉 view.topAnchor 会被
+      // 状态栏 + 玻璃导航栏遮掉上半部（40pt 图标徽章 / 名称 / 简介），加载态宿主高度归 0 后骨架也从 y=0 起画。
+      // 改后行为：贴安全区，与同页列表路径（contentInsetTop = safeAreaInsets.top）及用户主页名片口径一致。
+      stateHeaderHost.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+      headerWidth,
+      headerHeight,
+      stateView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      stateView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      stateView.topAnchor.constraint(equalTo: stateHeaderHost.bottomAnchor),
+      stateView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+      fab.widthAnchor.constraint(equalToConstant: 50),
+      fab.heightAnchor.constraint(equalToConstant: 50),
+      fab.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
+      fab.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+    ])
+    setupFab()
+    applyPreferences()
+    showState(.loading)
+    startBootstrap()
+  }
+
+  override func viewWillAppear(_ animated: Bool) {
+    super.viewWillAppear(animated)
+    // 偏好可能在本屏离开期间被改（设置页）：每次出现现读。
+    applyPreferences()
+    applyInsets()
+  }
+
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    (parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
+  }
+
+  override func viewDidLayoutSubviews() {
+    super.viewDidLayoutSubviews()
+    applyInsets()
+    // 行宽契约 = 列表宽 − 2×horizontalInset（吧页 horizontalInset=0，即 view 宽）。
+    let columnWidth = view.bounds.width
+    for driver in drivers.values { driver.updateWidth(columnWidth) }
+    if pagingBuilt, columnWidth > 0 {
+      let height = pagingHeaderHeight(forWidth: columnWidth)
+      if lastPagingHeaderHeight != height {
+        lastPagingHeaderHeight = height
+        pagingView.resizeTableHeaderViewHeight(animatable: false, duration: 0)
+      }
+    }
+    if let stateHeader, columnWidth > 0 {
+      if let stateHeaderWidth, abs(stateHeaderWidth.constant - columnWidth) > 0.5 {
+        stateHeaderWidth.constant = columnWidth
+      }
+      let height = stateHeader.headerHeight(forWidth: columnWidth)
+      if let stateHeaderHeight, abs(stateHeaderHeight.constant - height) > 0.5 {
+        stateHeaderHeight.constant = height
+        view.layoutIfNeeded()
+      }
+    }
+  }
+
+  override func viewSafeAreaInsetsDidChange() {
+    super.viewSafeAreaInsetsDidChange()
+    applyInsets()
+  }
+
+  // MARK: - 顶栏
+
+  /// 栏按钮建一次：数据落地只换更多菜单内容（重建 UIBarButtonItem 会把展开中的
+  /// 菜单顶掉；见 updateHeader）。
+  lazy var searchItem: UIBarButtonItem = {
+    let item = UIBarButtonItem(
+      image: UIImage(systemName: "magnifyingglass"),
+      style: .plain,
+      target: nil,
+      action: nil
+    )
+    item.accessibilityLabel = "吧内搜索"
+    item.primaryAction = UIAction { [weak self] _ in self?.openSearch() }
+    return item
+  }()
+
+  lazy var moreItem: UIBarButtonItem = {
+    let item = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: moreMenu())
+    item.accessibilityLabel = "更多"
+    return item
+  }()
+  // ── 行派发缓存 ──
+  // makeRows 的调用面：driver.publish 主线程同步回调、apply 的空判、tap/菜单
+  // 处理器各一次——此前每次都是全量重派（SQLite 屏蔽表扫描 + 正则编译 + 逐行
+  // 字典拷贝 + 逐行屏蔽匹配）。输入版本不变时直接复用上次数组；版本由所有
+  // 变更点 bump（apply/换 tab/切排序/展开/不感兴趣/点赞 patch/屏蔽/精品重置），
+  // 偏好与屏蔽表变更则进版本串（读侧现已是内存缓存，廉价）。
+  var rowInputsVersion = 0
+  var rowCache: (version: String, inputs: [TiebaTypedFeedRowInput])?
+
+}
+
+// MARK: - 精品分类选择 sheet（原 ClassifyPickerSheet：系统 insetGrouped 列表 + 勾选）
+
+final class TiebaForumClassifySheetViewController: UIViewController {
+  private let classifies: [TiebaForumClassify]
+  private let selectedId: String?
+  private let onSelect: (String?) -> Void
+  private let table = UITableView(frame: .zero, style: .insetGrouped)
+
+  init(classifies: [TiebaForumClassify], selectedId: String?, onSelect: @escaping (String?) -> Void) {
+    self.classifies = classifies
+    self.selectedId = selectedId
+    self.onSelect = onSelect
+    super.init(nibName: nil, bundle: nil)
+    modalPresentationStyle = .pageSheet
+    if let sheet = sheetPresentationController {
+      sheet.detents = [.medium()]
+      sheet.prefersGrabberVisible = true
+      sheet.preferredCornerRadius = 28
+    }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    // 与吧页一致：页面底统一 pageBackground（分类 sheet 只是换了个容器，不是另一套底色）。
+    view.backgroundColor = TiebaListAppearance.pageBackground
+    title = "选择分类"
+    table.dataSource = self
+    table.delegate = self
+    table.backgroundColor = TiebaListAppearance.pageBackground
+    table.separatorColor = .separator
+    table.register(UITableViewCell.self, forCellReuseIdentifier: "classify")
+    table.translatesAutoresizingMaskIntoConstraints = false
+    view.addSubview(table)
+    NSLayoutConstraint.activate([
+      table.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      table.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      table.topAnchor.constraint(equalTo: view.topAnchor),
+      table.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+    ])
+  }
+}
+
+extension TiebaForumClassifySheetViewController: UITableViewDataSource, UITableViewDelegate {
+  func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+    classifies.count + 1
+  }
+
+  func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+    let cell = tableView.dequeueReusableCell(withIdentifier: "classify", for: indexPath)
+    let isAll = indexPath.row == 0
+    var content = cell.defaultContentConfiguration()
+    content.text = isAll ? "全部" : classifies[indexPath.row - 1].name
+    cell.contentConfiguration = content
+    let isSelected = isAll ? selectedId == nil : classifies[indexPath.row - 1].id == selectedId
+    cell.accessoryType = isSelected ? .checkmark : .none
+    cell.tintColor = TiebaChromeTheme.current.tint
+    return cell
+  }
+
+  func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+    tableView.deselectRow(at: indexPath, animated: false)
+    TiebaSceneHaptics.fire("toggle")
+    onSelect(indexPath.row == 0 ? nil : classifies[indexPath.row - 1].id)
+    dismiss(animated: true)
+  }
+}
+
+// MARK: - 链接
+
+enum TiebaForumLink {
+  /// 旧实现 buildForumUrl 的等价链接拼装。
+  static func forum(_ name: String) -> String {
+    let allowed = CharacterSet(
+      charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()"
+    )
+    let encoded = name.addingPercentEncoding(withAllowedCharacters: allowed) ?? name
+    return "https://tieba.baidu.com/f?kw=\(encoded)"
+  }
+}

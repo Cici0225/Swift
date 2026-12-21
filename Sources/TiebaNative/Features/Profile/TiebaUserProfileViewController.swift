@@ -1,0 +1,140 @@
+// 用户主页（旧实现）：资料卡 + 分段（贴子/回复/关注的吧）+
+// 信息流卡片行 / 吧行；关注、拉黑、UID 复制、主页分享、粉丝关注列表全原生。
+//
+// 数据 TiebaProfileAPI；行渲染 TiebaKindListContentView（feed 行复用
+// TiebaFeedRowView/TiebaRowMetrics，吧行走 TiebaSimpleRows 的 user 变体），
+// 资料卡 = TiebaUserProfileHeaderView（滚动头，挂 headerSpec 的 userProfile）。
+import UIKit
+
+final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen {
+  var screenTitle: String? { detail?.displayName }
+  var screenRightBarItems: [UIBarButtonItem]? { (shareBarItem() ?? []) + forumCardBarItem() }
+
+  let uid: String
+  let list = TiebaKindListContentView()
+  let stateView = UIContentUnavailableView(configuration: .loading())
+  /// 首屏资料骨架（旧实现同款：row 变体、8 行）
+  let skeletonView = TiebaSkeletonList(variant: .row, count: 8)
+
+  var detail: TiebaProfileDetail?
+  var isFollowing = false
+  var isBlocked = false
+  var isOwn = false
+  var activeTab: String
+  enum ProfileRowItem {
+    case post(TiebaTypedFeedItem)
+    case forum(TiebaProfileForum)
+  }
+  var rows: [TiebaTypedKindRow] = []
+  var page = 1
+  var hasMore = false
+  var isLoading = false
+  var isLoadingMore = false
+  var isUserRefresh = false
+  var loadSeq = 0
+  /// 行页发布（页键守卫 + 整页后台测量都收敛在 driver）。
+  lazy var driver = TiebaRowPageDriver(list: list, keyPrefix: "user-\(uid)")
+  var expandedKeys: Set<String> = []
+  var likeMirror: [String: Bool] = [:]
+  /// 头像补齐后的合并重推任务（见 scheduleAvatarRepublish）。
+  var avatarRepublishWork: DispatchWorkItem?
+  /// F-F：带吧上下文的入口（收到的赞等）进来时可选项展示该用户「在本吧等级」。
+  var forumContext: TiebaForumLevelContext?
+  var forumCard: TiebaUserCardAPI.ForumUserCard?
+  var forumCardRequested = false
+
+  /// 行源数据（与 rows 同序，用于点击定位；吧 tab 为 nil 占位）。
+  var rowItems: [ProfileRowItem] = []
+
+  static let tabs: [(label: String, value: String)] = [
+    ("贴子", "threads"), ("回复", "replies"), ("关注的吧", "forums"),
+  ]
+
+  /// 页面级栅格：内容列只保留**一层** 16pt 内缩（列表 horizontalInset 归零，
+  /// 16pt 由行内 paddingH 统一产出，页头/骨架沿同一栅格，不再叠成 20/22pt）。
+  enum Metrics {
+    /// 资料卡上方留白 = 8 + 4 = 12（Space 令牌组合，与旧版视觉同值）。
+    static let headerTopGap: CGFloat = TiebaDesignSystem.Space.s + TiebaDesignSystem.Space.xs
+    /// 内容列左右内缩：全页唯一一层。
+    static let contentInsetH: CGFloat = TiebaDesignSystem.Space.m
+  }
+
+  init(uid: String, tab: String) {
+    self.uid = uid
+    self.activeTab = ["threads", "replies", "forums"].contains(tab) ? tab : "threads"
+    super.init(nibName: nil, bundle: nil)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    view.backgroundColor = TiebaChromeTheme.current.background
+    applyPalette()
+    forumContext = TiebaUserCardBridge.consumeProfileContext(matching: uid)
+    list.onListEvent = { [weak self] event in self?.handleEvent(event) }
+    list.isHidden = true
+    stateView.isHidden = true
+    skeletonView.isHidden = true
+    registerBlockedState()
+    for subview in [list, stateView, skeletonView] as [UIView] {
+      subview.translatesAutoresizingMaskIntoConstraints = false
+      view.addSubview(subview)
+    }
+    NSLayoutConstraint.activate([
+      list.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      list.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      list.topAnchor.constraint(equalTo: view.topAnchor),
+      list.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+      stateView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      stateView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      stateView.topAnchor.constraint(equalTo: view.topAnchor),
+      stateView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+      skeletonView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      skeletonView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      skeletonView.topAnchor.constraint(equalTo: view.topAnchor),
+      skeletonView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+    ])
+    reload()
+  }
+
+  override func viewDidLayoutSubviews() {
+    super.viewDidLayoutSubviews()
+    applyInsets()
+    // 行宽契约 = 列表宽 − 2×horizontalInset（列表内缩恒 0，宽度直接用 list 宽）。
+    driver.updateWidth(list.bounds.width - list.horizontalInset * 2)
+  }
+
+  override func viewSafeAreaInsetsDidChange() {
+    super.viewSafeAreaInsetsDidChange()
+    applyInsets()
+  }
+
+  // MARK: - 状态
+
+  enum State {
+    case loading
+    case error(String)
+  }
+
+  func showState(_ state: State) {
+    switch state {
+    case .loading:
+      // 首次加载且无资料：骨架（原 loadingProfile && !user 分支）
+      stateView.configuration = UIContentUnavailableConfiguration.loading()
+      stateView.isHidden = true
+      skeletonView.isHidden = false
+    case .error(let message):
+      stateView.showError(message) { [weak self] in self?.reload() }
+      skeletonView.isHidden = true
+    }
+    list.isHidden = true
+  }
+
+  /// 拉黑本页用户后网络层会把作者内容过滤掉：本地屏蔽表里有它即提示（不猜服务端）。
+  func registerBlockedState() {
+    isBlocked = TiebaBlockStore.users().contains { $0.uid == uid }
+  }
+
+}

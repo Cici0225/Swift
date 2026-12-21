@@ -1,0 +1,180 @@
+// 发现 tab 的「推荐 / 关注」信息流段（旧实现）：
+// 数据 TiebaFeedAPI（proto），列表 = TiebaKindListContentView 的 feed 行，
+// 点赞/分享/屏蔽作者/不感兴趣/长文展开/图片菜单全在原生。
+//
+// 2026-12-04 二次拆分（S3 千行拆分，1050 行 → 主文件 + 3 分片 + 同文件独立控制器移出；逐字搬运，行为不变）：
+//   · TiebaExploreFeedViewController+Data.swift   数据面：reload / loadMore / fetch / seed / 行发布（fresh/inPlace）
+//   · TiebaExploreFeedViewController+Layout.swift 布局与状态：insets / 主题色板 / 空错态覆盖层 / showList / top anchor
+//   · TiebaExploreFeedViewController+Action.swift 事件与动作：行点击 / 菜单 / 点赞 / 屏蔽作者 / 屏蔽吧 / 不感兴趣
+//   · TiebaDislikeSheetViewController.swift       同文件里的「不感兴趣原因面板」独立控制器整体搬出
+// 主文件保留：类声明与全部存储属性、init、生命周期入口（viewDidLoad / viewDidLayoutSubviews /
+// viewSafeAreaInsetsDidChange）、外部驱动入口（handleFocus / handleBecameVisible / tabReselected）。
+// 唯一改动：类内 private 存储与方法 private→internal（分片 extension 跨文件访问必需）。
+import UIKit
+final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectable {
+  /// 快照键用的分段名（String 原始值：键里要拼进 KV）。
+  enum Segment: String {
+    case personalized
+    case concern
+  }
+
+  let segment: Segment
+  let list = TiebaKindListContentView()
+  /// 整页发布驱动（页键 = explore-<rec|concern>-<seq>）：测量在后台，旧页后到
+  /// 不覆盖新页。
+  lazy var driver = TiebaRowPageDriver(
+    list: list,
+    keyPrefix: "explore-\(segment == .personalized ? "rec" : "concern")"
+  )
+  let stateView = TiebaStateContentView()
+  /// 供发现页 chrome 收缩的只读滚动位置；更新只做一次标量赋值与阈值通知。
+  private(set) var chromeScrollOffsetY: CGFloat = 0
+  var onChromeScrollChange: ((CGFloat) -> Void)?
+  /// 父页顶栏（状态栏 + 标题 + 分段）占掉的高度，由 TiebaExploreViewController 下发。
+  /// 列表全屏出血，静止位必须自己让出这块，否则首卡会被顶栏玻璃盖住（同 issue #4 的口径）。
+  var chromeTopInset: CGFloat = 0 {
+    didSet {
+      guard abs(oldValue - chromeTopInset) > 0.5 else { return }
+      applyInsets()
+    }
+  }
+  var needsTopAnchorAfterRefresh = false
+  var topAnchorGeneration = 0
+  weak var observedListScrollView: UIScrollView?
+
+  /// 强类型信息流条目（零 [String: Any] 字典装箱），index 与列表行一一对应。
+  var items: [TiebaTypedFeedItem] = []
+  var expandedIds: Set<String> = []
+  var likeMirror: [String: Bool] = [:]
+  var pageTag = ""
+  var page = 1
+  var hasMore = false
+  /// 数据代际：reload 重拉首屏时自增。在飞的翻页回包若代际已变就整包丢弃，
+  /// 否则「触底翻页中下拉刷新」会把旧页 items 追加到新首屏之后（分页竞态）。
+  var loadGeneration = 0
+  var isLoading = false
+  var isLoadingMore = false
+  var isUserRefresh = false
+  var lastLoadedAt = Date.distantPast
+  var lastRowSignature = ""
+  /// 入口动画偏好的观察句柄（RAII：持有即订阅、释放即注销，不再手写 removeObserver）。
+  var prefToken: TiebaPreferenceObservation?
+
+  var isLoggedIn: Bool { !TiebaBackgroundSnapshot.shared.bduss.isEmpty }
+
+  init(segment: Segment) {
+    self.segment = segment
+    super.init(nibName: nil, bundle: nil)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+  // MARK: - 生命周期
+
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    view.backgroundColor = .clear
+    applyPalette()
+    // D2-3：列表不再整体隐藏 —— 空/错态改为覆盖层 + 触摸穿透，下拉刷新始终可用。
+    applyEntrancePreference()
+    // 本页实例常驻（explore 三个子页）：设置页改了值不会重走 viewDidLoad，
+    // 订阅偏好广播即时生效（TiebaPreferenceObservation 持有即订阅、释放即注销）。
+    prefToken = TiebaPreferenceChange.observe(key: "entranceAnimation") { [weak self] in
+      MainActor.assumeIsolated { self?.applyEntrancePreference() }
+    }
+    // 底栏重复点击走 tabReselected（用户口径：先回顶不刷新，顶部再按才刷新）。
+    stateView.isHidden = true
+    stateView.isDark = TiebaChromeTheme.current.dark
+    stateView.tintColor = TiebaExploreSurface.brandForeground
+    // 信息流骨架：thread 卡片、半数带图（旧实现同款：row 变体、8 行）
+    stateView.skeletonVariant = .thread
+    stateView.skeletonInsets = UIEdgeInsets(top: 8, left: 0, bottom: 24, right: 0)
+    stateView.onButtonPress = { [weak self] id in self?.handleStateButton(id) }
+    // 触摸穿透：状态层只负责画，手势落到底下仍可见的列表上（下拉刷新不被空态挡住）。
+    stateView.isUserInteractionEnabled = false
+    list.onListEvent = { [weak self] event in self?.handleEvent(event) }
+    list.onScroll = { [weak self] scrollView in
+      guard let self else { return }
+      self.observedListScrollView = scrollView
+      self.chromeScrollOffsetY = scrollView.contentOffset.y
+      self.onChromeScrollChange?(scrollView.contentOffset.y)
+    }
+    list.contentOffsetWillCommit = { scrollView, target in
+      // 只在落点已经贴顶时做一次轻吸附；不抢惯性，也不改分页触发。
+      let top = -scrollView.adjustedContentInset.top
+      if target.y > top, target.y - top < 30 {
+        target.y = top
+      }
+    }
+    for subview in [list, stateView] as [UIView] {
+      subview.translatesAutoresizingMaskIntoConstraints = false
+      view.addSubview(subview)
+    }
+    NSLayoutConstraint.activate([
+      list.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      list.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      list.topAnchor.constraint(equalTo: view.topAnchor),
+      list.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+      stateView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      stateView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      stateView.topAnchor.constraint(equalTo: view.topAnchor),
+      stateView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+    ])
+    if let seed = seedItems() {
+      items = seed
+      publishFresh()
+      showList()
+    } else {
+      showState(.loading)
+    }
+    // 首屏数据：冷启动一律照拉（SWR 快照只是先画出来，随后被真数据替换）。
+    reload()
+  }
+
+  override func viewDidLayoutSubviews() {
+    super.viewDidLayoutSubviews()
+    applyInsets()
+    captureListScrollViewIfNeeded()
+    // 行宽契约 = 列表宽 − 2×horizontalInset（内缩含内容列居中留白）。
+    driver.updateWidth(list.bounds.width - list.horizontalInset * 2)
+  }
+
+  override func viewSafeAreaInsetsDidChange() {
+    super.viewSafeAreaInsetsDidChange()
+    applyInsets()
+  }
+  // MARK: - 外部驱动（tab 根屏）
+
+  /// 聚焦（tab 选中 / 从二级页返回 / 回前台）：**一律不拉网络**。
+  /// 用户口径：列表不因聚焦自动刷新、更不该让人丢阅读位置；新数据只由显式动作拉
+  /// （下拉刷新、底栏重选、错误页重试）。这里只做零网络的本地回推。
+  func handleFocus() {
+    guard segment != .concern || isLoggedIn else { return }
+    // 偏好（字号/隐藏媒体/时间格式/屏蔽词）可能已变：行指纹变了才整页重测。
+    republishIfPreferencesChanged()
+    // D2-3：列表不再整体隐藏（空态改覆盖层），改以状态层是否可见判断何时让位给正文。
+    if stateView.isHidden == false, !items.isEmpty { showList() }
+  }
+
+  /// 段被切到前台：页数据可能已被其它列表整页挤出度量缓存，按行数复查。
+  func handleBecameVisible() {
+    guard !items.isEmpty else { return }
+    if TiebaKindRowPages.shared.rowCount(pageKey: driver.pageKey) != items.count {
+      publishFresh()
+    }
+  }
+
+  /// 底栏重复点击（用户口径）：不在顶部 → 只回顶，不刷新；已在顶部 → 顶部
+  /// 展示刷新动画并重拉。
+  func tabReselected() {
+    guard list.isAtTop else {
+      list.scrollToTop(animated: UIAccessibility.isReduceMotionEnabled == false)
+      return
+    }
+    TiebaSceneHaptics.fire("press")
+    isUserRefresh = true
+    needsTopAnchorAfterRefresh = true
+    list.beginRefreshing()
+    reload()
+  }
+}
