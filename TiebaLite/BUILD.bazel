@@ -19,9 +19,10 @@ swift_library(
     deps = ["//Sources/TiebaNative:TiebaNative", "//Modules/Zhihu:ZhihuModule", "//Modules/Weibo:WeiboModule"],
 )
 
-# 图标按部署底线二选一（rules_apple/actool.bzl 的硬规矩）：≥26 可以用 Icon Composer 的
-# *.icon 包，<26 必须用 *.appiconset（.icon 在低底线**不产出任何图标条目**，
-# CFBundleIconName 会悬空）。底线 17 这条分支只能走 AppIcon.appiconset。
+# 图标：最低系统已升 iOS 26，rules_apple actool 校验拒绝旧版 .appiconset
+# （Legacy .appiconset files should not be used on iOS 26+），改用 Icon Composer
+# AppIcon.icon 包（icon.json + Assets/swift.svg 三色渐变雨燕，纯白底）。
+# 旧 Images.xcassets/AppIcon.appiconset 不再引用（连接器无法删文件，留仓无害）。
 #
 # 2026-10-07 的经过（从 main 带过来）：曾换用 Icon Composer 文档（expo.icon → AppIcon.icon，
 # 拆成 fill + 透明底 mark 图层），图标切换能力有了但 actool 要重新渲染合成，Assets.car
@@ -32,7 +33,7 @@ swift_library(
 #     icon-1024-dark.png / icon-1024-tinted.png 两项（各约 50KB），不必回到图层方案。
 filegroup(
     name = "app_icon",
-    srcs = glob(["Images.xcassets/AppIcon.appiconset/**"]),
+    srcs = glob(["AppIcon.icon/**"]),
 )
 
 filegroup(

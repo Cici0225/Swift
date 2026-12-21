@@ -10,9 +10,6 @@ fetch() { # repo commit path dest
   curl -fsSL "https://raw.githubusercontent.com/$1/$2/$3" -o "$4"
 }
 for f in Extensions/TiebaLiveActivity/AppIcon.png TiebaLite/AboutIcon.png \
-  TiebaLite/Images.xcassets/AppIcon.appiconset/icon-1024.png \
-  TiebaLite/Images.xcassets/AppIcon.appiconset/icon-1024-dark.png \
-  TiebaLite/Images.xcassets/AppIcon.appiconset/icon-1024-tinted.png \
   TiebaLite/Images.xcassets/SplashScreenLogo.imageset/image.png \
   TiebaLite/Images.xcassets/SplashScreenLogo.imageset/image@2x.png \
   TiebaLite/Images.xcassets/SplashScreenLogo.imageset/image@3x.png \
