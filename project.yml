@@ -139,10 +139,11 @@ targets:
         embed: true
       - target: WeiboModule
         embed: true
-      # SwiftProtobuf 若解析为动态库需随 App 嵌入；静态时此项无产物。
+      # SwiftProtobuf 只链接不 embed：Xcode 的 SPM 集成会自动嵌入动态
+      # 产物，XcodeGen 再加一份 copy 会报 Unexpected duplicate tasks。
       - package: SwiftProtobuf
         product: SwiftProtobuf
-        embed: true
+        embed: false
     settings:
       base:
         # 新基底新 bundle id：三平台重新登录，旧 TiebaLite 数据不迁移。
