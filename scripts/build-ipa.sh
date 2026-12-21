@@ -38,6 +38,8 @@ echo "== xcodegen generate =="
 xcodegen generate --spec project.yml
 
 echo "== xcodebuild ($CONFIGURATION, unsigned) =="
+mkdir -p build
+set +e
 xcodebuild \
   -project Swift.xcodeproj \
   -scheme Swift \
@@ -47,7 +49,16 @@ xcodebuild \
   CODE_SIGNING_ALLOWED=NO \
   CODE_SIGNING_REQUIRED=NO \
   CODE_SIGN_IDENTITY= \
-  build
+  build 2>&1 | tee build/xcodebuild.log
+build_status=${PIPESTATUS[0]}
+set -e
+if [ "$build_status" -ne 0 ]; then
+  # 把 error 行打成 annotation，公开 API 也能看到失败原因。
+  grep -m 20 -E "error:|BUILD FAILED" build/xcodebuild.log | while IFS= read -r line; do
+    echo "::error::${line:0:500}"
+  done
+  exit "$build_status"
+fi
 
 if [ ! -d "$APP_PATH" ]; then
   echo "::error::构建产物不存在: $APP_PATH" >&2
