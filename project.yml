@@ -149,6 +149,8 @@ targets:
         # 新基底新 bundle id：三平台重新登录，旧 TiebaLite 数据不迁移。
         PRODUCT_BUNDLE_IDENTIFIER: com.cici0225.swift
         PRODUCT_NAME: Swift
+        # 模块名不能叫 Swift（标准库保留名，CI run #20 报错）；显示名仍 Swift。
+        PRODUCT_MODULE_NAME: SwiftApp
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Swift

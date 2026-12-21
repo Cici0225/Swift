@@ -21,5 +21,6 @@
   为后续替换微博/知乎/X 列表卡片留接口（全 SwiftUI 真复用）。
 - 动画全 SwiftUI 统一（2026-12-21 换 TiebaPure 基底后）：壳层与各平台页面同框架，
   统一卡片/底栏/转场复用代码；底栏用 iOS 26 原生 Liquid Glass。
-- 图标：原版雨燕轮廓三色渐变（蓝翼→珊瑚身→青尾，纯白底，液态玻璃质感），
-  已按 iOS 26 Icon Composer `.icon` 格式入仓（App/AppIcon.icon，描摹定稿图的 SVG 矢量近似版）。
+- 图标：纯白底黑色液态玻璃雨燕（2026-12-22 用户对比三色版后改定黑色版，
+  雨燕占图标宽约 72%、居中留白），已按 iOS 26 Icon Composer `.icon` 格式入仓
+  （App/AppIcon.icon，描摹定稿图的 SVG 矢量近似版，玻璃高光由 Icon Composer 分层渲染）。
