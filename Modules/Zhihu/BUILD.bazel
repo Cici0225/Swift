@@ -5,7 +5,6 @@ package(default_visibility = ["//visibility:public"])
 swift_library(
     name = "ZhihuModule",
     srcs = glob(["ZhihuPlusPlus/**/*.swift"]),
-    features = ["swift.enable_v6"],
     module_name = "ZhihuModule",
 )
 
