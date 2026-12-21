@@ -1,0 +1,1050 @@
+// TiebaEntry.swift — Swift 三合一壳层与贴吧模块（TiebaPure, GPL-3.0）的公开入口。
+//
+// 模块名 TiebaModule（framework），壳层只经本文件的 public API 与贴吧交互，
+// TiebaPure/ 下源码保持 internal，不向壳层暴露。
+//
+// 导航实现选型（求稳妥，不改 TiebaPure 内部页面结构）：
+// - 四个壳层页签各用一个独立 UIHostingController 子控制器承载、懒创建后保活，
+//   每页内部沿用原有 NavigationStack（首页 ReaderSplitLayout 自带、我的 MeView
+//   自带、消息/搜索由本文件包一层 NavigationStack），切页只切换子视图可见性，
+//   各页导航栈与滚动位置互不影响。
+// - openThread/openForum/openSettings 以 fullScreenCover 形式从根控制器呈现，
+//   自带 NavigationStack 与「关闭」按钮（沿用原 ExternalRouteView 的做法），
+//   不依赖当前页签的内部导航栈状态，任何页签下都能打开。
+// - openSearch 切到搜索页签并以新关键词重建 SearchResultsView；openProfile
+//   切到「我的」页签（MeView 即资料页，未登录时自带登录入口）。
+// - 详情可见性：根控制器在可见期间以 0.2s 定时器检查当前页签子树——任一
+//   UINavigationController 深度 > 1 或存在模态呈现（cover/sheet）即视为详情页，
+//   变化时回调 onDetailVisibilityChanged。TiebaPure 内部导航路径不对外暴露，
+//   UIKit 层级检查是无需改内部代码即可靠感知 push/pop 与模态的办法。
+// - 主题跟随系统由壳层统一控制，本文件不套用 TiebaPure 自己的
+//   preferredColorScheme（其设置页外观选项因此不生效，属预期）。
+
+import Combine
+import Foundation
+import Observation
+import SwiftUI
+import UIKit
+
+// MARK: - 壳层页签与控制器
+
+/// 贴吧模块在壳层底栏中的四个页面。
+public enum TiebaShellTab: Hashable, CaseIterable, Sendable {
+    case home
+    /// 消息（回复我的 / @我的）。
+    case following
+    /// 我的 / 资料页。
+    case account
+    case search
+}
+
+/// 壳层与贴吧模块之间的双向控制通道。
+///
+/// 壳层改 `selected` 切换页面；进入 / 退出详情页（push 或模态）时经
+/// `onDetailVisibilityChanged` 通知壳层收起 / 恢复底栏。
+/// 其余动作由根视图控制器在创建时注册 handler 实现；根视图尚未创建时
+/// openThread/openForum/openSettings 会先排队，根视图出现后补发，
+/// openSearch/openProfile 只改状态，根视图创建后自然生效。
+@MainActor
+@Observable
+public final class TiebaShellController {
+    public init() {}
+
+    public var selected: TiebaShellTab = .home
+    public var onDetailVisibilityChanged: ((Bool) -> Void)?
+
+    // 以下为模块内部状态，不属于壳层 API。
+    @ObservationIgnored var reselectHandler: (@MainActor () -> Void)?
+    @ObservationIgnored var openRouteHandler: (@MainActor (TiebaShellRoute) -> Void)?
+    /// 首页刷新令牌：reselect 在首页根部时递增，HomeView 据此滚回顶部并刷新。
+    var homeRefreshToken = 0
+    /// 搜索页签当前关键词与重建令牌（openSearch 时递增，强制以新词重建搜索页）。
+    var searchKeyword = ""
+    var searchToken = 0
+    /// 根视图未就绪时排队的呈现型路由。
+    @ObservationIgnored var pendingRoutes: [TiebaShellRoute] = []
+
+    /// 再次点选当前页签：详情页时回到根部，根部时滚回顶部（首页同时刷新）。
+    public func reselect() {
+        reselectHandler?()
+    }
+
+    /// 打开贴吧设置页（模态呈现，自带关闭按钮）。
+    public func openSettings() {
+        enqueue(.settings)
+    }
+
+    /// 打开「我的」资料页（切到 account 页签；未登录时该页显示登录入口）。
+    public func openProfile() {
+        selected = .account
+    }
+
+    /// 打开搜索页并以指定关键词搜索（空串则只打开搜索页）。
+    public func openSearch(keyword: String) {
+        searchKeyword = keyword
+        searchToken &+= 1
+        selected = .search
+    }
+
+    /// 打开指定贴吧（模态呈现）。`name` 为不带「吧」后缀的吧名（与接口一致），
+    /// `id` 未知时传 0，页面按吧名加载。
+    public func openForum(name: String, id: Int64) {
+        enqueue(.forum(name: name, id: id))
+    }
+
+    /// 打开指定帖子详情（模态呈现）。
+    public func openThread(id: Int64) {
+        enqueue(.thread(id: id))
+    }
+
+    private func enqueue(_ route: TiebaShellRoute) {
+        if let openRouteHandler {
+            openRouteHandler(route)
+        } else {
+            pendingRoutes.append(route)
+        }
+    }
+}
+
+/// 呈现型路由（模块内部）。
+enum TiebaShellRoute: Equatable {
+    case settings
+    case forum(name: String, id: Int64)
+    case thread(id: Int64)
+}
+
+// MARK: - 壳层 DTO
+
+/// 壳层账号管理页展示用的贴吧账号摘要。
+public struct TiebaAccountSummary: Sendable {
+    public let name: String?
+    public let avatarURL: URL?
+    public let isLoggedIn: Bool
+    public let detail: String?
+
+    public init(name: String?, avatarURL: URL?, isLoggedIn: Bool, detail: String?) {
+        self.name = name
+        self.avatarURL = avatarURL
+        self.isLoggedIn = isLoggedIn
+        self.detail = detail
+    }
+}
+
+/// 关注的吧摘要。注意：TiebaPure 现有关注列表接口只返回 id/吧名/头像，
+/// 无等级与今日签到状态，`levelName` 恒为 ""、`isSign` 恒为 false（近似项）。
+public struct TiebaForumSummary: Identifiable, Sendable {
+    public let id: Int64
+    public let name: String
+    public let avatarURL: URL?
+    public let levelName: String
+    public let isSign: Bool
+
+    public init(id: Int64, name: String, avatarURL: URL?, levelName: String, isSign: Bool) {
+        self.id = id
+        self.name = name
+        self.avatarURL = avatarURL
+        self.levelName = levelName
+        self.isSign = isSign
+    }
+}
+
+/// 聚合流中的一条贴吧内容（壳层 DTO，不暴露模块内部模型）。
+public struct TiebaAggregateItem: Identifiable, Sendable {
+    public let id: String
+    public let authorName: String
+    public let avatarURL: URL?
+    public let date: Date?
+    public let title: String
+    public let text: String
+    public let imageURLs: [URL]
+    public let sourceLabel: String
+
+    public init(
+        id: String,
+        authorName: String,
+        avatarURL: URL?,
+        date: Date?,
+        title: String,
+        text: String,
+        imageURLs: [URL],
+        sourceLabel: String
+    ) {
+        self.id = id
+        self.authorName = authorName
+        self.avatarURL = avatarURL
+        self.date = date
+        self.title = title
+        self.text = text
+        self.imageURLs = imageURLs
+        self.sourceLabel = sourceLabel
+    }
+}
+
+/// 聚合流一页结果：`nextCursor` 为下一页页码字符串，无更多时为 nil。
+public struct TiebaAggregatePage: Sendable {
+    public let items: [TiebaAggregateItem]
+    public let nextCursor: String?
+    public let hasMore: Bool
+
+    public init(items: [TiebaAggregateItem], nextCursor: String?, hasMore: Bool) {
+        self.items = items
+        self.nextCursor = nextCursor
+        self.hasMore = hasMore
+    }
+}
+
+// MARK: - 公开入口
+
+public enum TiebaEntry {
+    /// 创建贴吧根视图控制器。每次调用返回新控制器，但底层运行时
+    /// （AppEnvironment、账号状态）为模块级单例，多次挂载共享同一登录态。
+    @MainActor
+    public static func makeRootViewController(controller: TiebaShellController) -> UIViewController {
+        TiebaRootViewController(controller: controller, runtime: TiebaRuntime.shared)
+    }
+
+    /// 当前贴吧账号摘要；未登录时 isLoggedIn 为 false、其余为 nil。
+    public static func accountSummary() async -> TiebaAccountSummary {
+        let runtime = await MainActor.run { TiebaRuntime.shared }
+        return await runtime.accountSummary()
+    }
+
+    /// 已关注的吧列表；未登录时返回空数组。
+    public static func followedForums() async throws -> [TiebaForumSummary] {
+        let runtime = await MainActor.run { TiebaRuntime.shared }
+        return try await runtime.followedForums()
+    }
+
+    /// 聚合流分页：首页个性化推荐（与 HomeView 同一接口 personalizedThreads），
+    /// `cursor` 为页码字符串，nil 表示第一页。条目已按本机屏蔽规则过滤。
+    public static func aggregatePage(cursor: String?) async throws -> TiebaAggregatePage {
+        let runtime = await MainActor.run { TiebaRuntime.shared }
+        return try await runtime.aggregatePage(cursor: cursor)
+    }
+
+    /// 热门标题。TiebaPure 无热搜/热门接口，近似实现：取首页推荐第一页的
+    /// 帖子标题（去重、去空，最多 20 条）。
+    public static func hotThreadTitles() async throws -> [String] {
+        let runtime = await MainActor.run { TiebaRuntime.shared }
+        return try await runtime.hotThreadTitles()
+    }
+
+    // MARK: 一键签到（用户点击触发）
+
+    /// 是否正在签到（仅统计经 startSignAll 触发的运行）。
+    public static var isSigning: Bool {
+        TiebaSignState.shared.isSigning
+    }
+
+    /// 最近一次签到进度/结果文案；从未签到过时为 nil。
+    public static func signProgressText() -> String? {
+        TiebaSignState.shared.progressText
+    }
+
+    /// 订阅签到进度变化，回调在主线程执行，参数为最新进度文案。
+    /// 返回观察者 id，供 removeSignProgressObserver 注销。
+    @discardableResult
+    public static func addSignProgressObserver(
+        _ observer: @escaping @MainActor (String?) -> Void
+    ) -> UUID {
+        TiebaSignState.shared.addObserver(observer)
+    }
+
+    public static func removeSignProgressObserver(_ id: UUID) {
+        TiebaSignState.shared.removeObserver(id)
+    }
+
+    /// 一键签到全部关注的吧。复用 ForumSignCoordinator（逐个串行请求、
+    /// 同会话并发调用自动合并）；未登录时只更新进度文案、不发请求。
+    /// 进度粒度受协调器限制：只有「开始 / 完成（含成功/已签/失败数）」两段文案。
+    public static func startSignAll() {
+        let state = TiebaSignState.shared
+        guard state.beginRun() else { return }
+        Task { @MainActor in
+            let runtime = TiebaRuntime.shared
+            await runtime.ensureAccountLoaded()
+            guard let account = runtime.account else {
+                state.finishRun(text: "未登录，无法签到")
+                return
+            }
+            let coordinator = runtime.environment.forumSignCoordinator
+            let summary = await coordinator.signAllFollowedForums(account: account)
+            if let error = coordinator.lastError {
+                state.finishRun(text: "签到失败：\(error)")
+            } else {
+                state.finishRun(text: ForumSignSummaryText.message(for: summary))
+            }
+        }
+    }
+}
+
+// MARK: - 签到状态（线程安全，供壳层任意线程读）
+
+final class TiebaSignState: @unchecked Sendable {
+    static let shared = TiebaSignState()
+
+    private let lock = NSLock()
+    private var signing = false
+    private var text: String?
+    private var observers: [UUID: @MainActor (String?) -> Void] = [:]
+
+    var isSigning: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return signing
+    }
+
+    var progressText: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return text
+    }
+
+    func addObserver(_ observer: @escaping @MainActor (String?) -> Void) -> UUID {
+        let id = UUID()
+        lock.lock()
+        observers[id] = observer
+        lock.unlock()
+        return id
+    }
+
+    func removeObserver(_ id: UUID) {
+        lock.lock()
+        observers[id] = nil
+        lock.unlock()
+    }
+
+    /// 返回 false 表示已有运行在进行，调用方应放弃本次触发。
+    func beginRun() -> Bool {
+        lock.lock()
+        guard signing == false else {
+            lock.unlock()
+            return false
+        }
+        signing = true
+        text = "正在签到…"
+        let current = observers
+        let currentText = text
+        lock.unlock()
+        notify(current, text: currentText)
+        return true
+    }
+
+    func finishRun(text: String) {
+        lock.lock()
+        signing = false
+        self.text = text
+        let current = observers
+        lock.unlock()
+        notify(current, text: text)
+    }
+
+    private func notify(_ observers: [UUID: @MainActor (String?) -> Void], text: String?) {
+        guard observers.isEmpty == false else { return }
+        Task { @MainActor in
+            for observer in observers.values {
+                observer(text)
+            }
+        }
+    }
+}
+
+// MARK: - 模块运行时（原 TiebaPureApp + RootView 的状态逻辑）
+
+/// 模块级单例：持有 AppEnvironment 与各 store、当前账号，并处理账号切换
+/// 失效屏障、登录失效自动退出、每日自动签到（沿用 TiebaPure 原行为，
+/// 受其设置页「自动签到」开关控制，默认关）。
+@MainActor
+final class TiebaRuntime: ObservableObject {
+    static let shared = TiebaRuntime()
+
+    let environment: AppEnvironment
+    let appearanceStore: AppAppearanceStore
+    let readingPreferencesStore: ReadingPreferencesStore
+    let readerFontStore: ReaderFontStore
+
+    @Published private(set) var account: Account?
+    @Published private(set) var didLoadAccount = false
+
+    /// 登录失效提示的呈现通道，由根视图控制器注册；未注册时先暂存。
+    var presentNotice: ((String, String) -> Void)? {
+        didSet {
+            if let pendingNotice, let presentNotice {
+                self.pendingNotice = nil
+                presentNotice(pendingNotice.0, pendingNotice.1)
+            }
+        }
+    }
+    private var pendingNotice: (String, String)?
+
+    private var cancellables: Set<AnyCancellable> = []
+    private var accountLoadTask: Task<Void, Never>?
+    private var accountTransitionTask: Task<Void, Never>?
+    private var accountTransitionGeneration = 0
+    private var expiringSession: AccountSessionIdentity?
+    private var sessionExpirationTask: Task<Void, Never>?
+
+    private init() {
+        environment = AppEnvironment.live()
+        appearanceStore = AppAppearanceStore.live()
+        readingPreferencesStore = ReadingPreferencesStore.live()
+        readerFontStore = ReaderFontStore.shared
+
+        // 原 TiebaPureApp 的字体就绪后对账逻辑。
+        readerFontStore.$isReady
+            .filter { $0 }
+            .sink { [weak self] _ in
+                guard let self else { return }
+                readingPreferencesStore.reconcileAvailableImportedFonts(readerFontStore.entries)
+            }
+            .store(in: &cancellables)
+
+        environment.accountStore.accountDidChange
+            .sink { [weak self] newAccount in
+                guard let self else { return }
+                accountTransitionGeneration &+= 1
+                let generation = accountTransitionGeneration
+                accountTransitionTask?.cancel()
+                accountTransitionTask = Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    await updateAccount(newAccount, generation: generation)
+                    guard Task.isCancelled == false,
+                          generation == accountTransitionGeneration else { return }
+                    didLoadAccount = true
+                    await signAutomaticallyIfNeeded()
+                }
+            }
+            .store(in: &cancellables)
+
+        environment.sessionExpirationMonitor.expiredSessions
+            .sink { [weak self] session in
+                self?.handleSessionExpiration(session)
+            }
+            .store(in: &cancellables)
+
+        // 回到前台时尝试每日自动签到（协调器内有按日戳记，一天至多一次）。
+        NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
+            .sink { [weak self] _ in
+                guard let self, didLoadAccount else { return }
+                Task { @MainActor [weak self] in
+                    await self?.signAutomaticallyIfNeeded()
+                }
+            }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(
+            for: UIApplication.didReceiveMemoryWarningNotification
+        )
+        .sink { _ in
+            InlineContentTextMeasurementCache.drain()
+            InlineContentTextViewPool.drain()
+            Task {
+                await TiebaImagePipeline.shared.releaseDecodedImageCache()
+            }
+        }
+        .store(in: &cancellables)
+
+        accountLoadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let generation = accountTransitionGeneration
+            let loadedAccount = try? await environment.accountStore.load()
+            guard generation == accountTransitionGeneration else { return }
+            await updateAccount(loadedAccount, generation: generation)
+            guard generation == accountTransitionGeneration else { return }
+            didLoadAccount = true
+            await signAutomaticallyIfNeeded()
+        }
+    }
+
+    /// 等待首次账号加载完成（聚合/签到等入口在根视图未挂载时也能拿到账号）。
+    func ensureAccountLoaded() async {
+        await accountLoadTask?.value
+    }
+
+    private func signAutomaticallyIfNeeded() async {
+        await environment.forumSignCoordinator.signAutomaticallyIfNeeded(account: account)
+    }
+
+    // MARK: 账号切换与登录失效（移植自原 RootView）
+
+    private func handleSessionExpiration(_ session: AccountSessionIdentity) {
+        guard SessionExpirationHandlingPolicy.shouldHandle(
+            reportedSession: session,
+            currentAccount: account,
+            expiringSession: expiringSession
+        ) else { return }
+
+        expiringSession = session
+        showNotice(title: "登录已失效", message: "当前账号的登录状态已失效，应用将退出该账号，请重新登录。")
+        sessionExpirationTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await environment.logoutCoordinator.logOut()
+            } catch is CancellationError {
+                if account?.sessionIdentity == session {
+                    expiringSession = nil
+                }
+            } catch {
+                if account?.sessionIdentity == session {
+                    expiringSession = nil
+                    showNotice(
+                        title: "自动退出失败",
+                        message: "登录状态已失效，但未能清理本机账号数据。\(ReaderErrorMessage.message(for: error))"
+                    )
+                }
+            }
+            sessionExpirationTask = nil
+        }
+    }
+
+    private func showNotice(title: String, message: String) {
+        if let presentNotice {
+            presentNotice(title, message)
+        } else {
+            pendingNotice = (title, message)
+        }
+    }
+
+    private func updateAccount(_ newAccount: Account?, generation: Int) async {
+        let previousAccount = account
+        let invalidatedAccountID = AccountTransitionPolicy.invalidatedAccountID(
+            previous: previousAccount,
+            next: newAccount
+        )
+        let invalidatedSession = AccountTransitionPolicy.invalidatedSession(
+            previous: previousAccount,
+            next: newAccount
+        )
+        if let invalidatedSession {
+            environment.socialMutationCoordinator.establishInvalidationBarrier(
+                session: invalidatedSession
+            )
+            environment.forumSignCoordinator.establishInvalidationBarrier(
+                session: invalidatedSession
+            )
+        }
+        if let invalidatedAccountID {
+            environment.contentSubmissionCoordinator.establishInvalidationBarrier(
+                accountID: invalidatedAccountID
+            )
+        }
+        var socialDrain: Task<Void, Never>?
+        if let invalidatedSession {
+            socialDrain = Task { @MainActor [environment] in
+                await environment.socialMutationCoordinator.drainInvalidatedOperations(
+                    session: invalidatedSession
+                )
+            }
+        }
+        var contentDrain: Task<Void, Never>?
+        if let invalidatedAccountID {
+            contentDrain = Task { @MainActor [environment] in
+                await environment.contentSubmissionCoordinator.drainInvalidatedOperations(
+                    accountID: invalidatedAccountID
+                )
+            }
+        }
+        var forumSignDrain: Task<Void, Never>?
+        if let invalidatedSession {
+            forumSignDrain = Task { @MainActor [environment] in
+                await environment.forumSignCoordinator.drainInvalidatedOperations(
+                    session: invalidatedSession
+                )
+            }
+        }
+        if let socialDrain { await socialDrain.value }
+        if let contentDrain { await contentDrain.value }
+        if let forumSignDrain { await forumSignDrain.value }
+        defer {
+            if let invalidatedAccountID {
+                environment.contentSubmissionCoordinator.endInvalidation(
+                    accountID: invalidatedAccountID
+                )
+            }
+            if let invalidatedSession {
+                environment.forumSignCoordinator.endInvalidation(session: invalidatedSession)
+                environment.socialMutationCoordinator.endInvalidation(session: invalidatedSession)
+            }
+        }
+
+        if let previousAccount, invalidatedSession != nil {
+            environment.socialRelationshipState.reset(accountID: previousAccount.id)
+        }
+        guard Task.isCancelled == false,
+              generation == accountTransitionGeneration else { return }
+        account = newAccount
+        if newAccount?.sessionIdentity != expiringSession {
+            expiringSession = nil
+        }
+        if AccountTransitionPolicy.shouldReleaseGlobalInvalidation(
+            previous: previousAccount,
+            next: newAccount
+        ) {
+            environment.contentSubmissionCoordinator.endInvalidation()
+            environment.socialMutationCoordinator.endInvalidation()
+            environment.forumSignCoordinator.endInvalidation()
+        }
+    }
+
+    // MARK: 壳层数据接口实现
+
+    func accountSummary() async -> TiebaAccountSummary {
+        await ensureAccountLoaded()
+        guard let account else {
+            return TiebaAccountSummary(name: nil, avatarURL: nil, isLoggedIn: false, detail: nil)
+        }
+        let name = account.displayName.isEmpty ? account.name : account.displayName
+        return TiebaAccountSummary(
+            name: name.isEmpty ? nil : name,
+            avatarURL: account.portraitURL,
+            isLoggedIn: true,
+            detail: "UID \(account.uid)"
+        )
+    }
+
+    func followedForums() async throws -> [TiebaForumSummary] {
+        await ensureAccountLoaded()
+        guard let account else { return [] }
+        let forums = try await environment.api.followedForums(account: account)
+        // 接口不含等级/签到状态，levelName/isSign 为近似空值（见 DTO 注释）。
+        return forums.map {
+            TiebaForumSummary(
+                id: $0.id,
+                name: $0.name,
+                avatarURL: $0.avatarURL,
+                levelName: "",
+                isSign: false
+            )
+        }
+    }
+
+    func aggregatePage(cursor: String?) async throws -> TiebaAggregatePage {
+        await ensureAccountLoaded()
+        let page = max(1, cursor.flatMap(Int.init) ?? 1)
+        let threads = try await environment.api.personalizedThreads(
+            account: account,
+            page: page,
+            loadType: page == 1 ? 1 : 2
+        )
+        let items = threads
+            .filter(TiebaContentFilter.shouldKeep(thread:))
+            .map { thread in
+                TiebaAggregateItem(
+                    id: String(thread.id),
+                    authorName: thread.author.displayNameResolved,
+                    avatarURL: thread.author.portraitURL,
+                    date: thread.createdAt ?? thread.lastReplyAt,
+                    title: thread.title,
+                    text: thread.textPreview,
+                    imageURLs: thread.blocks.compactMap { block in
+                        if case let .image(image) = block {
+                            return image.originalURL ?? image.thumbnailURL
+                        }
+                        return nil
+                    },
+                    sourceLabel: "贴吧"
+                )
+            }
+        let hasMore = threads.isEmpty == false
+        return TiebaAggregatePage(
+            items: items,
+            nextCursor: hasMore ? String(page + 1) : nil,
+            hasMore: hasMore
+        )
+    }
+
+    func hotThreadTitles() async throws -> [String] {
+        await ensureAccountLoaded()
+        // 无热门接口，近似：首页推荐第一页标题去重。
+        let threads = try await environment.api.personalizedThreads(
+            account: account,
+            page: 1,
+            loadType: 1
+        )
+        var seen = Set<String>()
+        var titles: [String] = []
+        for thread in threads where TiebaContentFilter.shouldKeep(thread: thread) {
+            let title = thread.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard title.isEmpty == false, seen.insert(title).inserted else { continue }
+            titles.append(title)
+            if titles.count >= 20 { break }
+        }
+        return titles
+    }
+}
+
+// MARK: - 环境注入
+
+extension View {
+    /// 注入原 TiebaPureApp 的全部 environmentObject 与阅读偏好环境值。
+    /// 不注入 preferredColorScheme：主题由壳层跟随系统统一控制。
+    func tiebaEnvironment(_ runtime: TiebaRuntime) -> some View {
+        environmentObject(runtime.environment)
+            .environmentObject(runtime.environment.contentSubmissionSettingsStore)
+            .environmentObject(runtime.environment.forumSignSettingsStore)
+            .environmentObject(runtime.environment.forumSignCoordinator)
+            .environmentObject(runtime.appearanceStore)
+            .environmentObject(runtime.readingPreferencesStore)
+            .environmentObject(runtime.readerFontStore)
+            .environment(\.readingPreferences, runtime.readingPreferencesStore.preferences)
+    }
+}
+
+// MARK: - 页签根视图
+
+private struct TiebaTabRootView: View {
+    let tab: TiebaShellTab
+    let controller: TiebaShellController
+    @ObservedObject var runtime: TiebaRuntime
+    // 阅读偏好变化时需重建环境值，故观察该 store。
+    @ObservedObject var readingPreferencesStore: ReadingPreferencesStore
+
+    var body: some View {
+        Group {
+            if runtime.didLoadAccount == false {
+                ProgressView()
+                    .controlSize(.large)
+            } else {
+                tabContent
+            }
+        }
+        .tiebaEnvironment(runtime)
+    }
+
+    @ViewBuilder
+    private var tabContent: some View {
+        switch tab {
+        case .home:
+            // HomeView 经 ReaderSplitLayout 自带 NavigationStack。
+            HomeView(account: runtime.account, refreshToken: controller.homeRefreshToken)
+        case .following:
+            NavigationStack {
+                if let account = runtime.account {
+                    MessagesView(account: account)
+                } else {
+                    TiebaLoginPromptView()
+                }
+            }
+        case .account:
+            // MeView 自带 NavigationStack，未登录时自带登录入口。
+            MeView(account: runtime.account)
+        case .search:
+            NavigationStack {
+                SearchResultsView(
+                    account: runtime.account,
+                    scope: .global,
+                    initialKeyword: controller.searchKeyword
+                )
+                // openSearch 递增令牌后以新关键词重建（initialKeyword 只在
+                // 首次构造时生效），代价是重置搜索页内部状态。
+                .id(controller.searchToken)
+            }
+        }
+    }
+}
+
+/// 未登录时的消息页：登录入口（MessagesView 本身只有提示文案、无登录按钮）。
+private struct TiebaLoginPromptView: View {
+    @State private var showsLogin = false
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "person.crop.circle.badge.exclamationmark")
+                .font(.largeTitle)
+                .foregroundStyle(.secondary)
+            Text("登录后查看消息")
+                .font(.headline)
+            Text("登录后可以在这里查看回复我的和@我的消息。")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Button {
+                showsLogin = true
+            } label: {
+                Label("手机号验证码登录", systemImage: "iphone.gen2")
+                    .frame(maxWidth: .infinity, alignment: .center)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .navigationTitle("消息")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showsLogin) {
+            NavigationStack {
+                LoginView()
+                    .navigationTitle("手机号验证码登录")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("关闭") { showsLogin = false }
+                        }
+                    }
+            }
+        }
+    }
+}
+
+/// 呈现型路由的根视图：自带 NavigationStack 与关闭按钮。
+private struct TiebaRouteRootView: View {
+    let route: TiebaShellRoute
+    @ObservedObject var runtime: TiebaRuntime
+    @ObservedObject var readingPreferencesStore: ReadingPreferencesStore
+    let onClose: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            content
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("关闭", action: onClose)
+                    }
+                }
+        }
+        .tiebaEnvironment(runtime)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch route {
+        case .settings:
+            SettingsView(account: runtime.account)
+        case let .forum(name, id):
+            ForumThreadsView(
+                account: runtime.account,
+                forum: Forum(
+                    id: id,
+                    name: name,
+                    displayName: name.hasSuffix("吧") ? name : "\(name)吧",
+                    avatarURL: nil,
+                    memberCount: 0,
+                    threadCount: 0
+                )
+            )
+        case let .thread(id):
+            ThreadDetailView(account: runtime.account, threadID: id)
+        }
+    }
+}
+
+// MARK: - 根视图控制器
+
+@MainActor
+private final class TiebaRootViewController: UIViewController {
+    private let controller: TiebaShellController
+    private let runtime: TiebaRuntime
+    private var tabControllers: [TiebaShellTab: UIViewController] = [:]
+    private var detailTimer: Timer?
+    private var lastDetailVisibility: Bool?
+
+    init(controller: TiebaShellController, runtime: TiebaRuntime) {
+        self.controller = controller
+        self.runtime = runtime
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+        show(tab: controller.selected)
+        observeSelectedTab()
+
+        controller.reselectHandler = { [weak self] in
+            self?.handleReselect()
+        }
+        controller.openRouteHandler = { [weak self] route in
+            self?.present(route: route)
+        }
+        runtime.presentNotice = { [weak self] title, message in
+            self?.presentNotice(title: title, message: message)
+        }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        startDetailMonitoring()
+        // 补发根视图就绪前排队的路由，并同步一次当前详情状态。
+        let pending = controller.pendingRoutes
+        controller.pendingRoutes = []
+        pending.forEach { present(route: $0) }
+        reportDetailVisibility(force: lastDetailVisibility == nil)
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        detailTimer?.invalidate()
+        detailTimer = nil
+    }
+
+    // MARK: 页签切换（子控制器懒创建、保活）
+
+    private func observeSelectedTab() {
+        withObservationTracking {
+            _ = controller.selected
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                show(tab: controller.selected)
+                observeSelectedTab()
+            }
+        }
+    }
+
+    private func show(tab: TiebaShellTab) {
+        let child = tabController(for: tab)
+        for (key, existing) in tabControllers {
+            existing.view.isHidden = key != tab
+        }
+        if child.parent == nil {
+            addChild(child)
+            child.view.frame = view.bounds
+            child.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            view.addSubview(child.view)
+            child.didMove(toParent: self)
+        }
+        child.view.isHidden = false
+        view.bringSubviewToFront(child.view)
+        reportDetailVisibility()
+    }
+
+    private func tabController(for tab: TiebaShellTab) -> UIViewController {
+        if let existing = tabControllers[tab] {
+            return existing
+        }
+        let root = TiebaTabRootView(
+            tab: tab,
+            controller: controller,
+            runtime: runtime,
+            readingPreferencesStore: runtime.readingPreferencesStore
+        )
+        let hosting = UIHostingController(rootView: root)
+        tabControllers[tab] = hosting
+        return hosting
+    }
+
+    // MARK: 路由呈现与提示
+
+    private func present(route: TiebaShellRoute) {
+        guard view.window != nil else {
+            controller.pendingRoutes.append(route)
+            return
+        }
+        var presenter: UIViewController = self
+        while let presented = presenter.presentedViewController {
+            presenter = presented
+        }
+        let root = TiebaRouteRootView(
+            route: route,
+            runtime: runtime,
+            readingPreferencesStore: runtime.readingPreferencesStore,
+            onClose: { [weak presenter] in
+                presenter?.dismiss(animated: true)
+            }
+        )
+        let hosting = UIHostingController(rootView: root)
+        hosting.modalPresentationStyle = .fullScreen
+        presenter.present(hosting, animated: true) { [weak self] in
+            self?.reportDetailVisibility()
+        }
+    }
+
+    private func presentNotice(title: String, message: String) {
+        guard view.window != nil else { return }
+        var presenter: UIViewController = self
+        while let presented = presenter.presentedViewController {
+            presenter = presented
+        }
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "知道了", style: .default))
+        presenter.present(alert, animated: true)
+    }
+
+    // MARK: reselect
+
+    private func handleReselect() {
+        guard let child = tabControllers[controller.selected] else { return }
+        let navigationControllers = Self.navigationControllers(in: child)
+        let pushed = navigationControllers.filter { $0.viewControllers.count > 1 }
+        if pushed.isEmpty == false {
+            pushed.forEach { $0.popToRootViewController(animated: true) }
+            return
+        }
+        if controller.selected == .home {
+            // HomeView 的 refreshToken 语义：根部时滚回顶部并刷新。
+            controller.homeRefreshToken &+= 1
+            return
+        }
+        if let scrollView = Self.firstScrollableView(in: child.view) {
+            scrollView.setContentOffset(
+                CGPoint(x: scrollView.contentOffset.x, y: -scrollView.adjustedContentInset.top),
+                animated: true
+            )
+        }
+    }
+
+    // MARK: 详情可见性监测
+
+    private func startDetailMonitoring() {
+        detailTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.reportDetailVisibility()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        detailTimer = timer
+    }
+
+    private func reportDetailVisibility(force: Bool = false) {
+        let visible = isDetailVisible
+        guard force || visible != lastDetailVisibility else { return }
+        lastDetailVisibility = visible
+        controller.onDetailVisibilityChanged?(visible)
+    }
+
+    private var isDetailVisible: Bool {
+        // 任一模态呈现（cover/sheet/图片查看器等）都视为详情层。
+        var presenter: UIViewController? = self
+        while let current = presenter {
+            if current.presentedViewController != nil {
+                return true
+            }
+            presenter = current.presentedViewController
+        }
+        guard let child = tabControllers[controller.selected] else { return false }
+        return Self.navigationControllers(in: child).contains {
+            $0.viewControllers.count > 1
+        }
+    }
+
+    private static func navigationControllers(in root: UIViewController) -> [UINavigationController] {
+        var result: [UINavigationController] = []
+        var stack: [UIViewController] = [root]
+        while let current = stack.popLast() {
+            if let navigation = current as? UINavigationController {
+                result.append(navigation)
+            }
+            stack.append(contentsOf: current.children)
+        }
+        return result
+    }
+
+    private static func firstScrollableView(in view: UIView) -> UIScrollView? {
+        if let scrollView = view as? UIScrollView,
+           scrollView.contentSize.height > scrollView.bounds.height + 1 {
+            return scrollView
+        }
+        for subview in view.subviews {
+            if let found = firstScrollableView(in: subview) {
+                return found
+            }
+        }
+        return nil
+    }
+}
