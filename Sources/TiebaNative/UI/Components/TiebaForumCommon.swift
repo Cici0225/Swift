@@ -1,0 +1,103 @@
+//  吧相关的公共视图/格式化口径（头像、数字格式化）。\n//  从 Features/Forum/TiebaForumViews.swift 拆出：列表行与 UI/Components 也要用。
+
+import UIKit
+import Nuke
+import NukeExtensions
+
+final class TiebaForumAvatarView: UIView {
+  private let imageView = UIImageView()
+  private let initialLabel = UILabel()
+  /// 固定显示边长（init 约束死了宽高；下采样目标不依赖布局时机）。
+  private let side: CGFloat
+  private var loadedURL = ""
+  private var loadedInitial = ""
+
+  /// 背景色转发给叶子首字底块（外部如 TiebaPostRowView 设置 avatarView.backgroundColor 仍完全生效），
+  /// 容器本身保持透明且不开 clipsToBounds + cornerRadius，彻底消除全 App 头像的 GPU 离屏渲染。
+  override var backgroundColor: UIColor? {
+    get { initialLabel.backgroundColor }
+    set { initialLabel.backgroundColor = newValue }
+  }
+
+  init(size: CGFloat) {
+    side = size
+    super.init(frame: .zero)
+    super.backgroundColor = .clear
+    clipsToBounds = false
+    let radius = size / 2
+    initialLabel.backgroundColor = .secondarySystemFill
+    initialLabel.layer.cornerRadius = radius
+    initialLabel.layer.masksToBounds = true
+    initialLabel.font = .systemFont(ofSize: max(size * 0.4, 10), weight: .semibold)
+    initialLabel.textColor = .secondaryLabel
+    initialLabel.textAlignment = .center
+    initialLabel.translatesAutoresizingMaskIntoConstraints = false
+    imageView.contentMode = .scaleAspectFill
+    imageView.layer.cornerRadius = radius
+    imageView.layer.masksToBounds = true
+    imageView.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(initialLabel)
+    addSubview(imageView)
+    NSLayoutConstraint.activate([
+      widthAnchor.constraint(equalToConstant: size),
+      heightAnchor.constraint(equalToConstant: size),
+      initialLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
+      initialLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
+      initialLabel.topAnchor.constraint(equalTo: topAnchor),
+      initialLabel.bottomAnchor.constraint(equalTo: bottomAnchor),
+      imageView.leadingAnchor.constraint(equalTo: leadingAnchor),
+      imageView.trailingAnchor.constraint(equalTo: trailingAnchor),
+      imageView.topAnchor.constraint(equalTo: topAnchor),
+      imageView.bottomAnchor.constraint(equalTo: bottomAnchor),
+    ])
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  func configure(url: String, initial: String) {
+    let prefix = String(initial.prefix(1))
+    if loadedInitial != prefix {
+      loadedInitial = prefix
+      initialLabel.text = prefix
+    }
+    if url == loadedURL, (!url.isEmpty && imageView.image != nil) || url.isEmpty {
+      return
+    }
+    loadedURL = url
+    initialLabel.isHidden = false
+    guard !url.isEmpty, let target = URL(string: url) else {
+      cancelRequest(for: imageView)
+      imageView.image = nil
+      return
+    }
+    loadImage(
+      with: TiebaNuke.secureURL(target),
+      options: TiebaNuke.options(maxPixel: side * max(traitCollection.displayScale, 1)),
+      into: imageView
+    ) { [weak self] result in
+      guard let self, self.loadedURL == url, case .success = result else { return }
+      self.initialLabel.isHidden = true
+    }
+  }
+}
+
+enum TiebaForumFormat {
+  /// 与旧实现 formatCount 同规则（亿 / 万 / k，一位小数 half-up）。
+  static func count(_ value: Double) -> String {
+    guard value.isFinite else { return "" }
+    if value >= 100_000_000 { return oneDecimal(value / 100_000_000) + "亿" }
+    if value >= 10_000 { return oneDecimal(value / 10_000) + "万" }
+    if value >= 1_000 { return oneDecimal(value / 1_000) + "k" }
+    if value == value.rounded(), abs(value) < 1e15 { return String(Int64(value)) }
+    return String(value)
+  }
+
+  static func count(_ value: Int) -> String { count(Double(value)) }
+
+  /// toFixed(1) 半进位：先量化到 0.1 再格式化，避免 %.1f 的银行家舍入。
+  private static func oneDecimal(_ value: Double) -> String {
+    let rounded = (value * 10 + 0.5).rounded(.down) / 10
+    return String(format: "%.1f", rounded)
+  }
+}
