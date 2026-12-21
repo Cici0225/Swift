@@ -89,11 +89,8 @@ if ! /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$staging/Payload/Swif
 fi
 echo "staging MinimumOSVersion: $(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$staging/Payload/Swift.app/Info.plist")"
 rm -f "$IPA_PATH"
-if command -v ditto >/dev/null 2>&1; then
-  (cd "$staging" && ditto -c -k --sequesterRsrc Payload "$ROOT/$IPA_PATH")
-else
-  (cd "$staging" && zip -qry "$ROOT/$IPA_PATH" Payload)
-fi
+# 用 zip 打包（ditto --sequesterRsrc 曾导致入包 Info.plist 与 staging 不一致，run #22/#23）。
+(cd "$staging" && zip -qry "$ROOT/$IPA_PATH" Payload)
 
 echo "built: $IPA_PATH ($(wc -c <"$IPA_PATH" | tr -d ' ') bytes)"
 unzip -l "$IPA_PATH" | head -30 || true
@@ -101,10 +98,11 @@ unzip -l "$IPA_PATH" | head -30 || true
 # 自检：复刻 workflow Package IPA 步的校验，失败原因打成 annotation。
 verify_dir=$(mktemp -d)
 unzip -q "$IPA_PATH" -d "$verify_dir"
+ls -la "$verify_dir/Payload" || true
 for key in MinimumOSVersion CFBundleIdentifier; do
-  if ! value=$(/usr/libexec/PlistBuddy -c "Print :$key" "$verify_dir"/Payload/*.app/Info.plist 2>&1); then
+  if ! value=$(/usr/libexec/PlistBuddy -c "Print :$key" "$verify_dir/Payload/Swift.app/Info.plist" 2>&1); then
     echo "::error::Package self-check failed: PlistBuddy $key: $value"
-    ls -la "$verify_dir/Payload" || true
+    /usr/libexec/PlistBuddy -c 'Print' "$verify_dir/Payload/Swift.app/Info.plist" 2>&1 | head -40 | while IFS= read -r line; do echo "::error::plist: $line"; done || true
     exit 1
   fi
   echo "self-check $key=$value"
