@@ -1,0 +1,8 @@
+.bazelrc.user
+bazel-*
+build/
+*.ipa
+# 二进制资产由 scripts/fetch-assets.sh 拉取，不入库
+*.png
+*.jpg
+assets/icon-final.webp
