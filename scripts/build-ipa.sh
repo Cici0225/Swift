@@ -67,6 +67,13 @@ if [ ! -d "$APP_PATH" ]; then
 fi
 
 echo "== package $IPA_PATH =="
+# GENERATE_INFOPLIST_FILE 生成的 Info.plist 可能不含 MinimumOSVersion，
+# workflow 的 Package IPA 步用 PlistBuddy 读它做自检，缺失会 exit 1。
+# 打包前补齐（与 deploymentTarget 一致）。
+if ! /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP_PATH/Info.plist" >/dev/null 2>&1; then
+  /usr/libexec/PlistBuddy -c 'Add :MinimumOSVersion string 26.0' "$APP_PATH/Info.plist"
+  echo "added MinimumOSVersion=26.0 to Info.plist"
+fi
 echo "MinimumOSVersion: $(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP_PATH/Info.plist" 2>/dev/null || echo unknown)"
 echo "BundleIdentifier: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist" 2>/dev/null || echo unknown)"
 ls "$APP_PATH/Frameworks" 2>/dev/null || echo "(no Frameworks dir)"
@@ -83,4 +90,17 @@ else
 fi
 
 echo "built: $IPA_PATH ($(wc -c <"$IPA_PATH" | tr -d ' ') bytes)"
-unzip -l "$IPA_PATH" | head -30
+unzip -l "$IPA_PATH" | head -30 || true
+
+# 自检：复刻 workflow Package IPA 步的校验，失败原因打成 annotation。
+verify_dir=$(mktemp -d)
+unzip -q "$IPA_PATH" -d "$verify_dir"
+for key in MinimumOSVersion CFBundleIdentifier; do
+  if ! value=$(/usr/libexec/PlistBuddy -c "Print :$key" "$verify_dir"/Payload/*.app/Info.plist 2>&1); then
+    echo "::error::Package self-check failed: PlistBuddy $key: $value"
+    ls -la "$verify_dir/Payload" || true
+    exit 1
+  fi
+  echo "self-check $key=$value"
+done
+rm -rf "$verify_dir"
