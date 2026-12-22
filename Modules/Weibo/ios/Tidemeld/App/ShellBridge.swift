@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import UIKit
 
 /// 聚合流里的一条微博，壳层只读展示；点开走 openAggregateItem(id:owner:)。
@@ -255,5 +256,161 @@ extension WeiboEntry {
         let route: Route = guest ? .web(weiboSearchURL(trimmed)) : .searchResults(trimmed)
         guard graph.router.paths[.search]?.last != route else { return }
         graph.router.openSearch(trimmed, asGuest: guest)
+    }
+}
+
+// MARK: - 聚合详情宿主与统一设置接口
+
+/// 壳层统一设置页读写的微博/X 设置快照（原始值与模块内部枚举一致）。
+public struct WeiboSettingsSnapshot: Sendable {
+    public var themeMode: String
+    public var textSize: String
+    public var imageQuality: String
+    public var autoplayLivePhotos: Bool
+    public var imageCacheLimitMB: Int
+    public var filterKeywordCount: Int
+    public var imageCacheUsageText: String
+}
+
+extension WeiboEntry {
+    /// 聚合页打开微博详情：详情推在壳层呈现的独立导航栈上（外部栈），
+    /// 内部再进主页/楼中楼也走同一栈，关闭后返回聚合原位置。
+    /// owner 不认识时返回 nil，壳层回退旧路径。
+    public static func makeAggregateDetailViewController(
+        id: String, owner: String, onClose: @escaping @MainActor () -> Void
+    ) -> UIViewController? {
+        guard !id.isEmpty else { return nil }
+        let graph = ensureGraph()
+        let route: Route
+        if owner.isEmpty || owner == graph.session.state.uid.map({ "weibo:\($0)" }) {
+            route = .status(id: id, initial: aggregateStatuses[id])
+        } else if let account = graph.accounts.find(owner),
+            account.platform == .weibo, !account.expired
+        {
+            route = .account(owner, .status(id: id, initial: aggregateStatuses[id]))
+        } else {
+            return nil
+        }
+        // 根路由单独保存，externalPath 只装之后 push 的页面，
+        // 否则 NavigationStack 会把根页再推一遍。
+        externalRootRoute = route
+        graph.router.externalPath = []
+        let view = ExternalDetailHost(onClose: onClose)
+            .environment(graph)
+        return UIHostingController(rootView: view)
+    }
+
+    /// 外部详情关闭时清理外部栈，避免之后模块内 push 误入已关闭的栈。
+    public static func clearExternalDetail() {
+        externalRootRoute = nil
+        ensureGraph().router.externalPath = nil
+    }
+
+    public static func settingsSnapshot() -> WeiboSettingsSnapshot {
+        let graph = ensureGraph()
+        let settings = graph.settings.settings
+        return WeiboSettingsSnapshot(
+            themeMode: settings.themeMode.rawValue,
+            textSize: settings.textSize.rawValue,
+            imageQuality: settings.imageQuality.rawValue,
+            autoplayLivePhotos: settings.autoplayLivePhotos,
+            imageCacheLimitMB: settings.imageCacheLimitMB,
+            filterKeywordCount: ContentFilter.keywords(settings.filterKeywords).count,
+            imageCacheUsageText: formatBytes(Int64(graph.images.diskUsage)))
+    }
+
+    public static func updateSettings(
+        themeMode: String? = nil, textSize: String? = nil,
+        imageQuality: String? = nil, autoplayLivePhotos: Bool? = nil,
+        imageCacheLimitMB: Int? = nil
+    ) {
+        ensureGraph().settings.update { settings in
+            if let themeMode, let value = ThemeMode(rawValue: themeMode) {
+                settings.themeMode = value
+            }
+            if let textSize, let value = TextSize(rawValue: textSize) {
+                settings.textSize = value
+            }
+            if let imageQuality, let value = ImageQuality(rawValue: imageQuality) {
+                settings.imageQuality = value
+            }
+            if let autoplayLivePhotos { settings.autoplayLivePhotos = autoplayLivePhotos }
+            if let imageCacheLimitMB { settings.imageCacheLimitMB = imageCacheLimitMB }
+        }
+    }
+
+    public static func clearImageCache() async {
+        await ensureGraph().images.clear()
+    }
+
+    /// 统一设置页「微博/X 更多设置」：模块设置页独立宿主（自带导航栈，
+    /// 内部 NavigationLink 走 Route 目的地）。
+    public static func makeSettingsViewController() -> UIViewController {
+        let graph = ensureGraph()
+        graph.router.externalPath = []
+        let view = ExternalSettingsHost()
+            .environment(graph)
+        return UIHostingController(rootView: view)
+    }
+}
+
+/// 外部导航栈宿主：根为 externalPath 首项，push/pop 与模块内一致；
+/// 呈现（登录/发帖/图片查看等）复用 RootView 的 Presentations。
+private struct ExternalDetailHost: View {
+    let onClose: @MainActor () -> Void
+    @Environment(AppGraph.self) private var graph
+    @Namespace private var media
+    @State private var imageSources = ImageTransitionSources()
+
+    var body: some View {
+        NavigationStack(path: graph.router.externalPathBinding) {
+            Group {
+                if let root = WeiboEntry.externalRootRoute {
+                    RouteView(route: root)
+                } else {
+                    Color.clear
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("关闭") { onClose() }
+                }
+            }
+            .navigationDestination(for: Route.self) { route in
+                RouteView(route: route)
+            }
+        }
+        .overlay { ToastHost() }
+        .modifier(Presentations(media: media))
+        .environment(graph.toasts)
+        .environment(\.mediaNamespace, media)
+        .environment(\.imageTransitionSources, imageSources)
+        .tint(AppTheme.accent)
+        .preferredColorScheme(graph.settings.settings.themeMode.colorScheme)
+    }
+}
+
+private struct ExternalSettingsHost: View {
+    @Environment(AppGraph.self) private var graph
+    @Namespace private var media
+    @State private var imageSources = ImageTransitionSources()
+
+    var body: some View {
+        NavigationStack(path: graph.router.externalPathBinding) {
+            SettingsPage()
+                .navigationTitle("微博 / X 设置")
+                .navigationBarTitleDisplayMode(.inline)
+                .navigationDestination(for: Route.self) { route in
+                    RouteView(route: route)
+                }
+        }
+        .overlay { ToastHost() }
+        .modifier(Presentations(media: media))
+        .environment(graph.toasts)
+        .environment(\.mediaNamespace, media)
+        .environment(\.imageTransitionSources, imageSources)
+        .tint(AppTheme.accent)
+        .preferredColorScheme(graph.settings.settings.themeMode.colorScheme)
+        .onDisappear { WeiboEntry.clearExternalDetail() }
     }
 }

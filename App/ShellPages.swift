@@ -8,6 +8,7 @@
 // 聚合搜索点贴吧热词走 TiebaEntry.openSearch(keyword:)。
 import SwiftUI
 import TiebaModule
+import UIKit
 import WeiboModule
 import ZhihuModule
 
@@ -114,7 +115,9 @@ struct ShellFeedCard: View {
       }
     }
     .padding(14)
+    .frame(maxWidth: .infinity, alignment: .leading)
     .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+    .clipped()
   }
 }
 
@@ -139,14 +142,21 @@ struct ShellImageGrid: View {
   }
 
   private func image(_ url: URL, aspect: CGFloat) -> some View {
-    AsyncImage(url: url) { image in
-      image.resizable().scaledToFill()
-    } placeholder: {
-      Color(.tertiarySystemFill)
-    }
-    .aspectRatio(aspect, contentMode: .fit)
-    .clipShape(RoundedRectangle(cornerRadius: 10))
-    .clipped()
+    // 先用透明占位定死宽高比再叠图片：AsyncImage 直接 scaledToFill
+    // 会按图片原始尺寸撑开卡片（横向溢出），且加载前后高度跳变
+    // 导致快速滑动时卡片残影重叠。占位定高后两者都消失。
+    Color.clear
+      .aspectRatio(aspect, contentMode: .fit)
+      .frame(maxWidth: .infinity)
+      .overlay {
+        AsyncImage(url: url) { image in
+          image.resizable().scaledToFill()
+        } placeholder: {
+          Color(.tertiarySystemFill)
+        }
+      }
+      .clipShape(RoundedRectangle(cornerRadius: 10))
+      .clipped()
   }
 }
 
@@ -296,6 +306,7 @@ final class AggregateFeedModel {
 struct AggregateFeedView: View {
   let onOpen: (ShellFeedItem) -> Void
   @State private var model = AggregateFeedModel()
+  @State private var showingZhihuVerification = false
 
   var body: some View {
     ScrollView {
@@ -307,6 +318,10 @@ struct AggregateFeedView: View {
               .font(.footnote)
               .lineLimit(2)
             Spacer()
+            if source == .zhihu, ZhihuEntry.pendingVerificationURL != nil {
+              Button("去验证") { showingZhihuVerification = true }
+                .font(.footnote.weight(.semibold))
+            }
             Button("重试") { Task { await model.retry(source) } }
               .font(.footnote.weight(.semibold))
           }
@@ -342,7 +357,22 @@ struct AggregateFeedView: View {
     .background(Color(.systemBackground))
     .refreshable { await model.refresh() }
     .task { await model.loadIfNeeded() }
+    .sheet(isPresented: $showingZhihuVerification, onDismiss: {
+      Task { await model.retry(.zhihu) }
+    }) {
+      if let controller = ZhihuEntry.makeVerificationViewController() {
+        HostedShellViewController(viewController: controller)
+          .ignoresSafeArea()
+      }
+    }
   }
+}
+
+/// 壳层内嵌模块 VC 的通用宿主（聚合详情/设置/验证共用）。
+struct HostedShellViewController: UIViewControllerRepresentable {
+  let viewController: UIViewController
+  func makeUIViewController(context: Context) -> UIViewController { viewController }
+  func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}
 }
 
 // MARK: - 聚合关注（通知汇总入口）
@@ -503,8 +533,8 @@ struct ShellAccountRow: Identifiable {
 }
 
 struct MyPageView: View {
-  let onOpenAccount: (ShellPlatform) -> Void
-  let onOpenSettings: (ShellPlatform) -> Void
+  /// 点账号行：未登录直达该平台登录网页，已登录进账号管理/资料页。
+  let onOpenAccount: (ShellPlatform, Bool) -> Void
   let onOpenForum: (TiebaForumSummary) -> Void
   let onSignAll: () -> Void
 
@@ -519,7 +549,7 @@ struct MyPageView: View {
     List {
       Section("账号") {
         ForEach(accounts) { account in
-          Button { onOpenAccount(account.platform) } label: {
+          Button { onOpenAccount(account.platform, account.isLoggedIn) } label: {
             HStack(spacing: 12) {
               AsyncImage(url: account.avatarURL) { image in
                 image.resizable().scaledToFill()
@@ -621,29 +651,12 @@ struct MyPageView: View {
     }
     .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 84) }
     .sheet(isPresented: $showingSettings) {
-      NavigationStack {
-        List {
-          ForEach([ShellPlatform.weibo, .tieba, .zhihu, .x], id: \.self) { platform in
-            Button {
-              showingSettings = false
-              onOpenSettings(platform)
-            } label: {
-              HStack(spacing: 12) {
-                Image(systemName: platform.icon)
-                  .frame(width: 32, height: 32)
-                  .background(platform.tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
-                  .foregroundStyle(platform.tint)
-                Text("\(platform.rawValue)设置").foregroundStyle(.primary)
-                Spacer()
-                Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
-              }
-            }
-          }
-        }
-        .navigationTitle("设置")
-        .navigationBarTitleDisplayMode(.inline)
-      }
-      .presentationDetents([.medium])
+      UnifiedSettingsView(
+        accounts: accounts,
+        onOpenAccount: { platform, isLoggedIn in
+          showingSettings = false
+          onOpenAccount(platform, isLoggedIn)
+        })
     }
     .task { await reload() }
     .refreshable { await reload() }
@@ -679,6 +692,230 @@ struct MyPageView: View {
       forumsError = nil
     } catch {
       forumsError = error.localizedDescription
+    }
+  }
+}
+
+// MARK: - 统一设置（一套新应用设置，不是四套）
+//
+// 外观/账号/内容/图片等共用项直接在本页控制并同步到各模块；
+// 平台特有项收进对应分区，低频项经「更多设置」在本页导航栈内打开
+// 模块设置页（仍是同一套设置界面，不再跳四个应用各自的设置）。
+
+struct UnifiedSettingsView: View {
+  let accounts: [ShellAccountRow]
+  let onOpenAccount: (ShellPlatform, Bool) -> Void
+
+  @Environment(\.dismiss) private var dismiss
+  @AppStorage("shell.themeMode") private var themeMode = "system"
+  @State private var weibo = WeiboEntry.settingsSnapshot()
+  @State private var zhihu = ZhihuEntry.settingsSnapshot()
+  @State private var tiebaAutoSign = TiebaEntry.automaticSignEnabled
+  @State private var confirmingClearCache = false
+
+  var body: some View {
+    NavigationStack {
+      Form {
+        Section("外观") {
+          Picker("主题", selection: $themeMode) {
+            Text("跟随系统").tag("system")
+            Text("浅色").tag("light")
+            Text("深色").tag("dark")
+          }
+          Picker("微博 / X 字号", selection: weiboBinding(\.textSize)) {
+            Text("特小").tag("extraSmall")
+            Text("小").tag("small")
+            Text("标准").tag("standard")
+            Text("大").tag("large")
+            Text("特大").tag("extraLarge")
+          }
+          Stepper(value: zhihuFontBinding, in: 13...26, step: 1) {
+            HStack {
+              Text("知乎正文字号")
+              Spacer()
+              Text("\(Int(zhihu.fontSize))").foregroundStyle(.secondary)
+            }
+          }
+        }
+
+        Section("账号") {
+          ForEach(accounts) { account in
+            Button { onOpenAccount(account.platform, account.isLoggedIn) } label: {
+              HStack(spacing: 12) {
+                Image(systemName: account.platform.icon)
+                  .frame(width: 32, height: 32)
+                  .background(account.platform.tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+                  .foregroundStyle(account.platform.tint)
+                VStack(alignment: .leading, spacing: 2) {
+                  Text(account.platform.rawValue).foregroundStyle(.primary)
+                  Text(account.isLoggedIn ? (account.name ?? "已登录") : "未登录，点击登录")
+                    .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
+              }
+            }
+          }
+        }
+
+        Section("图片") {
+          Picker("微博 / X 图片质量", selection: weiboBinding(\.imageQuality)) {
+            Text("省流量").tag("dataSaver")
+            Text("标准").tag("standard")
+            Text("原图").tag("original")
+          }
+          Toggle("自动播放实况照片", isOn: weiboBoolBinding(\.autoplayLivePhotos))
+          Picker("图片缓存上限", selection: weiboIntBinding(\.imageCacheLimitMB)) {
+            ForEach([100, 300, 500, 1024], id: \.self) { mb in
+              Text(mb >= 1024 ? "1 GB" : "\(mb) MB").tag(mb)
+            }
+          }
+          Button("清除微博 / X 图片缓存") { confirmingClearCache = true }
+            .badge(Text(weibo.imageCacheUsageText))
+        }
+
+        Section("内容过滤") {
+          Toggle("知乎质量过滤", isOn: zhihuBoolBinding(\.qualityFilter))
+          Toggle("屏蔽知乎盐选付费内容", isOn: zhihuBoolBinding(\.blockPaidContent))
+          Toggle("显示被屏蔽内容占位", isOn: zhihuBoolBinding(\.showFilteredPlaceholder))
+          LabeledContent("微博 / X 过滤关键词", value: "\(weibo.filterKeywordCount) 个")
+          LabeledContent("知乎屏蔽词", value: "\(zhihu.blockedKeywordCount) 个")
+        }
+
+        Section("贴吧") {
+          Toggle("每日自动签到", isOn: $tiebaAutoSign)
+            .onChange(of: tiebaAutoSign) { _, enabled in
+              TiebaEntry.setAutomaticSignEnabled(enabled)
+            }
+        }
+
+        Section("更多设置") {
+          NavigationLink("微博 / X 更多设置") {
+            CachedHostedViewController(make: { WeiboEntry.makeSettingsViewController() })
+              .ignoresSafeArea(.container, edges: .bottom)
+              .navigationTitle("微博 / X 设置")
+              .navigationBarTitleDisplayMode(.inline)
+          }
+          NavigationLink("贴吧更多设置") {
+            CachedHostedViewController(make: { TiebaEntry.makeSettingsViewController(onClose: {}) })
+              .ignoresSafeArea(.container, edges: .bottom)
+              .navigationTitle("贴吧设置")
+              .navigationBarTitleDisplayMode(.inline)
+          }
+          NavigationLink("知乎更多设置") {
+            CachedHostedViewController(make: { ZhihuEntry.makeSettingsViewController(onClose: {}) })
+              .ignoresSafeArea(.container, edges: .bottom)
+              .navigationTitle("知乎设置")
+              .navigationBarTitleDisplayMode(.inline)
+          }
+        }
+
+        Section("关于") {
+          LabeledContent(
+            "Swift 版本",
+            value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
+              as? String ?? "-")
+          Text("贴吧 + 知乎 + 微博/X 三合一，自用侧载。整体 AGPL-3.0，各平台模块保留原项目版权与许可证。")
+            .font(.footnote).foregroundStyle(.secondary)
+        }
+      }
+      .navigationTitle("设置")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .confirmationAction) {
+          Button("完成") { dismiss() }
+        }
+      }
+      .confirmationDialog("清除图片缓存", isPresented: $confirmingClearCache, titleVisibility: .visible) {
+        Button("清除", role: .destructive) {
+          Task {
+            await WeiboEntry.clearImageCache()
+            weibo = WeiboEntry.settingsSnapshot()
+          }
+        }
+      } message: {
+        Text("已下载的微博 / X 图片会被删除，之后浏览时重新下载。")
+      }
+      .onChange(of: themeMode) { _, mode in
+        WeiboEntry.updateSettings(themeMode: mode)
+        TiebaEntry.setAppearance(rawValue: mode)
+      }
+      .onAppear {
+        weibo = WeiboEntry.settingsSnapshot()
+        zhihu = ZhihuEntry.settingsSnapshot()
+        tiebaAutoSign = TiebaEntry.automaticSignEnabled
+      }
+    }
+  }
+
+  // MARK: 绑定（改动即同步模块）
+
+  private func weiboBinding(_ key: WritableKeyPath<WeiboSettingsSnapshot, String>) -> Binding<String> {
+    Binding(
+      get: { weibo[keyPath: key] },
+      set: { value in
+        weibo[keyPath: key] = value
+        WeiboEntry.updateSettings(
+          textSize: key == \.textSize ? value : nil,
+          imageQuality: key == \.imageQuality ? value : nil)
+      })
+  }
+
+  private func weiboBoolBinding(_ key: WritableKeyPath<WeiboSettingsSnapshot, Bool>) -> Binding<Bool> {
+    Binding(
+      get: { weibo[keyPath: key] },
+      set: { value in
+        weibo[keyPath: key] = value
+        WeiboEntry.updateSettings(autoplayLivePhotos: value)
+      })
+  }
+
+  private func weiboIntBinding(_ key: WritableKeyPath<WeiboSettingsSnapshot, Int>) -> Binding<Int> {
+    Binding(
+      get: { weibo[keyPath: key] },
+      set: { value in
+        weibo[keyPath: key] = value
+        WeiboEntry.updateSettings(imageCacheLimitMB: value)
+      })
+  }
+
+  private func zhihuBoolBinding(_ key: WritableKeyPath<ZhihuSettingsSnapshot, Bool>) -> Binding<Bool> {
+    Binding(
+      get: { zhihu[keyPath: key] },
+      set: { value in
+        zhihu[keyPath: key] = value
+        ZhihuEntry.updateSettings(
+          qualityFilter: key == \.qualityFilter ? value : nil,
+          blockPaidContent: key == \.blockPaidContent ? value : nil,
+          showFilteredPlaceholder: key == \.showFilteredPlaceholder ? value : nil)
+      })
+  }
+
+  private var zhihuFontBinding: Binding<Double> {
+    Binding(
+      get: { zhihu.fontSize },
+      set: { value in
+        zhihu.fontSize = value
+        ZhihuEntry.updateSettings(fontSize: value)
+      })
+  }
+}
+
+/// 只创建一次的模块 VC 宿主（设置子页等），重渲染不重置其导航栈。
+struct CachedHostedViewController: View {
+  let make: @MainActor () -> UIViewController
+  @State private var controller: UIViewController?
+
+  var body: some View {
+    Group {
+      if let controller {
+        HostedShellViewController(viewController: controller)
+      } else {
+        ProgressView()
+      }
+    }
+    .onAppear {
+      if controller == nil { controller = make() }
     }
   }
 }

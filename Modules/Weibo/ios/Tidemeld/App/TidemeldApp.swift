@@ -17,6 +17,8 @@ public enum WeiboEntry {
     /// aggregatePage 取回的 Status 缓存（id -> Status），供详情页 initial。
     static var aggregateStatuses: [String: Status] = [:]
     static var aggregateStatusOrder: [String] = []
+    /// 聚合详情外部导航栈的根路由（见 ShellBridge）。
+    static var externalRootRoute: Route?
 
     static func ensureGraph() -> AppGraph {
         if graph == nil { graph = AppGraph.create() }

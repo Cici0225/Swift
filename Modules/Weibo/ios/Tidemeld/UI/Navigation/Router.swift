@@ -94,6 +94,10 @@ struct WebRequest: Identifiable {
 private final class RouterState {
     var tab: AppTab = .home
     var paths: [AppTab: [Route]] = [:]
+    /// 壳层聚合页打开详情时用的外部导航栈（非 nil 时 push/pop 走这里，
+    /// 详情关闭后置回 nil）。这样从聚合进详情、再进主页/楼中楼，
+    /// 返回都落回聚合原位置，而不是微博页签栈。
+    var externalPath: [Route]? = nil
     var showingLogin: Bool = false
     var loginPlatform: SocialPlatform? = nil
     var showingCompose: Bool = false
@@ -132,6 +136,18 @@ final class Router {
         Binding(get: { self.paths[tab] ?? [] }, set: { self.paths[tab] = $0 })
     }
 
+    /// 外部（聚合）导航栈的绑定；根路由由打开方先写入 externalPath。
+    var externalPath: [Route]? {
+        get { shared.externalPath }
+        set { shared.externalPath = newValue }
+    }
+
+    var externalPathBinding: Binding<[Route]> {
+        Binding(
+            get: { self.shared.externalPath ?? [] },
+            set: { self.shared.externalPath = $0 })
+    }
+
     /// The tab selection, noting a tap on the tab that is already selected.
     var selection: Binding<AppTab> {
         Binding(
@@ -147,11 +163,19 @@ final class Router {
     func push(_ route: Route) {
         let target: Route
         if let accountKey, route != .accounts { target = .account(accountKey, route) } else { target = route }
-        paths[tab, default: []].append(target)
+        if shared.externalPath != nil {
+            shared.externalPath?.append(target)
+        } else {
+            paths[tab, default: []].append(target)
+        }
     }
 
     func pop() {
-        _ = paths[tab]?.popLast()
+        if shared.externalPath != nil {
+            _ = shared.externalPath?.popLast()
+        } else {
+            _ = paths[tab]?.popLast()
+        }
     }
 
     /// Opens the results of searching for [query]; `#话题#` searches the topic.

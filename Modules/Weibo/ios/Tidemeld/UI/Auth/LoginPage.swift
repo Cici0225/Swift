@@ -42,6 +42,10 @@ struct LoginPage: View {
                     ProgressView(value: page.estimatedProgress).progressViewStyle(.linear)
                 }
                 WebView(page)
+                    // 键盘避让只交给 WKWebView 自己：SwiftUI 再按键盘高度
+                    // 上移整页会与网页内滚动叠加，输入框被顶出屏幕
+                    // （X 登录原版 bug）。
+                    .ignoresSafeArea(.keyboard)
                     .overlay {
                         if verifying {
                             ProgressView()

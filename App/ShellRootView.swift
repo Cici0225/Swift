@@ -253,32 +253,24 @@ final class ShellModel {
 
   // MARK: 我的页 / 聚合页动作
 
-  func openAccount(_ target: ShellPlatform) {
+  /// 点账号行：微博/X 未登录直达官方登录网页（不进设置页），
+  /// 已登录进账号管理；知乎/贴吧进各自资料页（自带登录入口）。
+  func openAccount(_ target: ShellPlatform, isLoggedIn: Bool) {
     showPlatformRoot(target) { [self] in
       switch target {
       case .weibo, .x:
-        WeiboEntry.setFeed(target == .x ? "x" : "weibo")
-        _ = WeiboEntry.selectTab("settings")
+        let feed = target == .x ? "x" : "weibo"
+        WeiboEntry.setFeed(feed)
+        if isLoggedIn {
+          _ = WeiboEntry.selectTab("home")
+          WeiboEntry.openAccounts()
+        } else {
+          WeiboEntry.showLogin(feed: feed)
+        }
       case .zhihu:
         zhihuController.selected = .account
       case .tieba:
         tiebaController.openProfile()
-      case .aggregate:
-        break
-      }
-    }
-  }
-
-  func openSettings(_ target: ShellPlatform) {
-    showPlatformRoot(target) { [self] in
-      switch target {
-      case .weibo, .x:
-        WeiboEntry.setFeed(target == .x ? "x" : "weibo")
-        _ = WeiboEntry.selectTab("settings")
-      case .zhihu:
-        zhihuController.openSettings()
-      case .tieba:
-        tiebaController.openSettings()
       case .aggregate:
         break
       }
@@ -291,23 +283,28 @@ final class ShellModel {
     }
   }
 
-  func openAggregateItem(_ item: ShellFeedItem) {
-    showPlatformRoot(item.platform, tab: .home) { [self] in
-      switch item.platform {
-      case .weibo:
-        WeiboEntry.setFeed("weibo")
-        _ = WeiboEntry.openAggregateItem(id: item.rawID, owner: item.owner)
-      case .tieba:
-        if let id = Int64(item.rawID) {
-          tiebaController.openThread(id: id)
-        }
-      case .zhihu:
-        zhihuController.selected = .home
-        _ = ZhihuEntry.openAggregateItem(id: item.rawID)
-      case .aggregate, .x:
-        break
-      }
+  /// 聚合详情宿主：详情推在壳层呈现的独立导航栈上，三平台同一
+  /// 全屏转场；关闭后回到聚合原位置（聚合页状态不销毁）。
+  func makeAggregateDetailViewController(
+    _ item: ShellFeedItem, onClose: @escaping @MainActor () -> Void
+  ) -> UIViewController? {
+    switch item.platform {
+    case .weibo:
+      return WeiboEntry.makeAggregateDetailViewController(
+        id: item.rawID, owner: item.owner, onClose: onClose)
+    case .tieba:
+      guard let id = Int64(item.rawID) else { return nil }
+      return TiebaEntry.makeThreadDetailViewController(id: id, onClose: onClose)
+    case .zhihu:
+      return ZhihuEntry.makeAggregateDetailViewController(
+        id: item.rawID, onClose: onClose)
+    case .aggregate, .x:
+      return nil
     }
+  }
+
+  func clearAggregateDetail() {
+    WeiboEntry.clearExternalDetail()
   }
 
   func openAggregateFollowing(_ target: ShellPlatform) {
@@ -345,6 +342,8 @@ final class ShellModel {
 struct ShellRootView: View {
   @State private var model = ShellModel()
   @Namespace private var bottomPill
+  @State private var presentedDetail: ShellFeedItem?
+  @AppStorage("shell.themeMode") private var themeMode = "system"
 
   var body: some View {
     ZStack {
@@ -370,13 +369,22 @@ struct ShellRootView: View {
     .onChange(of: model.zhihuController.selected) { _, _ in
       model.syncFromZhihuSelection()
     }
+    .preferredColorScheme(
+      themeMode == "light" ? .light : themeMode == "dark" ? .dark : nil)
+    .fullScreenCover(item: $presentedDetail, onDismiss: {
+      model.clearAggregateDetail()
+    }) { item in
+      AggregateDetailCover(item: item, model: model) {
+        presentedDetail = nil
+      }
+    }
   }
 
   @ViewBuilder
   private func contentView(_ content: ShellContent) -> some View {
     switch content {
     case .aggregateHome:
-      AggregateFeedView { item in model.openAggregateItem(item) }
+      AggregateFeedView { item in presentedDetail = item }
     case .aggregateFollowing:
       AggregateFollowingView { target in model.openAggregateFollowing(target) }
     case .aggregateSearch:
@@ -386,8 +394,9 @@ struct ShellRootView: View {
         onOpenZhihuSearch: { model.openZhihuSearch() })
     case .mine:
       MyPageView(
-        onOpenAccount: { target in model.openAccount(target) },
-        onOpenSettings: { target in model.openSettings(target) },
+        onOpenAccount: { target, isLoggedIn in
+          model.openAccount(target, isLoggedIn: isLoggedIn)
+        },
         onOpenForum: { forum in model.openForum(forum) },
         onSignAll: { TiebaEntry.startSignAll() })
     case .weiboRoot, .tiebaRoot, .zhihuRoot:
@@ -494,4 +503,36 @@ private struct HostedViewController: UIViewControllerRepresentable {
   }
 
   func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}
+}
+
+/// 聚合详情全屏宿主：VC 只创建一次，视图重渲染不重置详情导航栈。
+private struct AggregateDetailCover: View {
+  let item: ShellFeedItem
+  let model: ShellModel
+  let onClose: @MainActor () -> Void
+  @State private var controller: UIViewController?
+  @State private var failed = false
+
+  var body: some View {
+    Group {
+      if let controller {
+        HostedShellViewController(viewController: controller)
+          .ignoresSafeArea(.container, edges: .bottom)
+      } else if failed {
+        ContentUnavailableView(
+          "无法打开详情", systemImage: "exclamationmark.triangle",
+          description: Text("该条目来源账号不可用"))
+          .overlay(alignment: .topLeading) {
+            Button("关闭") { onClose() }.padding()
+          }
+      } else {
+        ProgressView()
+      }
+    }
+    .onAppear {
+      guard controller == nil, !failed else { return }
+      controller = model.makeAggregateDetailViewController(item, onClose: onClose)
+      failed = controller == nil
+    }
+  }
 }

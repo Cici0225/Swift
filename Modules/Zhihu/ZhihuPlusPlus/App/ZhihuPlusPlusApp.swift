@@ -16,6 +16,10 @@ public enum ZhihuEntry {
     private static var aggregateItemsByID: [String: FeedItem] = [:]
     /// 首拉前是否已补游客 Cookie 并刷新账号资料。
     private static var aggregatePrimed = false
+    /// 聚合详情/设置宿主的 router，长持防释放。
+    static var externalRouter: Router?
+    /// 最近一次聚合失败的风控验证地址。
+    static var lastVerificationURL: URL?
 
     public static func makeRootViewController(controller: ZhihuShellController) -> UIViewController {
         currentController = controller
@@ -71,8 +75,25 @@ extension ZhihuEntry {
             await loader.loadMore()
         }
         if let error = loader.error {
-            throw error
+            // 聚合首拉常与启动期其它请求撞车触发风控/限流（真机出现过
+            // 已登录仍加载失败）：补一次游客 Cookie 后延迟重试一轮；
+            // 仍失败则记录验证地址，壳层横幅可直达安全验证。
+            recordVerificationURL(error.verificationURL)
+            if error.verificationURL == nil {
+                try? await Task.sleep(for: .seconds(1.5))
+                await ZhihuClient.shared.ensureGuestCookies()
+                if isRefresh {
+                    await loader.refresh()
+                } else {
+                    await loader.loadMore()
+                }
+            }
+            if let retryError = loader.error {
+                recordVerificationURL(retryError.verificationURL)
+                throw retryError
+            }
         }
+        recordVerificationURL(nil)
 
         let newItems = isRefresh ? loader.items : Array(loader.items.dropFirst(loadedBefore))
         let visibleItems = newItems.filter { $0.filterReason == nil }
@@ -136,5 +157,117 @@ extension ZhihuEntry {
             date: target.createdTime > 0 ? Date(timeIntervalSince1970: TimeInterval(target.createdTime)) : nil,
             imageURLs: target.thumbnail.map { [$0] } ?? []
         )
+    }
+}
+
+// MARK: - 聚合详情宿主、统一设置与风控验证
+
+/// 壳层统一设置页读写的知乎设置快照。
+public struct ZhihuSettingsSnapshot: Sendable {
+    public var qualityFilter: Bool
+    public var blockPaidContent: Bool
+    public var showFilteredPlaceholder: Bool
+    public var fontSize: Double
+    public var blockedKeywordCount: Int
+}
+
+extension ZhihuEntry {
+    /// 聚合页打开知乎详情：独立导航栈宿主由壳层呈现，关闭返回聚合
+    /// 原位置；详情内再进问题/评论/用户走同一栈。
+    public static func makeAggregateDetailViewController(
+        id: String, onClose: @escaping @MainActor () -> Void
+    ) -> UIViewController? {
+        guard let item = aggregateItemsByID[id], let route = item.target.route else {
+            return nil
+        }
+        LastReadReporter.shared.read(item)
+        let router = Router()
+        externalRouter = router
+        let root = ExternalDetailHost(route: route, router: router, onClose: onClose)
+            .environment(AccountStore.shared)
+            .environment(AppSettings.shared)
+        return UIHostingController(rootView: root)
+    }
+
+    public static func settingsSnapshot() -> ZhihuSettingsSnapshot {
+        let settings = AppSettings.shared
+        return ZhihuSettingsSnapshot(
+            qualityFilter: settings.qualityFilter,
+            blockPaidContent: settings.blockPaidContent,
+            showFilteredPlaceholder: settings.showFilteredPlaceholder,
+            fontSize: settings.fontSize,
+            blockedKeywordCount: settings.blockedKeywords.count)
+    }
+
+    public static func updateSettings(
+        qualityFilter: Bool? = nil, blockPaidContent: Bool? = nil,
+        showFilteredPlaceholder: Bool? = nil, fontSize: Double? = nil
+    ) {
+        let settings = AppSettings.shared
+        if let qualityFilter { settings.qualityFilter = qualityFilter }
+        if let blockPaidContent { settings.blockPaidContent = blockPaidContent }
+        if let showFilteredPlaceholder {
+            settings.showFilteredPlaceholder = showFilteredPlaceholder
+        }
+        if let fontSize { settings.fontSize = fontSize }
+    }
+
+    /// 统一设置页「知乎更多设置」宿主。
+    public static func makeSettingsViewController(
+        onClose: @escaping @MainActor () -> Void
+    ) -> UIViewController {
+        let router = Router()
+        externalRouter = router
+        let root = ExternalDetailHost(route: .settings, router: router, onClose: onClose)
+            .environment(AccountStore.shared)
+            .environment(AppSettings.shared)
+        return UIHostingController(rootView: root)
+    }
+
+    /// 最近一次聚合加载失败是否带风控验证地址（40352）。
+    public static var pendingVerificationURL: URL? { lastVerificationURL }
+
+    static func recordVerificationURL(_ url: URL?) {
+        lastVerificationURL = url
+    }
+
+    /// 风控验证页宿主；完成验证后壳层重试聚合知乎源。
+    public static func makeVerificationViewController() -> UIViewController? {
+        guard let url = lastVerificationURL else { return nil }
+        return UIHostingController(rootView: VerificationView(url: url))
+    }
+}
+
+private struct ExternalDetailHost: View {
+    let route: Route
+    @Bindable var router: Router
+    let onClose: @MainActor () -> Void
+
+    var body: some View {
+        NavigationStack(path: $router.path) {
+            RouteView(route: route)
+                .keyboardAvoidance()
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("关闭") { onClose() }
+                    }
+                }
+                .navigationDestination(for: Route.self) { route in
+                    RouteView(route: route).keyboardAvoidance()
+                }
+        }
+        .environment(router)
+        .sheet(item: Binding(
+            get: { router.safariURL.map(IdentifiableURL.init) },
+            set: { router.safariURL = $0?.url }
+        )) { item in
+            SafariView(url: item.url).ignoresSafeArea()
+        }
+        .sheet(item: Binding(
+            get: { router.verificationURL.map(IdentifiableURL.init) },
+            set: { router.verificationURL = $0?.url }
+        )) { item in
+            VerificationView(url: item.url)
+        }
     }
 }

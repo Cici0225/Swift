@@ -22,6 +22,7 @@ struct InAppBrowser: View {
     var body: some View {
         let previous = page.backForwardList.backList.last
         WebView(page)
+            .ignoresSafeArea(.keyboard)
             .webViewBackForwardNavigationGestures(.enabled)
             .overlay(alignment: .top) {
                 if page.isLoading {

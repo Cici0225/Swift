@@ -1048,3 +1048,59 @@ private final class TiebaRootViewController: UIViewController {
         return nil
     }
 }
+
+// MARK: - 聚合详情宿主与统一设置接口
+
+extension TiebaEntry {
+    /// 聚合页打开帖子详情：独立导航栈宿主由壳层呈现，关闭返回聚合
+    /// 原位置；帖内进吧/进用户走同一栈的 navigationDestination。
+    @MainActor
+    public static func makeThreadDetailViewController(
+        id: Int64, onClose: @escaping @MainActor () -> Void
+    ) -> UIViewController {
+        let runtime = TiebaRuntime.shared
+        let root = TiebaRouteRootView(
+            route: .thread(id: id),
+            runtime: runtime,
+            readingPreferencesStore: runtime.readingPreferencesStore,
+            onClose: onClose)
+        return UIHostingController(rootView: root)
+    }
+
+    /// 统一设置页「贴吧更多设置」宿主。
+    @MainActor
+    public static func makeSettingsViewController(
+        onClose: @escaping @MainActor () -> Void
+    ) -> UIViewController {
+        let runtime = TiebaRuntime.shared
+        let root = TiebaRouteRootView(
+            route: .settings,
+            runtime: runtime,
+            readingPreferencesStore: runtime.readingPreferencesStore,
+            onClose: onClose)
+        return UIHostingController(rootView: root)
+    }
+
+    /// 显示模式（system/light/dark），壳层统一主题同步用。
+    @MainActor
+    public static var appearanceRawValue: String {
+        TiebaRuntime.shared.appearanceStore.selection.rawValue
+    }
+
+    @MainActor
+    public static func setAppearance(rawValue: String) {
+        guard let appearance = AppAppearance(rawValue: rawValue) else { return }
+        TiebaRuntime.shared.appearanceStore.select(appearance)
+    }
+
+    @MainActor
+    public static var automaticSignEnabled: Bool {
+        TiebaRuntime.shared.environment.forumSignSettingsStore.automaticSignEnabled
+    }
+
+    @MainActor
+    public static func setAutomaticSignEnabled(_ enabled: Bool) {
+        TiebaRuntime.shared.environment.forumSignSettingsStore
+            .setAutomaticSignEnabled(enabled)
+    }
+}

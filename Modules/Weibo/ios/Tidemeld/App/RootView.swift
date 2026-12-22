@@ -73,35 +73,33 @@ struct RootView: View {
     }
 }
 
-/// The home page owns both bars and their controls. TabView does not forward
-/// its children's navigation items to an enclosing NavigationStack.
+/// The home page owns both bars and their controls.
+///
+/// 壳模式：底栏由壳层统一提供（贴吧式悬浮玻璃胶囊），本模块不再用
+/// TabView——它嵌在 NavigationStack 里时 toolbarVisibility 藏不掉自带
+/// 底栏，真机出现双底栏。改保活 ZStack：页签首次打开才创建，之后只
+/// 显隐，导航栈与滚动位置保留；页签切换由壳底栏经 router.tab 驱动。
 private struct HomeTabs: View {
     @Environment(AppGraph.self) private var graph
     @State private var searching = false
     @State private var noticeKind: NoticeKind = .comments
     @State private var width: CGFloat = 0
+    @State private var visited: Set<AppTab> = [.home]
 
     var body: some View {
-        let unread = graph.unread.state.any
-        return TabView(selection: graph.router.selection) {
-            Tab("首页", systemImage: "house", value: AppTab.home) {
-                TabRoot(tab: .home) { TimelinePage() }
-            }
-            Tab("搜索", systemImage: "magnifyingglass", value: AppTab.search) {
-                TabRoot(tab: .search) { SearchPage(searching: $searching) }
-            }
-            if graph.session.state.uid != nil {
-                Tab("通知", systemImage: "bell", value: AppTab.notifications) {
-                    TabRoot(tab: .notifications) { NotificationsPage(kind: $noticeKind) }
+        ZStack {
+            ForEach(AppTab.allCases, id: \.self) { tab in
+                if visited.contains(tab), tab != .notifications || graph.session.state.uid != nil {
+                    TabRoot(tab: tab) { page(tab) }
+                        .opacity(graph.router.tab == tab ? 1 : 0)
+                        .allowsHitTesting(graph.router.tab == tab)
+                        .accessibilityHidden(graph.router.tab != tab)
+                        .zIndex(graph.router.tab == tab ? 1 : 0)
                 }
-                .badge(unread ? Text(verbatim: "") : nil)
-            }
-            Tab("设置", systemImage: "gearshape", value: AppTab.settings) {
-                TabRoot(tab: .settings) { SettingsPage() }
             }
         }
-        // 壳模式：底栏由壳层提供，自带 TabView 底栏隐藏（本体保留）。
-        .toolbarVisibility(.hidden, for: .tabBar)
+        .onChange(of: graph.router.tab) { _, tab in visited.insert(tab) }
+        .onAppear { visited.insert(graph.router.tab) }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { homeToolbar }
@@ -109,6 +107,16 @@ private struct HomeTabs: View {
             $0.size.width
         } action: {
             width = $0
+        }
+    }
+
+    @ViewBuilder
+    private func page(_ tab: AppTab) -> some View {
+        switch tab {
+        case .home: TimelinePage()
+        case .search: SearchPage(searching: $searching)
+        case .notifications: NotificationsPage(kind: $noticeKind)
+        case .settings: SettingsPage()
         }
     }
 
@@ -141,7 +149,8 @@ private struct HomeTabs: View {
 }
 
 /// Sheets, covers and dialogs over the whole app, as the router asks for them.
-private struct Presentations: ViewModifier {
+/// 壳层聚合详情宿主（ShellBridge）复用同一套呈现，故非 private。
+struct Presentations: ViewModifier {
     let media: Namespace.ID
     @Environment(AppGraph.self) private var graph
 
