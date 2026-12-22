@@ -39,3 +39,5 @@ GitHub Actions 每次 push/PR 在 macOS 镜像构建并产未签名 IPA artifact
 - docs/CLEANUP-2026-12-22.md 收尾清理分批清单
 
 重构阶段0（止血）已推送；run #53 因 macos-15 runner 排队超时被取消，本行用于重新触发构建。
+
+run #54 同样因 macos-15 runner 容量排队被取消，再次重新触发。
