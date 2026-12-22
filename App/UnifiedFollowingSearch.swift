@@ -774,18 +774,19 @@ struct UnifiedSearchView: View {
     platform: UnifiedPlatform, query: String
   ) async -> Result<[UnifiedPost], Error> {
     do {
-      let page: UnifiedPage
+      let items: [UnifiedPost]
       switch platform {
       case .weibo:
-        page = try await WeiboUnifiedAdapter().searchPage(query: query, cursor: nil)
+        items = try await WeiboUnifiedAdapter().searchPage(query: query, cursor: nil).items
       case .tieba:
-        page = try await TiebaUnifiedAdapter().searchPage(query: query, cursor: nil)
+        items = try await TiebaUnifiedAdapter().searchPage(query: query, cursor: nil).items
       case .zhihu:
-        page = try await ZhihuUnifiedAdapter().searchPage(query: query, cursor: nil)
+        // 知乎 searchPage 返回 (items, people, nextCursor, hasMore) 元组。
+        items = try await ZhihuUnifiedAdapter().searchPage(query: query, cursor: nil).items
       case .x:
-        page = try await XUnifiedAdapter().searchPage(query: query, cursor: nil)
+        items = try await XUnifiedAdapter().searchPage(query: query, cursor: nil).items
       }
-      return .success(page.items)
+      return .success(items)
     } catch {
       return .failure(error)
     }
