@@ -93,7 +93,7 @@ final class AggregateFeedModel {
     let cached = FeedCache.cachedIfCacheFirst(cacheName)
       ?? (mode == .recommend ? FeedCache.cachedIfCacheFirst("aggregate.home") : nil)
     if let cached {
-      items = cached
+      items = cached.unifiedFiltered
       hasMore = Dictionary(uniqueKeysWithValues: adapters.map { ($0.platform, true) })
       hasLoaded = true
       isShowingCache = true
@@ -132,7 +132,7 @@ final class AggregateFeedModel {
     errors = newErrors
     // 全平台失败且已有内容（缓存或上次结果）时保留展示，不被空结果清屏。
     if !(collected.isEmpty && !newErrors.isEmpty && !items.isEmpty) {
-      items = merged(collected)
+      items = merged(collected).unifiedFiltered
     }
     // 至少一家成功才算刷新成功：退出缓存态并写缓存（部分失败时缓存
     // 与当前展示一致地缺该平台）；全失败则保留旧缓存展示、不覆盖。
@@ -172,7 +172,7 @@ final class AggregateFeedModel {
         }
       }
     }
-    items = merged(collected)
+    items = merged(collected).unifiedFiltered
   }
 
   func retry(_ platform: UnifiedPlatform) async {
@@ -447,7 +447,7 @@ struct TiebaSearchView: View {
 // 保留），四账号下「添加账号」弹平台选择直达网页登录。
 // 全部设置按功能模块分区内嵌在下（包 F）。
 
-struct ShellAccountRow: Identifiable {
+struct ShellAccountRow: Identifiable, Equatable {
   let platform: ShellPlatform
   var name: String?
   var avatarURL: URL?
@@ -483,14 +483,34 @@ private enum ShellLoginPlatform: String, Identifiable {
 @MainActor
 @Observable
 final class MyAccountsModel {
+  /// 单例 store（统一化）：我的页两处实例共用一份摘要，
+  /// 身份 churn 不再重建模型/重拉网络（闪烁根源之一）。
+  static let shared = MyAccountsModel()
   private(set) var rows: [ShellAccountRow]
   private var generation = 0
+  private var lastLoadedAt: Date?
+  private var isReloading = false
+
+  /// 进页面只在过期（5 分钟）或从未加载时刷新；下拉/登录/
+  /// 移除走 force。避免每次切页签全量 reload 逐行闪。
+  func loadIfNeeded() async {
+    if let lastLoadedAt, Date().timeIntervalSince(lastLoadedAt) < 300 {
+      return
+    }
+    await reload()
+  }
 
   init() {
     rows = Self.cachedRows() ?? Self.placeholderRows()
   }
 
   func reload() async {
+    guard !isReloading else { return }
+    isReloading = true
+    defer {
+      isReloading = false
+      lastLoadedAt = Date()
+    }
     generation += 1
     let gen = generation
     // 本地摘要立即上屏：微博/X 同步读本机账号，贴吧/知乎先
@@ -502,11 +522,12 @@ final class MyAccountsModel {
     // 头像/昵称先沿用缓存补全结果，避免刷新时闪回占位图标。
     let cachedWeibo = rows.first { $0.platform == .weibo }
     let cachedX = rows.first { $0.platform == .x }
-    rows = [
+    let firstFrame: [ShellAccountRow] = [
       Self.weiboRow(
         weibo,
         name: weibo.isLoggedIn ? (cachedWeibo?.name ?? weibo.name) : weibo.name,
-        avatarURL: weibo.isLoggedIn ? cachedWeibo?.avatarURL : nil),
+        avatarURL: weibo.isLoggedIn ? cachedWeibo?.avatarURL : nil,
+        detail: weibo.isLoggedIn ? cachedWeibo?.detail : nil),
       cachedTieba ?? Self.placeholderRow(.tieba),
       cachedZhihu ?? Self.placeholderRow(.zhihu),
       Self.xRow(
@@ -515,6 +536,7 @@ final class MyAccountsModel {
         avatarURL: x.isLoggedIn ? cachedX?.avatarURL : nil,
         detail: x.isLoggedIn ? (cachedX?.detail ?? x.detail) : x.detail),
     ]
+    if rows != firstFrame { rows = firstFrame }
 
     // 异步补资料并行：谁先回来先更新哪行。
     await withTaskGroup(of: Void.self) { group in
@@ -556,10 +578,12 @@ final class MyAccountsModel {
   }
 
   private func update(_ platform: ShellPlatform, _ row: ShellAccountRow) {
-    if let index = rows.firstIndex(where: { $0.platform == platform }) {
+    // 差异才发布：内容未变不触发 List 重渲染（闪烁根源）。
+    if let index = rows.firstIndex(where: { $0.platform == platform }),
+      rows[index] != row
+    {
       rows[index] = row
     }
-    saveCache()
   }
 
   // MARK: 行构造（顺序微博/贴吧/知乎/X，用户 2026-12-22 定）
@@ -573,11 +597,12 @@ final class MyAccountsModel {
   }
 
   private static func weiboRow(
-    _ summary: WeiboAccountSummary, name: String?, avatarURL: URL?
+    _ summary: WeiboAccountSummary, name: String?, avatarURL: URL?,
+    detail: String? = nil
   ) -> ShellAccountRow {
     ShellAccountRow(
       platform: .weibo, name: name, avatarURL: avatarURL ?? summary.avatarURL,
-      isLoggedIn: summary.isLoggedIn, detail: summary.detail,
+      isLoggedIn: summary.isLoggedIn, detail: detail ?? summary.detail,
       authorRoute: summary.id.map {
         UnifiedAuthorRoute(
           platform: .weibo, authorID: $0, name: name ?? "",
@@ -693,7 +718,7 @@ struct MyPageView: View {
   /// 不再经此切换平台 override；保留参数防壳层调用点大改）。
   let onOpenAccount: (ShellPlatform, Bool) -> Void
 
-  @State private var accountsModel = MyAccountsModel()
+  private var accountsModel: MyAccountsModel { MyAccountsModel.shared }
   private var accounts: [ShellAccountRow] { accountsModel.rows }
   @State private var settingsQuery = ""
   @State private var authorRoute: UnifiedAuthorRoute?
@@ -786,7 +811,7 @@ struct MyPageView: View {
       loginHost(platform)
         .ignoresSafeArea()
     }
-    .task { await reload() }
+    .task { await accountsModel.loadIfNeeded() }
     .refreshable { await reload() }
   }
 
@@ -807,7 +832,7 @@ struct MyPageView: View {
       }
     } label: {
       HStack(spacing: 12) {
-        AsyncImage(url: account.avatarURL) { image in
+        CachedRemoteImage(url: account.avatarURL) { image in
           image.resizable().scaledToFill()
         } placeholder: {
           Image(systemName: account.platform.icon)
@@ -2146,19 +2171,18 @@ struct ModuleAboutTextView: View {
 
 /// 只创建一次的模块 VC 宿主（设置子页等），重渲染不重置其导航栈。
 struct CachedHostedViewController: View {
-  let make: @MainActor () -> UIViewController
-  @State private var controller: UIViewController?
+  @State private var controller: UIViewController
+
+  init(make: @escaping @MainActor () -> UIViewController) {
+    // 急切创建（统一化）：旧写法 onAppear 才建 VC，push 目的地
+    // 首帧只有 ProgressView 小尺寸透明布局，换入宿主后撑不满、
+    // 无不透明底，根页透出来（关注吧点不进/详情黑屏同族）。
+    _controller = State(initialValue: make())
+  }
 
   var body: some View {
-    Group {
-      if let controller {
-        HostedShellViewController(viewController: controller)
-      } else {
-        ProgressView()
-      }
-    }
-    .onAppear {
-      if controller == nil { controller = make() }
-    }
+    HostedShellViewController(viewController: controller)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .background(Color(.systemBackground))
   }
 }

@@ -293,7 +293,7 @@ struct UnifiedFollowingView: View {
   private func forumCell(_ forum: TiebaForumSummary) -> some View {
     Button { path.append(TiebaForumRoute(name: forum.name, forumID: forum.id)) } label: {
       HStack(spacing: 10) {
-        AsyncImage(url: forum.avatarURL) { image in
+        CachedRemoteImage(url: forum.avatarURL) { image in
           image.resizable().scaledToFill()
         } placeholder: {
           Image(systemName: "text.bubble")
@@ -404,7 +404,7 @@ private struct FollowingLocalSearchSheet: View {
             ForEach(matchedForums) { forum in
               Button { onOpenForum(forum) } label: {
                 HStack(spacing: 12) {
-                  AsyncImage(url: forum.avatarURL) { image in
+                  CachedRemoteImage(url: forum.avatarURL) { image in
                     image.resizable().scaledToFill()
                   } placeholder: {
                     Image(systemName: "text.bubble")
@@ -1226,7 +1226,7 @@ private struct DiscoverFeedView: View {
     defer { isLoading = false; hasLoaded = true }
     do {
       let page = try await load(nil)
-      items = page.items
+      items = page.items.unifiedFiltered
       cursor = page.nextCursor
       hasMore = page.hasMore
       errorText = nil
@@ -1243,7 +1243,7 @@ private struct DiscoverFeedView: View {
     do {
       let page = try await load(cursor)
       let known = Set(items.map(\.id.key))
-      items += page.items.filter { !known.contains($0.id.key) }
+      items += page.items.unifiedFiltered.filter { !known.contains($0.id.key) }
       cursor = page.nextCursor
       hasMore = page.hasMore
     } catch {

@@ -110,7 +110,7 @@ struct UnifiedPostCard: View {
 
   private var authorIdentity: some View {
     HStack(spacing: 10) {
-      AsyncImage(url: post.author.avatarURL) { image in
+      CachedRemoteImage(url: post.author.avatarURL) { image in
         image.resizable().scaledToFill()
       } placeholder: {
         Image(systemName: "person.crop.circle.fill")
@@ -208,7 +208,7 @@ struct UnifiedPostCard: View {
       .aspectRatio(aspect, contentMode: .fit)
       .frame(maxWidth: .infinity)
       .overlay {
-        AsyncImage(url: media.displayURL) { image in
+        CachedRemoteImage(url: media.displayURL) { image in
           image.resizable().scaledToFill()
         } placeholder: {
           Color(.tertiarySystemFill)

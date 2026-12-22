@@ -180,7 +180,7 @@ final class WeiboFeedModel {
     guard !hasLoaded else { return }
     // 缓存优先（默认）：先展示上次顶部，不自动刷新；双击 tab/下拉/滑到底才刷。
     if let cached = FeedCache.cachedIfCacheFirst(cacheName) {
-      items = cached
+      items = cached.unifiedFiltered
       hasLoaded = true
       isShowingCache = true
       return
@@ -194,7 +194,7 @@ final class WeiboFeedModel {
     defer { isLoading = false; hasLoaded = true }
     do {
       let page = try await fetchPage(cursor: nil)
-      items = page.items
+      items = page.items.unifiedFiltered
       cursor = page.nextCursor
       hasMore = page.hasMore
       error = nil
@@ -214,7 +214,7 @@ final class WeiboFeedModel {
     do {
       let page = try await fetchPage(cursor: cursor)
       var seen = Set(items.map(\.id.key))
-      items += page.items.filter { seen.insert($0.id.key).inserted }
+      items += page.items.unifiedFiltered.filter { seen.insert($0.id.key).inserted }
       cursor = page.nextCursor
       hasMore = page.hasMore
       error = nil
@@ -627,7 +627,7 @@ struct WeiboNoticesView: View {
 
   private func noticeRow(_ notice: UnifiedNotice) -> some View {
     HStack(alignment: .top, spacing: 10) {
-      AsyncImage(url: notice.actor?.avatarURL) { image in
+      CachedRemoteImage(url: notice.actor?.avatarURL) { image in
         image.resizable().scaledToFill()
       } placeholder: {
         Image(systemName: "person.crop.circle.fill").foregroundStyle(.secondary)
@@ -670,11 +670,11 @@ struct WeiboNoticesView: View {
         kind: currentKind, cursor: reset ? nil : cursor)
       guard currentKind == kind else { return }
       if reset {
-        items = page.items
+        items = page.items.unifiedFiltered
         posts = page.posts
       } else {
         var seen = Set(items.map(\.id.key))
-        items += page.items.filter { seen.insert($0.id.key).inserted }
+        items += page.items.unifiedFiltered.filter { seen.insert($0.id.key).inserted }
         posts.merge(page.posts) { _, new in new }
       }
       cursor = page.nextCursor
@@ -855,7 +855,7 @@ struct UnifiedWeiboDetailView: View {
 
   private func detailHeader(_ post: UnifiedPost) -> some View {
     HStack(spacing: 10) {
-      AsyncImage(url: post.author.avatarURL) { image in
+      CachedRemoteImage(url: post.author.avatarURL) { image in
         image.resizable().scaledToFill()
       } placeholder: {
         Image(systemName: "person.crop.circle.fill").foregroundStyle(.secondary)
@@ -909,7 +909,7 @@ struct UnifiedWeiboDetailView: View {
       .aspectRatio(min(max(aspect, 0.5), 2.0), contentMode: .fit)
       .frame(maxWidth: .infinity)
       .overlay {
-        AsyncImage(url: media.displayURL) { image in
+        CachedRemoteImage(url: media.displayURL) { image in
           image.resizable().scaledToFill()
         } placeholder: {
           Color(.tertiarySystemFill)

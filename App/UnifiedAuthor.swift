@@ -361,7 +361,7 @@ struct UnifiedAuthorView: View {
     VStack(alignment: .leading, spacing: 10) {
       ZStack(alignment: .bottomLeading) {
         if let cover = profile?.coverURL {
-          AsyncImage(url: cover) { image in
+          CachedRemoteImage(url: cover) { image in
             image.resizable().scaledToFill()
           } placeholder: {
             coverPlaceholder
@@ -376,7 +376,7 @@ struct UnifiedAuthorView: View {
       .clipped()
 
       HStack(alignment: .top, spacing: 12) {
-        AsyncImage(url: profile?.author.avatarURL ?? route.avatarURL) { image in
+        CachedRemoteImage(url: profile?.author.avatarURL ?? route.avatarURL) { image in
           image.resizable().scaledToFill()
         } placeholder: {
           Image(systemName: "person.crop.circle.fill")

@@ -67,7 +67,7 @@ final class TiebaFollowingFeedModel {
     guard !hasLoaded else { return }
     // 缓存优先（默认）：先展示上次顶部，不自动刷新；双击 tab/下拉/滑到底才刷。
     if let cached = FeedCache.cachedIfCacheFirst("tieba.following") {
-      items = cached
+      items = cached.unifiedFiltered
       hasLoaded = true
       isShowingCache = true
       return
@@ -82,7 +82,7 @@ final class TiebaFollowingFeedModel {
     do {
       // cursor=nil 即刷新：模块层轮换起始批，下拉换一批吧打头。
       let page = try await adapter.followingPage(cursor: nil)
-      items = page.items
+      items = page.items.unifiedFiltered
       cursor = page.nextCursor
       hasMore = page.hasMore
       error = nil
@@ -103,7 +103,7 @@ final class TiebaFollowingFeedModel {
     do {
       let page = try await adapter.followingPage(cursor: cursor)
       var seen = Set(items.map(\.id.key))
-      items += page.items.filter { seen.insert($0.id.key).inserted }
+      items += page.items.unifiedFiltered.filter { seen.insert($0.id.key).inserted }
       cursor = page.nextCursor
       hasMore = page.hasMore
       error = nil

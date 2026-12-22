@@ -235,7 +235,7 @@ struct FollowingUsersView: View {
   /// 统一行形态：头像/昵称+认证/副标题（handle 或简介）/平台徽标。
   private func userRow(_ user: UnifiedFollowingUser) -> some View {
     HStack(spacing: 12) {
-      AsyncImage(url: user.avatarURL) { image in
+      CachedRemoteImage(url: user.avatarURL) { image in
         image.resizable().scaledToFill()
       } placeholder: {
         Image(systemName: "person.crop.circle.fill")

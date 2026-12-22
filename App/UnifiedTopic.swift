@@ -211,7 +211,7 @@ private final class UnifiedTopicModel {
       let replace = state.needsReplace
       state.needsReplace = false
       states[platform] = state
-      merge(page.items, replacing: replace ? platform : nil)
+      merge(page.items.unifiedFiltered, replacing: replace ? platform : nil)
     case .failure(let error):
       // 失败不动 cursor/hasMore/needsReplace：横幅重试从同一位置续。
       state.error = error.localizedDescription

@@ -748,7 +748,25 @@ struct ShellRootView: View {
   /// 顶栏胶囊双态（包 B）：聚合推荐/聚合关注等，默认推荐；
   /// 点击展开条目不变（聚合/微博/贴吧/知乎/X），标签带双态。
   /// 双态切换靠首页根页横滑（FeedModeSwipeProbe）。
+  /// 阶段1统一顶栏：平台菜单（压缩为图标+平台名）+ 原生
+  /// segmented 分段玻璃（推荐/关注，选中玻璃块系统提供）。
   private var platformMenu: some View {
+    HStack(spacing: 8) {
+      platformPickerMenu
+      Picker("双态", selection: Binding(
+        get: { model.feedMode },
+        set: { model.switchFeedMode($0) })
+      ) {
+        ForEach(FeedMode.allCases, id: \.self) { mode in
+          Text(mode.label).tag(mode)
+        }
+      }
+      .pickerStyle(.segmented)
+      .frame(width: 128)
+    }
+  }
+
+  private var platformPickerMenu: some View {
     Menu {
       ForEach(ShellPlatform.allCases, id: \.self) { candidate in
         Button {
@@ -765,14 +783,14 @@ struct ShellRootView: View {
       HStack(spacing: 5) {
         Image(systemName: model.platform.icon)
           .font(.subheadline.weight(.semibold))
-        Text(model.platform.feedLabel(model.feedMode))
+        Text(model.platform.rawValue)
           .font(.subheadline.weight(.semibold))
         Image(systemName: "chevron.down")
           .font(.caption2.weight(.bold))
           .foregroundStyle(.secondary)
       }
       .foregroundStyle(.primary)
-      .padding(.horizontal, 16)
+      .padding(.horizontal, 12)
       .frame(height: 40)
       .glassEffect(.regular.interactive(), in: .capsule)
     }
@@ -917,7 +935,7 @@ private struct TiebaComposeForumPicker: View {
         ForEach(forums) { forum in
           Button { onPick(forum) } label: {
             HStack(spacing: 12) {
-              AsyncImage(url: forum.avatarURL) { image in
+              CachedRemoteImage(url: forum.avatarURL) { image in
                 image.resizable().scaledToFill()
               } placeholder: {
                 Image(systemName: "text.bubble")

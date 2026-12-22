@@ -144,7 +144,7 @@ final class ZhihuFeedModel {
     guard !hasLoaded else { return }
     // 缓存优先（默认）：先展示上次顶部，不自动刷新；双击 tab/下拉/滑到底才刷。
     if let cacheFeedName, let cached = FeedCache.cachedIfCacheFirst(cacheFeedName) {
-      items = cached
+      items = cached.unifiedFiltered
       hasLoaded = true
       isShowingCache = true
       return
@@ -158,7 +158,7 @@ final class ZhihuFeedModel {
     defer { isLoading = false; hasLoaded = true }
     do {
       let page = try await adapter.feedPage(surface: surface, cursor: nil)
-      items = page.items
+      items = page.items.unifiedFiltered
       cursor = page.nextCursor
       hasMore = page.hasMore
       error = nil
@@ -178,7 +178,7 @@ final class ZhihuFeedModel {
     do {
       let page = try await adapter.feedPage(surface: surface, cursor: cursor)
       var seen = Set(items.map(\.id.key))
-      items += page.items.filter { seen.insert($0.id.key).inserted }
+      items += page.items.unifiedFiltered.filter { seen.insert($0.id.key).inserted }
       cursor = page.nextCursor
       hasMore = page.hasMore
       error = nil
@@ -443,7 +443,7 @@ struct ZhihuSearchUnifiedView: View {
                   avatarURL: person.avatarURL)
               } label: {
               HStack(spacing: 12) {
-                AsyncImage(url: person.avatarURL) { image in
+                CachedRemoteImage(url: person.avatarURL) { image in
                   image.resizable().scaledToFill()
                 } placeholder: {
                   Image(systemName: "person.crop.circle.fill").foregroundStyle(.secondary)
@@ -587,7 +587,7 @@ struct UnifiedZhihuDetailView: View {
               .textSelection(.enabled)
           }
           ForEach(detail.media) { media in
-            AsyncImage(url: media.displayURL) { image in
+            CachedRemoteImage(url: media.displayURL) { image in
               image.resizable().scaledToFit()
             } placeholder: {
               Color(.tertiarySystemFill).aspectRatio(16.0 / 9.0, contentMode: .fit)
@@ -726,7 +726,7 @@ struct UnifiedZhihuDetailView: View {
 
   private func detailHeader(_ detail: UnifiedPost) -> some View {
     HStack(spacing: 10) {
-      AsyncImage(url: detail.author.avatarURL) { image in
+      CachedRemoteImage(url: detail.author.avatarURL) { image in
         image.resizable().scaledToFill()
       } placeholder: {
         Image(systemName: "person.crop.circle.fill").foregroundStyle(.secondary)
@@ -1011,7 +1011,7 @@ struct UnifiedCommentRow: View {
   VStack(alignment: .leading, spacing: 6) {
     HStack(spacing: 8) {
       Button { onAuthor?(comment) } label: {
-        AsyncImage(url: comment.author.avatarURL) { image in
+        CachedRemoteImage(url: comment.author.avatarURL) { image in
           image.resizable().scaledToFill()
         } placeholder: {
           Image(systemName: "person.crop.circle.fill").foregroundStyle(.secondary)
@@ -1057,7 +1057,7 @@ struct UnifiedCommentRow: View {
         .font(.body).textSelection(.enabled)
     }
     ForEach(comment.media) { media in
-      AsyncImage(url: media.displayURL) { image in
+      CachedRemoteImage(url: media.displayURL) { image in
         image.resizable().scaledToFit()
       } placeholder: {
         Color(.tertiarySystemFill).frame(height: 120)

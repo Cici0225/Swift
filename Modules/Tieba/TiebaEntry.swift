@@ -793,20 +793,68 @@ final class TiebaRuntime: ObservableObject {
         )
     }
 
+    /// 模块边界统一转错误：内部枚举不外泄到壳层
+    /// （否则 localizedDescription 桥接成「TiebaAPIError 错误0」，
+    /// 真实 code/message 全丢）。
+    static func entryError(_ error: Error) -> TiebaEntryError {
+        if let entry = error as? TiebaEntryError { return entry }
+        if case let TiebaAPIError.response(code, message) = error {
+            return TiebaEntryError(
+                message: message.isEmpty ? "贴吧接口错误（\(code)）" : message)
+        }
+        return TiebaEntryError(message: ReaderErrorMessage.message(for: error))
+    }
+
     /// 作者主页（包 D）：userProfile + userThreads 同原生用户页
     /// 接口；帖子投影与聚合流同一 TiebaAggregateItem 形态。
     func authorPage(
         userID: String, portrait: String?, name: String?, cursor: String?
     ) async throws -> TiebaAuthorPageDTO {
         await ensureAccountLoaded()
-        let uid = Int64(userID) ?? 0
+        var uid = Int64(userID) ?? 0
+        var resolvedPortrait = portrait ?? ""
+        // 标识守卫（统一化）：id/portrait 皆空时先按名字解析，
+        // 不再发出 friendUidPortrait="" 的必失败请求。
+        if uid <= 0, resolvedPortrait.isEmpty {
+            guard let name, !name.isEmpty else {
+                throw TiebaEntryError(message: "该作者没有可打开的主页（缺少标识）")
+            }
+            do {
+                let resolved = try await environment.api.resolveUser(named: name)
+                uid = resolved.id
+                resolvedPortrait = resolved.portrait
+            } catch {
+                throw TiebaEntryError(
+                    message: "贴吧搜索未找到名为「\(name)」的用户主页")
+            }
+        }
         let summary = UserSummary(
             id: uid, name: name ?? "", displayName: name ?? "",
-            portrait: portrait ?? "")
-        let profile = try await environment.api.userProfile(
-            account: account, user: summary)
-        let page = try await authorThreadsPage(
-            userID: String(profile.user.id), cursor: cursor)
+            portrait: resolvedPortrait)
+        let profile: UserProfile
+        do {
+            profile = try await environment.api.userProfile(
+                account: account, user: summary)
+        } catch {
+            // uid 失效时 portrait 兜底重试一次。
+            guard uid > 0, !resolvedPortrait.isEmpty else {
+                throw Self.entryError(error)
+            }
+            do {
+                profile = try await environment.api.userProfile(
+                    account: account,
+                    user: UserSummary(
+                        id: 0, name: name ?? "", displayName: name ?? "",
+                        portrait: resolvedPortrait))
+            } catch {
+                throw Self.entryError(error)
+            }
+        }
+        // 资料/帖子解耦：帖子失败不丢资料（空页上屏，
+        // 续拉时再报错呈现真实原因）。
+        let page = (try? await authorThreadsPage(
+            userID: String(profile.user.id), cursor: cursor))
+            ?? TiebaAggregatePage(items: [], nextCursor: nil, hasMore: false)
         let dto = TiebaAuthorDTO(
             id: String(profile.user.id),
             name: profile.user.displayNameResolved,
@@ -834,8 +882,13 @@ final class TiebaRuntime: ObservableObject {
             throw TiebaEntryError(message: "缺少作者标识")
         }
         let pageNumber = max(1, cursor.flatMap(Int.init) ?? 1)
-        let result = try await environment.api.userThreads(
-            account: account, userID: uid, page: pageNumber)
+        let result: UserThreadsPage
+        do {
+            result = try await environment.api.userThreads(
+                account: account, userID: uid, page: pageNumber)
+        } catch {
+            throw Self.entryError(error)
+        }
         let items = result.threads
             .filter(TiebaContentFilter.shouldKeep(thread:))
             .map { thread in
@@ -1341,6 +1394,7 @@ private struct TiebaRouteRootView: View {
                 }
         }
         .tiebaEnvironment(runtime)
+        .background(Color(.systemBackground))
     }
 
     @ViewBuilder

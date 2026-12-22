@@ -95,7 +95,7 @@ struct UnifiedDetailTopBarModifier: ViewModifier {
 
       Button { onAuthor() } label: {
         HStack(spacing: 8) {
-          AsyncImage(url: author.avatarURL) { image in
+          CachedRemoteImage(url: author.avatarURL) { image in
             image.resizable().scaledToFill()
           } placeholder: {
             Image(systemName: "person.crop.circle.fill").foregroundStyle(.secondary)
