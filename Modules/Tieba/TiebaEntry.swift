@@ -903,14 +903,18 @@ private struct TiebaRouteRootView: View {
     @ObservedObject var readingPreferencesStore: ReadingPreferencesStore
     let onClose: () -> Void
 
+    private var isThreadRoute: Bool {
+        if case .thread = route { return true }
+        return false
+    }
+
     var body: some View {
         NavigationStack {
             content
                 .toolbar {
                     // 帖子详情自带统一 chrome 左胶囊返回（onClose），
                     // 不再叠系统关闭按钮；设置/进吧保留关闭。
-                    if case .thread = route {
-                    } else {
+                    if !isThreadRoute {
                         ToolbarItem(placement: .topBarLeading) {
                             Button("关闭", action: onClose)
                         }
