@@ -16,6 +16,11 @@ X 需梯子，只保留独立入口，统一搜索里可选开启）。
 - 贴吧模块 `Modules/Tieba`：[infinityf4p/TiebaPure-iOS](https://github.com/infinityf4p/TiebaPure-iOS)（GPL-3.0，见 Modules/Tieba/LICENSE）
 - 知乎模块 `Modules/Zhihu`：[LumosBW/zhihu-plus-plus-IOS](https://github.com/LumosBW/zhihu-plus-plus-IOS)（AGPL-3.0）
 - 微博/X 模块 `Modules/Weibo`：[leonfox28/tidemeld](https://github.com/leonfox28/tidemeld) iOS 部分（GPL-3.0，见 Modules/Weibo/LICENSE）
+- 知乎++ 原项目（Android，签名/接口/过滤规则参照移植来源）：[zly2006/zhihu-plus-plus](https://github.com/zly2006/zhihu-plus-plus)（AGPL-3.0）
+- 依赖 SwiftProtobuf 1.38.1：[apple/swift-protobuf](https://github.com/apple/swift-protobuf)（Apache-2.0，见 Modules/Tieba/LICENSES/）
+
+旧 TiebaLite 代码树仍在仓库中但未参与构建，不是在用上游。
+App 内设置「关于」逐项列明上游与许可证全文。
 
 各原项目版权与许可声明保留在原处。导入基线提交见 docs/ARCHITECTURE.md。
 2026-12-21 换基底：贴吧由 TiebaLite（UIKit/Bazel）换为 TiebaPure（SwiftUI），

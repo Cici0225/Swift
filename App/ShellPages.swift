@@ -463,7 +463,7 @@ struct TiebaSearchView: View {
 // 在上：点账号进各自统一用户页（本人主页），左滑删除移除该
 // 账号登录态（二次确认），昵称下不冗余显示平台名（右侧徽标
 // 保留），四账号下「添加账号」弹平台选择直达网页登录。
-// 全部设置分块内嵌在下（全局项在上、分 App 项在下）。
+// 全部设置按功能模块分区内嵌在下（包 F）。
 
 struct ShellAccountRow: Identifiable {
   let platform: ShellPlatform
@@ -522,15 +522,10 @@ struct MyPageView: View {
               Label("添加账号", systemImage: "plus.circle")
                 .foregroundStyle(.primary)
             }
-            NavigationLink {
-              WeiboAccountsSettingsView()
-            } label: {
-              Label("微博 / X 账号管理", systemImage: "person.2")
-            }
           } header: {
             Text("账号")
           } footer: {
-            Text("点账号进入该平台的我的主页（统一用户页）；左滑可移除该账号的本机登录状态。微博 / X 多账号切换在账号管理里。")
+            Text("点账号进入该平台的我的主页（统一用户页）；左滑可移除该账号的本机登录状态。微博 / X 多账号切换在下方设置「账号与数据」里。")
           }
 
           Section {
@@ -782,11 +777,14 @@ struct MyPageView: View {
 
 // MARK: - 统一设置（一套新应用设置，不是四套）
 //
-// 三家模块设置页的全部设置项已搬进本组件及原生子页，读写经各 Entry
-// 的 settingsSnapshot/updateSettings 落回原 store / 原存储键，不再
-// 宿主模块设置页。组件只产出 Section 分块，内嵌「我的」页 List
-// （全局在上、分 App 在下），不再单独弹 sheet。搬不了的（依赖模块
-// 导航/快照模型的部分）在对应分区 footer 如实标注，不留跳转入口。
+// 包 F（用户 2026-12-22 17:29 定）：按功能模块分区，不再
+// 「全局上 / 分 App 下」分块重复；同类项合并一项管四平台，
+// 改动同步写入各平台原 store 同键，读统一值；某平台无对应项
+// 时该项只作用于有项平台并标注。平台独有项保留并标注平台名。
+// 账号区在「我的」页本体，账号管理入口只在「账号与数据」
+// 分区保留一份（账号区下重复入口已删）。
+// 分区：外观 / 阅读 / 启动与刷新 / 内容过滤 / 屏蔽 /
+// 互动与发布 / 通知与签到 / 账号与数据 / 检测更新 / 关于。
 
 struct UnifiedSettingsView: View {
   let accounts: [ShellAccountRow]
@@ -799,8 +797,10 @@ struct UnifiedSettingsView: View {
   }
 
   private func show(_ keywords: String...) -> Bool {
-    query.isEmpty || keywords.contains {
+    // 双向包含：搜「知乎字号」也能命中合并项「字号」。
+    query.isEmpty || query == "设置" || keywords.contains {
       $0.localizedCaseInsensitiveContains(query)
+        || query.localizedCaseInsensitiveContains($0)
     }
   }
 
@@ -825,256 +825,240 @@ struct UnifiedSettingsView: View {
       && (accounts.first { $0.platform == .tieba }?.isLoggedIn ?? false)
   }
 
-  /// 设置分块（内嵌「我的」页 List）：全局项在上（外观/启动/
-  /// 内容与媒体），分 App 项在下（微博/X、知乎、贴吧），关于收尾。
-  /// 账号区在「我的」页本体，不在这里重复。
   var body: some View {
     Group {
-      if show("外观", "主题", "深色", "浅色") {
-      Section("外观") {
-        Picker("主题", selection: $themeMode) {
-          Text("跟随系统").tag("system")
-          Text("浅色").tag("light")
-          Text("深色").tag("dark")
+      // MARK: 外观（主题/字号/图片质量/缓存上限，一项管四平台）
+      if show("外观", "主题", "深色", "浅色", "字号", "图片", "缓存", "知乎", "贴吧", "微博") {
+        Section {
+          if show("外观", "主题", "深色", "浅色") {
+            Picker("主题", selection: $themeMode) {
+              Text("跟随系统").tag("system")
+              Text("浅色").tag("light")
+              Text("深色").tag("dark")
+            }
+          }
+          if show("字号", "字体大小", "知乎", "贴吧", "微博") {
+            Picker("字号", selection: unifiedFontSizeBinding) {
+              Text("特小").tag("extraSmall")
+              Text("小").tag("small")
+              Text("标准").tag("standard")
+              Text("大").tag("large")
+              Text("特大").tag("extraLarge")
+            }
+          }
+          if show("图片质量", "原图", "省流量", "手动加载", "贴吧", "微博") {
+            Picker("图片质量", selection: unifiedImageQualityBinding) {
+              Text("手动加载（贴吧）").tag("manual")
+              Text("省流量").tag("dataSaver")
+              Text("标准").tag("standard")
+              Text("原图").tag("original")
+            }
+          }
+          if show("缓存", "图片缓存") {
+            Picker(
+              "图片缓存上限（微博 / X）",
+              selection: weiboIntBinding(\.imageCacheLimitMB)
+            ) {
+              ForEach([100, 300, 500, 1024], id: \.self) { mb in
+                Text(mb >= 1024 ? "1 GB" : "\(mb) MB").tag(mb)
+              }
+            }
+          }
+          if show("缓存", "清除") {
+            Button("清除图片缓存（微博 / X）") { confirmingClearCache = true }
+              .badge(Text(weibo.imageCacheUsageText))
+          }
+        } header: {
+          Text("外观")
+        } footer: {
+          Text("主题作用于全部平台。字号一项同步微博 / X、知乎正文与贴吧阅读字号（贴吧无「特小」档，按「小」处理；显示档位以微博 / X 为准，改动时三家统一）。图片质量同步微博 / X 与贴吧媒体加载（知乎无此项；「原图」档贴吧按自动加载，「手动加载」档微博 / X 按省流量）。图片缓存上限只有微博 / X 有对应项。")
         }
       }
+
+      // MARK: 阅读
+      if show("阅读", "字体", "实况", "自动播放") {
+        Section {
+          if show("阅读", "字体", "贴吧") {
+            NavigationLink {
+              TiebaReadingSettingsView(tieba: $tieba)
+            } label: {
+              Label("贴吧阅读设置（字体/间距/回复排序）", systemImage: "textformat.size")
+            }
+          }
+          if show("实况", "自动播放") {
+            Toggle(
+              "自动播放实况照片（微博 / X）",
+              isOn: weiboBoolBinding(\.autoplayLivePhotos))
+          }
+        } header: {
+          Text("阅读")
+        } footer: {
+          Text("阅读字体、行距与回复排序为贴吧独有项；实况照片自动播放为微博 / X 独有项。")
+        }
       }
 
+      // MARK: 启动与刷新
       if show("启动", "刷新", "缓存") {
-      Section {
-        Toggle("进入应用立刻刷新", isOn: $refreshOnLaunch)
-      } header: {
-        Text("启动与刷新")
-      } footer: {
-        Text("关闭时缓存优先：打开应用先展示上次的时间线顶部，不自动刷新，双击首页 tab、下拉或滑到底才刷新。开启后每次进入首页立刻刷新。")
-      }
-      }
-      if show("内容", "媒体", "敏感") {
-      Section {
-        Toggle("显示被标记为敏感内容的媒体", isOn: $showSensitiveMedia)
-      } header: {
-        Text("内容与媒体")
-      } footer: {
-        Text("全局开关：被平台标记为敏感内容的媒体（如 X 的敏感标记）是否直接显示。")
-      }
+        Section {
+          Toggle("进入应用立刻刷新", isOn: $refreshOnLaunch)
+        } header: {
+          Text("启动与刷新")
+        } footer: {
+          Text("关闭时缓存优先：打开应用先展示上次的时间线顶部，不自动刷新，双击首页 tab、下拉或滑到底才刷新。开启后每次进入首页立刻刷新。")
+        }
       }
 
-      if show("微博", "X", "字号", "图片", "缓存", "过滤", "实况") {
-      Section("微博 / X") {
-        if show("微博", "X", "字号") {
-        Picker("微博 / X 字号", selection: weiboBinding(\.textSize)) {
-          Text("特小").tag("extraSmall")
-          Text("小").tag("small")
-          Text("标准").tag("standard")
-          Text("大").tag("large")
-          Text("特大").tag("extraLarge")
-        }
-        }
-        if show("微博", "X", "图片质量", "原图") {
-        Picker("微博 / X 图片质量", selection: weiboBinding(\.imageQuality)) {
-          Text("省流量").tag("dataSaver")
-          Text("标准").tag("standard")
-          Text("原图").tag("original")
-        }
-        }
-        if show("实况", "自动播放") {
-        Toggle("自动播放实况照片", isOn: weiboBoolBinding(\.autoplayLivePhotos))
-        }
-        if show("缓存", "图片缓存") {
-        Picker("图片缓存上限", selection: weiboIntBinding(\.imageCacheLimitMB)) {
-          ForEach([100, 300, 500, 1024], id: \.self) { mb in
-            Text(mb >= 1024 ? "1 GB" : "\(mb) MB").tag(mb)
+      // MARK: 内容过滤
+      if show("内容过滤", "媒体", "敏感", "质量过滤", "盐选", "占位") {
+        Section {
+          if show("敏感", "媒体") {
+            Toggle("显示被标记为敏感内容的媒体", isOn: $showSensitiveMedia)
           }
-        }
-        }
-        if show("缓存", "清除") {
-        Button("清除微博 / X 图片缓存") { confirmingClearCache = true }
-          .badge(Text(weibo.imageCacheUsageText))
-        }
-        if show("过滤", "关键词", "屏蔽") {
-        NavigationLink {
-          KeywordListEditorView(
-            title: "微博 / X 内容过滤",
-            prompt: "添加过滤关键词",
-            emptyText: "暂无过滤关键词",
-            footer: "命中正文、作者、引用或回复预览时折叠整条内容，不区分大小写。最多 100 个，每个最多 200 字。规则仅保存在本机，作用于微博与 X 帖子、评论；不改变平台账号设置，也不影响网页内容。",
-            maxCount: 100, maxLength: 200,
-            keywords: weibo.filterKeywords
-          ) { updated in
-            WeiboEntry.updateSettings(filterKeywords: updated)
-            weibo = WeiboEntry.settingsSnapshot()
+          if show("质量过滤", "知乎") {
+            Toggle("知乎质量过滤", isOn: zhihuBoolBinding(\.qualityFilter))
           }
-        } label: {
-          HStack {
-            Text("微博 / X 过滤关键词")
-            Spacer()
-            Text("\(weibo.filterKeywords.count) 个").foregroundStyle(.secondary)
+          if show("盐选", "付费") {
+            Toggle("屏蔽知乎盐选付费内容", isOn: zhihuBoolBinding(\.blockPaidContent))
           }
+          if show("占位", "屏蔽") {
+            Toggle(
+              "显示被屏蔽内容占位（知乎）",
+              isOn: zhihuBoolBinding(\.showFilteredPlaceholder))
+          }
+        } header: {
+          Text("内容过滤")
+        } footer: {
+          Text("敏感媒体为全局开关（如 X 的敏感标记是否直接显示）。质量过滤会隐藏知乎首页中低赞且未关注作者的回答、文章，以及回答数和关注数都很少的问题；盐选与占位为知乎独有项。")
         }
-        }
-      }
       }
 
-      if show("知乎", "字号", "质量过滤", "盐选", "屏蔽") {
-      Section {
-        if show("知乎", "字号") {
-        Stepper(value: zhihuFontBinding, in: 13...26, step: 1) {
-          HStack {
-            Text("知乎正文字号")
-            Spacer()
-            Text("\(Int(zhihu.fontSize))").foregroundStyle(.secondary)
+      // MARK: 屏蔽（词/用户/吧合并入口）
+      if show("屏蔽", "过滤词", "关键词", "用户", "吧") {
+        Section {
+          NavigationLink {
+            BlocklistHubView(weibo: $weibo, zhihu: $zhihu, tieba: $tieba)
+          } label: {
+            HStack {
+              Text("屏蔽管理（词 / 用户 / 吧）")
+              Spacer()
+              Text(blocklistSummary).foregroundStyle(.secondary)
+            }
           }
+        } header: {
+          Text("屏蔽")
+        } footer: {
+          Text("四平台屏蔽规则合并在一个入口：微博 / X 过滤关键词、知乎屏蔽词与用户、贴吧关键词/用户/吧。规则只保存在本机。")
         }
-        }
-        if show("知乎", "质量过滤") {
-        Toggle("知乎质量过滤", isOn: zhihuBoolBinding(\.qualityFilter))
-        }
-        if show("盐选", "付费", "屏蔽") {
-        Toggle("屏蔽知乎盐选付费内容", isOn: zhihuBoolBinding(\.blockPaidContent))
-        }
-        if show("屏蔽", "占位") {
-        Toggle("显示被屏蔽内容占位", isOn: zhihuBoolBinding(\.showFilteredPlaceholder))
-        }
-        if show("知乎", "屏蔽") {
-        NavigationLink {
-          ZhihuBlocklistSettingsView(zhihu: $zhihu)
-        } label: {
-          HStack {
-            Text("知乎屏蔽设置")
-            Spacer()
-            Text("\(zhihu.blockedKeywords.count) 个屏蔽词 · \(zhihu.blockedUsers.count) 个用户")
-              .foregroundStyle(.secondary)
-          }
-        }
-        }
-      } header: {
-        Text("知乎")
-      } footer: {
-        Text("质量过滤会隐藏知乎首页中低赞且未关注作者的回答、文章，以及回答数和关注数都很少的问题。")
-      }
       }
 
-      if show("贴吧", "屏蔽", "阅读", "签到", "发帖", "回帖", "点赞", "保存", "退出") {
-      Section {
-        if show("贴吧", "屏蔽") {
-        NavigationLink {
-          TiebaBlocklistSettingsView(tieba: $tieba)
-        } label: {
-          HStack {
-            Text("贴吧屏蔽设置")
-            Spacer()
-            Text("\(tieba.blocklist.count) 条").foregroundStyle(.secondary)
+      // MARK: 互动与发布（贴吧独有开关）
+      if show("发帖", "回帖", "点赞", "互动", "发布") {
+        Section {
+          if show("发帖") {
+            Toggle("允许发帖（贴吧）", isOn: tiebaBoolBinding(\.newThreadsEnabled) {
+              TiebaEntry.updateSettings(newThreadsEnabled: $0)
+            })
           }
-        }
-        }
-        if show("贴吧", "阅读", "字号") {
-        NavigationLink {
-          TiebaReadingSettingsView(tieba: $tieba)
-        } label: {
-          Label("贴吧阅读设置", systemImage: "textformat.size")
-        }
-        }
-        if show("贴吧", "保存", "本地") {
-        NavigationLink {
-          TiebaSavedThreadsSettingsView {
-            tieba = TiebaEntry.settingsSnapshot()
+          if show("回帖") {
+            Toggle("允许回帖（贴吧）", isOn: tiebaBoolBinding(\.repliesEnabled) {
+              TiebaEntry.updateSettings(repliesEnabled: $0)
+            })
           }
-        } label: {
-          HStack {
-            Label("贴吧本地保存的帖子", systemImage: "internaldrive")
-            Spacer()
-            Text("\(tieba.savedThreadCount) 个").foregroundStyle(.secondary)
+          if show("点赞") {
+            Toggle("允许点赞（贴吧）", isOn: tiebaBoolBinding(\.likesEnabled) {
+              TiebaEntry.updateSettings(likesEnabled: $0)
+            })
           }
+        } header: {
+          Text("互动与发布")
+        } footer: {
+          Text("贴吧发帖和回帖使用非官方实验接口。开启并使用后，可能触发贴吧风控，造成内容被隐藏或删除、账号功能受限；极端情况下账号可能被冻结。关闭点赞后仍会显示点赞数量。")
         }
-        }
-        if show("发帖", "贴吧") {
-        Toggle("允许发帖", isOn: tiebaBoolBinding(\.newThreadsEnabled) {
-          TiebaEntry.updateSettings(newThreadsEnabled: $0)
-        })
-        }
-        if show("回帖", "贴吧") {
-        Toggle("允许回帖", isOn: tiebaBoolBinding(\.repliesEnabled) {
-          TiebaEntry.updateSettings(repliesEnabled: $0)
-        })
-        }
-        if show("点赞", "贴吧") {
-        Toggle("允许点赞", isOn: tiebaBoolBinding(\.likesEnabled) {
-          TiebaEntry.updateSettings(likesEnabled: $0)
-        })
-        }
-        if show("签到", "贴吧") {
-        Toggle("每日自动签到", isOn: tiebaBoolBinding(\.automaticSignEnabled) {
-          TiebaEntry.updateSettings(automaticSignEnabled: $0)
-        })
-        }
-        if show("签到", "贴吧") {
-        Button {
-          TiebaEntry.startSignAll()
-          isSigning = true
-          signText = "正在签到…"
-        } label: {
-          HStack {
-            Label("立即签到", systemImage: "hand.tap")
-            Spacer()
-            if isSigning { ProgressView().controlSize(.small) }
-          }
-        }
-        .disabled(isSigning || !tiebaLoggedIn)
-        }
-        if tiebaLoggedIn, show("退出", "登录", "贴吧") {
-          Button("退出贴吧登录", role: .destructive) {
-            confirmingTiebaLogout = true
-          }
-        }
-      } header: {
-        Text("贴吧")
-      } footer: {
-        Text(signFooterText)
       }
+
+      // MARK: 通知与签到
+      if show("通知", "签到", "角标") {
+        Section {
+          if show("签到") {
+            Toggle(
+              "每日自动签到（贴吧）",
+              isOn: tiebaBoolBinding(\.automaticSignEnabled) {
+                TiebaEntry.updateSettings(automaticSignEnabled: $0)
+              })
+            Button {
+              TiebaEntry.startSignAll()
+              isSigning = true
+              signText = "正在签到…"
+            } label: {
+              HStack {
+                Label("立即签到（贴吧）", systemImage: "hand.tap")
+                Spacer()
+                if isSigning { ProgressView().controlSize(.small) }
+              }
+            }
+            .disabled(isSigning || !tiebaLoggedIn)
+          }
+        } header: {
+          Text("通知与签到")
+        } footer: {
+          Text(signFooterText)
+        }
       }
-      if show("关于", "版本", "隐私", "许可", "条款") {
-      Section("关于") {
-        LabeledContent(
-          "Swift 版本",
-          value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
-            as? String ?? "-")
-        NavigationLink("微博 / X 隐私政策") {
-          ModuleAboutTextView(
-            title: "隐私政策", text: WeiboEntry.aboutTexts().privacyPolicy,
-            onlineURL: URL(string: "https://github.com/leonfox28/tidemeld/blob/main/docs/PRIVACY.md"))
+
+      // MARK: 账号与数据
+      if show("账号", "数据", "本地保存", "退出", "登录") {
+        Section {
+          if show("账号", "微博", "X") {
+            NavigationLink {
+              WeiboAccountsSettingsView()
+            } label: {
+              Label("微博 / X 账号管理", systemImage: "person.2")
+            }
+          }
+          if show("本地保存", "贴吧", "数据") {
+            NavigationLink {
+              TiebaSavedThreadsSettingsView {
+                tieba = TiebaEntry.settingsSnapshot()
+              }
+            } label: {
+              HStack {
+                Label("贴吧本地保存的帖子", systemImage: "internaldrive")
+                Spacer()
+                Text("\(tieba.savedThreadCount) 个").foregroundStyle(.secondary)
+              }
+            }
+          }
+          if tiebaLoggedIn, show("退出", "登录", "贴吧") {
+            Button("退出贴吧登录", role: .destructive) {
+              confirmingTiebaLogout = true
+            }
+          }
+        } header: {
+          Text("账号与数据")
+        } footer: {
+          Text("微博 / X 多账号切换在账号管理里；账号添加与移除在上方账号区。")
         }
-        NavigationLink("微博 / X 使用条款") {
-          ModuleAboutTextView(
-            title: "使用条款", text: WeiboEntry.aboutTexts().terms,
-            onlineURL: nil)
-        }
-        NavigationLink("微博 / X 开源许可（GPL-3.0）") {
-          ModuleAboutTextView(
-            title: "开源许可", text: WeiboEntry.aboutTexts().license,
-            onlineURL: nil, monospaced: true)
-        }
-        Link("叠澜 Tidemeld 项目主页",
-             destination: URL(string: "https://github.com/leonfox28/tidemeld")!)
-        Link("叠澜问题反馈",
-             destination: URL(string: "https://github.com/leonfox28/tidemeld/issues")!)
-        Link("叠澜使用帮助与支持",
-             destination: URL(string: "https://github.com/leonfox28/tidemeld/blob/main/docs/SUPPORT.md")!)
-        Link("Zhihu++ 开源项目",
-             destination: URL(string: "https://github.com/zly2006/zhihu-plus-plus")!)
-        Text("贴吧 + 知乎 + 微博/X 三合一，自用侧载。整体 AGPL-3.0，各平台模块保留原项目版权与许可证。叠澜是非官方客户端，与微博、X 及其运营方没有任何关联；使用非官方客户端可能导致账号被风控或受到限制，风险由使用者自行承担。Zhihu++ 是开源社区开发的第三方知乎客户端，不由知乎官方开发或运营。")
-          .font(.footnote).foregroundStyle(.secondary)
-      }
       }
 
       #if DEBUG
-      Section {
-        LabeledContent("微博 / X 开发者诊断", value: "未搬")
-      } header: {
-        Text("开发者")
-      } footer: {
-        Text("模块设置页的开发者诊断（接口核对、模拟登录过期、按路径打开页面）依赖模块内部导航与调试探针，且只在 DEBUG 构建出现，未搬进统一设置。")
-      }
+        Section {
+          LabeledContent("微博 / X 开发者诊断", value: "未搬")
+        } header: {
+          Text("开发者")
+        } footer: {
+          Text("模块设置页的开发者诊断（接口核对、模拟登录过期、按路径打开页面）依赖模块内部导航与调试探针，且只在 DEBUG 构建出现，未搬进统一设置。")
+        }
       #endif
+
+      // MARK: 检测更新（关于上面）
+      if show("检测更新", "更新", "版本", "下载") {
+        UpdateCheckSection()
+      }
+
+      // MARK: 关于（最底）
+      if show("关于", "版本", "隐私", "许可", "条款", "上游", "开源") {
+        AboutSection()
+      }
     }
     .confirmationDialog("清除图片缓存", isPresented: $confirmingClearCache, titleVisibility: .visible) {
       Button("清除", role: .destructive) {
@@ -1134,9 +1118,15 @@ struct UnifiedSettingsView: View {
     }
   }
 
+  private var blocklistSummary: String {
+    let total = weibo.filterKeywords.count + zhihu.blockedKeywords.count
+      + zhihu.blockedUsers.count + tieba.blocklist.count
+    return "\(total) 条"
+  }
+
   private var signFooterText: String {
     var lines = [
-      "发帖和回帖使用非官方实验接口。开启并使用后，可能触发贴吧风控，造成内容被隐藏或删除、账号功能受限；极端情况下账号可能被冻结。关闭点赞后仍会显示点赞数量；设置和屏蔽规则仅保存在本机。",
+      "通知暂无可调项：关注页角标只反映微博真实未读，贴吧/知乎/X 无未读计数接口。签到为贴吧独有项。",
     ]
     if let signText {
       lines.append(signText)
@@ -1148,18 +1138,69 @@ struct UnifiedSettingsView: View {
     return lines.joined(separator: "\n")
   }
 
-  // MARK: 绑定（改动即同步模块）
+  // MARK: 合并项绑定（一项管四平台，同步写入各原 store 同键）
 
-  private func weiboBinding(_ key: WritableKeyPath<WeiboSettingsSnapshot, String>) -> Binding<String> {
+  /// 字号统一档位：读微博 / X 档位为准；改动同步微博 / X
+  /// textSize、知乎正文字号（14/16/17/19/21）、贴吧阅读字号
+  /// （无特小档，映射 small）。只在用户改动时写入，不动已有
+  /// 各平台原值之外的任何设置。
+  private var unifiedFontSizeBinding: Binding<String> {
     Binding(
-      get: { weibo[keyPath: key] },
-      set: { value in
-        weibo[keyPath: key] = value
-        WeiboEntry.updateSettings(
-          textSize: key == \.textSize ? value : nil,
-          imageQuality: key == \.imageQuality ? value : nil)
+      get: { weibo.textSize },
+      set: { level in
+        weibo.textSize = level
+        WeiboEntry.updateSettings(textSize: level)
+        let zhihuSize: Double
+        switch level {
+        case "extraSmall": zhihuSize = 14
+        case "small": zhihuSize = 16
+        case "large": zhihuSize = 19
+        case "extraLarge": zhihuSize = 21
+        default: zhihuSize = 17
+        }
+        zhihu.fontSize = zhihuSize
+        ZhihuEntry.updateSettings(fontSize: zhihuSize)
+        let tiebaSize = level == "extraSmall" ? "small" : level
+        tieba.readingFontSize = tiebaSize
+        TiebaEntry.updateSettings(readingFontSize: tiebaSize)
       })
   }
+
+  /// 图片质量统一档位：贴吧手动加载时显示手动档，其余读
+  /// 微博 / X 档位；改动同步微博 / X imageQuality 与贴吧
+  /// 媒体加载（manual/dataSaving/automatic）。知乎无对应项。
+  private var unifiedImageQualityBinding: Binding<String> {
+    Binding(
+      get: {
+        tieba.readingMediaLoading == "manual" ? "manual" : weibo.imageQuality
+      },
+      set: { level in
+        switch level {
+        case "manual":
+          weibo.imageQuality = "dataSaver"
+          WeiboEntry.updateSettings(imageQuality: "dataSaver")
+          tieba.readingMediaLoading = "manual"
+          TiebaEntry.updateSettings(readingMediaLoading: "manual")
+        case "dataSaver":
+          weibo.imageQuality = "dataSaver"
+          WeiboEntry.updateSettings(imageQuality: "dataSaver")
+          tieba.readingMediaLoading = "dataSaving"
+          TiebaEntry.updateSettings(readingMediaLoading: "dataSaving")
+        case "original":
+          weibo.imageQuality = "original"
+          WeiboEntry.updateSettings(imageQuality: "original")
+          tieba.readingMediaLoading = "automatic"
+          TiebaEntry.updateSettings(readingMediaLoading: "automatic")
+        default:
+          weibo.imageQuality = "standard"
+          WeiboEntry.updateSettings(imageQuality: "standard")
+          tieba.readingMediaLoading = "automatic"
+          TiebaEntry.updateSettings(readingMediaLoading: "automatic")
+        }
+      })
+  }
+
+  // MARK: 单平台绑定（改动即同步模块原 store）
 
   private func weiboBoolBinding(_ key: WritableKeyPath<WeiboSettingsSnapshot, Bool>) -> Binding<Bool> {
     Binding(
@@ -1191,15 +1232,6 @@ struct UnifiedSettingsView: View {
       })
   }
 
-  private var zhihuFontBinding: Binding<Double> {
-    Binding(
-      get: { zhihu.fontSize },
-      set: { value in
-        zhihu.fontSize = value
-        ZhihuEntry.updateSettings(fontSize: value)
-      })
-  }
-
   private func tiebaBoolBinding(
     _ key: WritableKeyPath<TiebaSettingsSnapshot, Bool>,
     update: @escaping (Bool) -> Void
@@ -1210,6 +1242,80 @@ struct UnifiedSettingsView: View {
         tieba[keyPath: key] = value
         update(value)
       })
+  }
+}
+
+// MARK: - 统一设置子页：屏蔽管理（词/用户/吧合并入口）
+
+struct BlocklistHubView: View {
+  @Binding var weibo: WeiboSettingsSnapshot
+  @Binding var zhihu: ZhihuSettingsSnapshot
+  @Binding var tieba: TiebaSettingsSnapshot
+
+  var body: some View {
+    List {
+      Section {
+        NavigationLink {
+          KeywordListEditorView(
+            title: "微博 / X 内容过滤",
+            prompt: "添加过滤关键词",
+            emptyText: "暂无过滤关键词",
+            footer: "命中正文、作者、引用或回复预览时折叠整条内容，不区分大小写。最多 100 个，每个最多 200 字。规则仅保存在本机，作用于微博与 X 帖子、评论；不改变平台账号设置，也不影响网页内容。",
+            maxCount: 100, maxLength: 200,
+            keywords: weibo.filterKeywords
+          ) { updated in
+            WeiboEntry.updateSettings(filterKeywords: updated)
+            weibo = WeiboEntry.settingsSnapshot()
+          }
+        } label: {
+          HStack {
+            Text("微博 / X 过滤关键词")
+            Spacer()
+            Text("\(weibo.filterKeywords.count) 个").foregroundStyle(.secondary)
+          }
+        }
+      } header: {
+        Text("微博 / X")
+      }
+
+      Section {
+        NavigationLink {
+          ZhihuBlocklistSettingsView(zhihu: $zhihu)
+        } label: {
+          HStack {
+            Text("知乎屏蔽词与用户")
+            Spacer()
+            Text("\(zhihu.blockedKeywords.count) 个屏蔽词 · \(zhihu.blockedUsers.count) 个用户")
+              .foregroundStyle(.secondary)
+          }
+        }
+      } header: {
+        Text("知乎")
+      }
+
+      Section {
+        NavigationLink {
+          TiebaBlocklistSettingsView(tieba: $tieba)
+        } label: {
+          HStack {
+            Text("贴吧屏蔽关键词 / 用户 / 吧")
+            Spacer()
+            Text("\(tieba.blocklist.count) 条").foregroundStyle(.secondary)
+          }
+        }
+      } header: {
+        Text("贴吧")
+      } footer: {
+        Text("各平台规则分别保存在本机原存储中，互不影响；「吧」为贴吧独有屏蔽类型。")
+      }
+    }
+    .navigationTitle("屏蔽管理")
+    .navigationBarTitleDisplayMode(.inline)
+    .onAppear {
+      weibo = WeiboEntry.settingsSnapshot()
+      zhihu = ZhihuEntry.settingsSnapshot()
+      tieba = TiebaEntry.settingsSnapshot()
+    }
   }
 }
 
