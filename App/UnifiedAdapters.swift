@@ -484,7 +484,8 @@ extension WeiboUnifiedAdapter {
       description: dto.description, location: dto.location,
       coverURL: dto.coverURL, followersCount: dto.followersCount,
       followingCount: dto.friendsCount, postsCount: dto.statusesCount,
-      isFollowing: dto.following, followsMe: dto.followsMe)
+      isFollowing: dto.following, followsMe: dto.followsMe,
+      isSelf: dto.isSelf)
     return (
       profile,
       UnifiedPage(
@@ -521,7 +522,7 @@ extension ZhihuUnifiedAdapter {
       coverURL: dto.coverURL, followersCount: dto.followerCount,
       followingCount: dto.followingCount, answersCount: dto.answerCount,
       articlesCount: dto.articleCount, voteupCount: dto.voteupCount,
-      isFollowing: dto.isFollowing)
+      isFollowing: dto.isFollowing, isSelf: dto.isSelf)
   }
 
   func authorContentPage(profileKey: String, articles: Bool, cursor: String?)
@@ -532,6 +533,99 @@ extension ZhihuUnifiedAdapter {
     return UnifiedPage(
       items: page.items.map(Self.post(from:)),
       nextCursor: page.nextCursor, hasMore: page.hasMore)
+  }
+}
+
+// MARK: - 关注 / 取关与 X、贴吧作者资料（包 D）
+
+extension WeiboUnifiedAdapter {
+  /// 关注/取关转发模块真接口，返回确认后状态。
+  func setFollowing(uid: String, following: Bool) async throws -> Bool {
+    try await WeiboEntry.setFollowing(uid: uid, following: following)
+  }
+}
+
+extension ZhihuUnifiedAdapter {
+  func setFollowing(profileKey: String, following: Bool) async throws {
+    try await ZhihuEntry.setFollowing(profileKey: profileKey, following: following)
+  }
+}
+
+extension XUnifiedAdapter {
+  /// X 作者资料真接口（头图/简介/计数/关注态；此前壳层拼空
+  /// profile）。authorID 空时按 handle 解析（@提及进主页）。
+  func authorProfile(authorID: String, handle: String?, owner: String)
+    async throws -> UnifiedAuthorProfile
+  {
+    let dto = try await WeiboEntry.xAuthorProfile(
+      authorID: authorID, handle: handle, owner: owner)
+    return Self.profile(from: dto)
+  }
+
+  /// 本人资料（我的页 X 头像补全）。
+  func ownProfile() async throws -> UnifiedAuthorProfile {
+    Self.profile(from: try await WeiboEntry.xOwnProfile())
+  }
+
+  static func profile(from dto: XAuthorDTO) -> UnifiedAuthorProfile {
+    UnifiedAuthorProfile(
+      author: UnifiedAuthor(
+        id: dto.id, name: dto.name,
+        handle: dto.handle.isEmpty ? nil : "@\(dto.handle)",
+        avatarURL: dto.avatarURL, isVerified: dto.verified),
+      description: dto.description, location: dto.location,
+      coverURL: dto.coverURL, followersCount: dto.followersCount,
+      followingCount: dto.followingCount, postsCount: dto.postsCount,
+      isFollowing: dto.following, followsMe: dto.followsMe,
+      isSelf: dto.isSelf, isRequested: dto.isRequested,
+      isProtected: dto.isProtected, portrait: nil)
+  }
+
+  /// 关注/取关转发模块真接口，返回 (following, requested)。
+  /// 写操作未经真实账号验收，失败如实抛错不重试。
+  func setFollowing(authorID: String, owner: String, following: Bool)
+    async throws -> (following: Bool, requested: Bool)
+  {
+    try await WeiboEntry.xSetFollowing(
+      authorID: authorID, owner: owner, following: following)
+  }
+}
+
+extension TiebaUnifiedAdapter {
+  /// 贴吧作者主页（包 D 统一骨架）：资料 + 帖子一页。
+  func authorPage(userID: String, portrait: String?, name: String?, cursor: String?)
+    async throws -> (profile: UnifiedAuthorProfile, page: UnifiedPage)
+  {
+    let result = try await TiebaEntry.authorPage(
+      userID: userID, portrait: portrait, name: name, cursor: cursor)
+    let dto = result.profile
+    let profile = UnifiedAuthorProfile(
+      author: UnifiedAuthor(
+        id: dto.id, name: dto.name, avatarURL: dto.avatarURL),
+      description: dto.intro, location: dto.location,
+      coverURL: dto.coverURL, followersCount: dto.followersCount,
+      followingCount: dto.followingCount, postsCount: dto.threadCount,
+      isFollowing: dto.isFollowing, isSelf: dto.isSelf,
+      portrait: dto.portrait)
+    return (
+      profile,
+      UnifiedPage(
+        items: result.items.map(Self.post(from:)),
+        nextCursor: result.nextCursor, hasMore: result.hasMore))
+  }
+
+  func authorThreadsPage(userID: String, cursor: String?) async throws -> UnifiedPage {
+    let page = try await TiebaEntry.authorThreadsPage(userID: userID, cursor: cursor)
+    return UnifiedPage(
+      items: page.items.map(Self.post(from:)),
+      nextCursor: page.nextCursor, hasMore: page.hasMore)
+  }
+
+  func setFollowing(userID: String, portrait: String, name: String?, following: Bool)
+    async throws
+  {
+    try await TiebaEntry.setFollowing(
+      userID: userID, portrait: portrait, name: name, following: following)
   }
 }
 

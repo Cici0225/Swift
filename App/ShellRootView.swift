@@ -717,16 +717,17 @@ struct ShellRootView: View {
 
   // MARK: 顶栏：中央悬浮玻璃胶囊平台菜单 + 右上 +（发布/添加平台）
 
+  /// 首页顶栏三段式（包 D）：左粗体「首页」无胶囊 / 中聚合
+  /// 推荐·聚合关注双态胶囊（点击展开平台条目不变）/ 右 + 发帖。
+  /// 只在首页根页显示（chromeHidden 语义不变），详情页收起；
+  /// 双态横滑探针挂页签 VC view，顶栏 overlay 不在其子树、
+  /// 不误触横滑。
   private var topBar: some View {
-    ZStack {
+    ShellTopBar(title: "首页") {
       platformMenu
-      HStack {
-        Spacer()
-        plusMenu
-      }
-      .padding(.horizontal, 16)
+    } trailing: {
+      plusMenu
     }
-    .padding(.top, 4)
     .opacity(model.chromeHidden ? 0 : 1)
     .offset(y: model.chromeHidden ? -56 : 0)
     .allowsHitTesting(!model.chromeHidden)

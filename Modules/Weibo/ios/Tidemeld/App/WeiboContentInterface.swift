@@ -275,12 +275,15 @@ public struct WeiboAuthorDTO: Sendable, Identifiable {
     public let statusesCount: Int?
     public let following: Bool
     public let followsMe: Bool
+    /// 是否本人（包 D 关注钮守卫：本人不显示关注钮）。
+    public let isSelf: Bool
 
     public init(
         id: String, name: String, avatarURL: URL?, verified: Bool,
         description: String?, location: String?, verifiedReason: String?,
         coverURL: URL?, followersCount: Int?, friendsCount: Int?,
-        statusesCount: Int?, following: Bool, followsMe: Bool
+        statusesCount: Int?, following: Bool, followsMe: Bool,
+        isSelf: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -295,6 +298,7 @@ public struct WeiboAuthorDTO: Sendable, Identifiable {
         self.statusesCount = statusesCount
         self.following = following
         self.followsMe = followsMe
+        self.isSelf = isSelf
     }
 }
 
@@ -569,6 +573,34 @@ extension WeiboEntry {
         return comment.map(dto(of:))
     }
 
+    /// 本人资料（包 D：我的页微博头像/昵称补全，只拉资料
+    /// 不拉帖子）。未登录抛错，壳层静默降级占位图标。
+    public static func ownProfile() async throws -> WeiboAuthorDTO {
+        let graph = ensureGraph()
+        guard let uid = graph.session.state.uid else {
+            throw WeiboError.api("请先登录微博")
+        }
+        return dto(of: try await graph.api.fetchProfile(uid: uid))
+    }
+
+    /// 关注 / 取关（包 D：统一用户页关注钮，用户点击触发、单发
+    /// 不重试）。模块 changeUserRelationship 已含回读校验与账号
+    /// 切换守卫；未登录 / 对自己操作直接抛错由壳层提示。
+    /// 返回回读确认后的 following 状态。
+    public static func setFollowing(uid: String, following: Bool) async throws -> Bool {
+        let graph = ensureGraph()
+        guard let ownUID = graph.session.state.uid else {
+            throw WeiboError.api("登录微博后可关注")
+        }
+        let target = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else { throw WeiboError.api("缺少作者标识") }
+        guard target != ownUID else { throw WeiboError.api("不能关注自己") }
+        let result = try await graph.api.changeUserRelationship(
+            uid: target, following: following,
+            isCurrent: { await MainActor.run { ensureGraph().session.state.uid == ownUID } })
+        return result.following
+    }
+
     // 接口实况（第二包 C 组核查）：模块/API 内无微博收藏
     // favorites create/destroy 或等价端点（只有点赞 setLike/cancelLike
     // 与 X 的 FavoriteTweet，那是点赞不是收藏）。不猜未验证端点，
@@ -638,7 +670,8 @@ extension WeiboEntry {
             followersCount: profile.followersCount.map { Int(clamping: $0) },
             friendsCount: profile.friendsCount.map { Int(clamping: $0) },
             statusesCount: profile.statusesCount.map { Int(clamping: $0) },
-            following: profile.following, followsMe: profile.followsMe)
+            following: profile.following, followsMe: profile.followsMe,
+            isSelf: ensureGraph().session.state.uid == profile.user.id)
     }
 
     private static func dto(of item: HotSearchItem, pinned: Bool) -> WeiboHotItemDTO {

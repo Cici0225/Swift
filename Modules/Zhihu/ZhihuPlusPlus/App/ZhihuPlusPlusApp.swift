@@ -39,7 +39,8 @@ extension ZhihuEntry {
             name: profile.name.isEmpty ? nil : profile.name,
             avatarURL: profile.avatarURL.flatMap(URL.init(string:)),
             isLoggedIn: true,
-            detail: profile.headline.isEmpty ? nil : profile.headline
+            detail: profile.headline.isEmpty ? nil : profile.headline,
+            profileKey: profile.urlToken
         )
     }
 
@@ -180,6 +181,24 @@ extension ZhihuEntry {
                 await AccountStore.shared.refreshProfile()
             }
         return UIHostingController(rootView: root)
+    }
+
+    /// 登录宿主（包 D 添加账号：直达模块现有登录流程，
+    /// 声明确认后网页登录 / Cookie 登录，与账号页同一页）。
+    public static func makeLoginViewController() -> UIViewController {
+        let root = LoginView()
+            .environment(AccountStore.shared)
+            .task {
+                await ZhihuClient.shared.ensureGuestCookies()
+                await AccountStore.shared.refreshProfile()
+            }
+        return UIHostingController(rootView: root)
+    }
+
+    /// 退出知乎登录（包 D 我的页左滑删除：清本机登录态，
+    /// 与账号页退出同一路径 AccountStore.logout）。
+    public static func logout() {
+        AccountStore.shared.logout()
     }
 
     public static func settingsSnapshot() -> ZhihuSettingsSnapshot {

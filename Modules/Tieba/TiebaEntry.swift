@@ -136,13 +136,46 @@ public struct TiebaAccountSummary: Sendable {
     public let avatarURL: URL?
     public let isLoggedIn: Bool
     public let detail: String?
+    /// 本人 uid / portrait（包 D：我的页点账号进统一用户页）。
+    public let id: String?
+    public let portrait: String?
 
-    public init(name: String?, avatarURL: URL?, isLoggedIn: Bool, detail: String?) {
+    public init(
+        name: String?, avatarURL: URL?, isLoggedIn: Bool, detail: String?,
+        id: String? = nil, portrait: String? = nil
+    ) {
         self.name = name
         self.avatarURL = avatarURL
         self.isLoggedIn = isLoggedIn
         self.detail = detail
+        self.id = id
+        self.portrait = portrait
     }
+}
+
+/// 贴吧作者资料 DTO（包 D：统一用户页与微博/知乎/X 同骨架）。
+/// 数据来自模块已有 userProfile / userThreads 接口；
+/// portrait 是关注/取关的必填标识，一并暴露。
+public struct TiebaAuthorDTO: Sendable, Identifiable {
+    public let id: String
+    public let name: String
+    public let portrait: String
+    public let avatarURL: URL?
+    public let coverURL: URL?
+    public let intro: String?
+    public let location: String?
+    public let followersCount: Int
+    public let followingCount: Int
+    public let threadCount: Int
+    public let isFollowing: Bool
+    public let isSelf: Bool
+}
+
+public struct TiebaAuthorPageDTO: Sendable {
+    public let profile: TiebaAuthorDTO
+    public let items: [TiebaAggregateItem]
+    public let nextCursor: String?
+    public let hasMore: Bool
 }
 
 /// 关注的吧摘要。注意：TiebaPure 现有关注列表接口只返回 id/吧名/头像，
@@ -300,6 +333,45 @@ public enum TiebaEntry {
     public static func hotThreadTitles() async throws -> [String] {
         let runtime = await MainActor.run { TiebaRuntime.shared }
         return try await runtime.hotThreadTitles()
+    }
+
+    /// 作者主页一页（包 D 统一用户页）：资料 + 帖子第一页。
+    /// userID/portrait/name 任一可定位（本人页三者齐全；
+    /// 只有 uid 时 portrait 由资料回填）。cursor 为页码。
+    public static func authorPage(
+        userID: String, portrait: String?, name: String?, cursor: String?
+    ) async throws -> TiebaAuthorPageDTO {
+        let runtime = await MainActor.run { TiebaRuntime.shared }
+        return try await runtime.authorPage(
+            userID: userID, portrait: portrait, name: name, cursor: cursor)
+    }
+
+    /// 作者帖子分页（已知 uid 时续拉，不重复拉资料）。
+    public static func authorThreadsPage(userID: String, cursor: String?)
+        async throws -> TiebaAggregatePage
+    {
+        let runtime = await MainActor.run { TiebaRuntime.shared }
+        return try await runtime.authorThreadsPage(userID: userID, cursor: cursor)
+    }
+
+    /// 关注 / 取关（包 D 统一用户页关注钮，用户点击触发、单发
+    /// 不重试；原生用户页同一接口 setUserFollowed，portrait 必填）。
+    public static func setFollowing(
+        userID: String, portrait: String, name: String?, following: Bool
+    ) async throws {
+        let runtime = await MainActor.run { TiebaRuntime.shared }
+        try await runtime.setFollowing(
+            userID: userID, portrait: portrait, name: name, following: following)
+    }
+
+    /// 登录宿主（包 D 添加账号：直达模块现有百度网页登录，
+    /// 与「我的」页登录入口同一 LoginView）。
+    @MainActor
+    public static func makeLoginViewController() -> UIViewController {
+        let runtime = TiebaRuntime.shared
+        let root = TiebaLoginHostView()
+            .environmentObject(runtime.environment)
+        return UIHostingController(rootView: root)
     }
 
     // MARK: 一键签到（用户点击触发）
@@ -675,8 +747,106 @@ final class TiebaRuntime: ObservableObject {
             name: name.isEmpty ? nil : name,
             avatarURL: account.portraitURL,
             isLoggedIn: true,
-            detail: "UID \(account.uid)"
+            detail: nil,
+            id: account.uid,
+            portrait: account.portrait
         )
+    }
+
+    /// 作者主页（包 D）：userProfile + userThreads 同原生用户页
+    /// 接口；帖子投影与聚合流同一 TiebaAggregateItem 形态。
+    func authorPage(
+        userID: String, portrait: String?, name: String?, cursor: String?
+    ) async throws -> TiebaAuthorPageDTO {
+        await ensureAccountLoaded()
+        let uid = Int64(userID) ?? 0
+        let summary = UserSummary(
+            id: uid, name: name ?? "", displayName: name ?? "",
+            portrait: portrait ?? "")
+        let profile = try await environment.api.userProfile(
+            account: account, user: summary)
+        let page = try await authorThreadsPage(
+            userID: String(profile.user.id), cursor: cursor)
+        let dto = TiebaAuthorDTO(
+            id: String(profile.user.id),
+            name: profile.user.displayNameResolved,
+            portrait: profile.user.portrait,
+            avatarURL: profile.user.portraitURL,
+            coverURL: profile.backgroundURL,
+            intro: profile.intro.isEmpty ? nil : profile.intro,
+            location: profile.location,
+            followersCount: profile.followerCount,
+            followingCount: profile.followingCount,
+            threadCount: profile.threadCount,
+            isFollowing: profile.isFollowed,
+            isSelf: profile.isCurrentUser
+                || (account != nil && account?.uid == String(profile.user.id)))
+        return TiebaAuthorPageDTO(
+            profile: dto, items: page.items,
+            nextCursor: page.nextCursor, hasMore: page.hasMore)
+    }
+
+    func authorThreadsPage(userID: String, cursor: String?)
+        async throws -> TiebaAggregatePage
+    {
+        await ensureAccountLoaded()
+        guard let uid = Int64(userID), uid > 0 else {
+            throw TiebaEntryError(message: "缺少作者标识")
+        }
+        let pageNumber = max(1, cursor.flatMap(Int.init) ?? 1)
+        let result = try await environment.api.userThreads(
+            account: account, userID: uid, page: pageNumber)
+        let items = result.threads
+            .filter(TiebaContentFilter.shouldKeep(thread:))
+            .map { thread in
+                TiebaAggregateItem(
+                    id: String(thread.id),
+                    authorName: thread.author.displayNameResolved,
+                    avatarURL: thread.author.portraitURL,
+                    date: thread.createdAt ?? thread.lastReplyAt,
+                    title: thread.title,
+                    text: thread.textPreview,
+                    imageURLs: thread.blocks.compactMap { block in
+                        if case let .image(image) = block {
+                            return image.originalURL ?? image.thumbnailURL
+                        }
+                        return nil
+                    },
+                    sourceLabel: "贴吧",
+                    forumName: thread.forumDisplayNameResolved,
+                    authorLevelName: thread.author.levelName,
+                    replyCount: thread.replyCount,
+                    viewCount: thread.viewCount,
+                    likeCount: thread.likeCount,
+                    isLiked: thread.isLiked,
+                    hasVideo: thread.hasVideo)
+            }
+        return TiebaAggregatePage(
+            items: items,
+            nextCursor: result.hasMore ? String(pageNumber + 1) : nil,
+            hasMore: result.hasMore)
+    }
+
+    /// 关注 / 取关（包 D）：与原生用户页同一 setUserFollowed；
+    /// portrait 必填，未登录 / 对自己操作抛错由壳层提示。
+    func setFollowing(
+        userID: String, portrait: String, name: String?, following: Bool
+    ) async throws {
+        await ensureAccountLoaded()
+        guard let account else {
+            throw TiebaEntryError(message: "登录贴吧后可关注")
+        }
+        guard !portrait.isEmpty else {
+            throw TiebaEntryError(message: "缺少作者标识，无法关注")
+        }
+        guard account.uid != userID else {
+            throw TiebaEntryError(message: "不能关注自己")
+        }
+        let user = UserSummary(
+            id: Int64(userID) ?? 0, name: name ?? "",
+            displayName: name ?? "", portrait: portrait)
+        try await environment.api.setUserFollowed(
+            account: account, user: user, followed: following)
     }
 
     func followedForums() async throws -> [TiebaForumSummary] {
@@ -1632,4 +1802,24 @@ public struct TiebaSavedThreadSummary: Identifiable, Sendable {
     public let savedAt: Date
     public let replyCount: Int
     public let newReplyCount: Int
+}
+
+
+/// 添加账号登录宿主（包 D）：模块现有百度网页登录页 + 关闭钮，
+/// 登录成功后账号经 accountStore 落盘、runtime 自动刷新。
+private struct TiebaLoginHostView: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            LoginView()
+                .navigationTitle("登录贴吧")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { dismiss() }
+                    }
+                }
+        }
+    }
 }

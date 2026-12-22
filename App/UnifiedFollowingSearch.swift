@@ -77,13 +77,6 @@ struct UnifiedFollowingView: View {
     NavigationStack(path: $path) {
       List {
         Section {
-          localSearchEntry
-            .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
-        }
-
-        Section {
           Button { model.signAllTieba() } label: {
             HStack(spacing: 12) {
               Image(systemName: "checkmark.seal")
@@ -155,10 +148,13 @@ struct UnifiedFollowingView: View {
           }
         }
       }
-      .navigationTitle("关注")
-      .navigationBarTitleDisplayMode(.inline)
-      .toolbar {
-        ToolbarItem(placement: .topBarTrailing) {
+      .toolbar(.hidden, for: .navigationBar)
+      .safeAreaInset(edge: .top, spacing: 0) {
+        // 关注页顶栏三段式（包 D）：左「关注」/ 中页内搜索栏
+        // （点开弹框过滤吧/话题，现有逻辑不变）/ 右私信胶囊。
+        ShellTopBar(title: "关注") {
+          localSearchEntry
+        } trailing: {
           Button { showingPrivateMessages = true } label: {
             Label("私信", systemImage: "envelope")
               .font(.subheadline.weight(.semibold))
@@ -211,17 +207,18 @@ struct UnifiedFollowingView: View {
   /// 本地话题，不跳搜索 tab。
   private var localSearchEntry: some View {
     Button { showingLocalSearch = true } label: {
-      HStack(spacing: 8) {
-        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-        Text("搜索关注的吧和话题").foregroundStyle(.secondary)
-        Spacer()
+      HStack(spacing: 6) {
+        Image(systemName: "magnifyingglass")
+          .font(.subheadline).foregroundStyle(.secondary)
+        Text("搜索吧和话题")
+          .font(.subheadline).foregroundStyle(.secondary)
+          .lineLimit(1)
+        Spacer(minLength: 0)
       }
       .padding(.horizontal, 12)
-      .frame(height: 40)
-      .background(
-        Color(.secondarySystemBackground),
-        in: RoundedRectangle(cornerRadius: 12))
-      .contentShape(Rectangle())
+      .frame(height: 36)
+      .background(Color(.secondarySystemBackground), in: Capsule())
+      .contentShape(Capsule())
     }
     .buttonStyle(.plain)
     .accessibilityLabel("搜索关注的吧和话题")
@@ -556,9 +553,7 @@ struct UnifiedSearchView: View {
 
   var body: some View {
     NavigationStack(path: $path) {
-      VStack(spacing: 0) {
-        searchBar
-        Divider()
+      Group {
         if submitted.isEmpty {
           landing
         } else {
@@ -566,8 +561,19 @@ struct UnifiedSearchView: View {
         }
       }
       .background(Color(.systemBackground))
-      .navigationTitle("搜索")
-      .navigationBarTitleDisplayMode(.inline)
+      .toolbar(.hidden, for: .navigationBar)
+      .safeAreaInset(edge: .top, spacing: 0) {
+        // 搜索页顶栏三段式（包 D）：左「搜索」/ 中搜索框 /
+        // 右筛选图标（四平台勾选现有逻辑不变）。
+        ShellTopBar(title: "搜索") {
+          ShellTopBarSearchField(
+            placeholder: "搜索", text: $queryText,
+            focused: $searchFocused,
+            onSubmit: { submit(queryText) })
+        } trailing: {
+          filterButton
+        }
+      }
       .navigationDestination(for: UnifiedTopicRoute.self) { route in
         UnifiedTopicView(route: route) { post in
           path.append(post)
@@ -633,56 +639,26 @@ struct UnifiedSearchView: View {
 
   // MARK: 搜索框 + 平台筛选
 
-  /// 顶部常驻搜索框：放大镜 + 输入框 + 清空按钮，右侧筛选图标
-  /// 点开四平台勾选（sheet 内多选不自动关闭，状态记忆）。
-  private var searchBar: some View {
-    HStack(spacing: 10) {
-      HStack(spacing: 8) {
-        Image(systemName: "magnifyingglass")
-          .foregroundStyle(.secondary)
-        TextField("搜索", text: $queryText)
-          .focused($searchFocused)
-          .submitLabel(.search)
-          .textInputAutocapitalization(.never)
-          .autocorrectionDisabled(true)
-          .onSubmit { submit(queryText) }
-        if !queryText.isEmpty {
-          Button {
-            queryText = ""
-            searchFocused = true
-          } label: {
-            Image(systemName: "xmark.circle.fill")
-              .foregroundStyle(.secondary)
-          }
-          .buttonStyle(.plain)
-          .accessibilityLabel("清空搜索")
-        }
+  /// 顶栏右筛选图标：点开四平台勾选（sheet 内多选不自动
+  /// 关闭，状态记忆）；数字为已勾选平台数。
+  private var filterButton: some View {
+    Button {
+      searchFocused = false
+      showingPlatformFilter = true
+    } label: {
+      HStack(spacing: 4) {
+        Image(systemName: "line.3.horizontal.decrease.circle")
+        Text("\(selectedPlatforms.count)")
+          .font(.subheadline.weight(.semibold))
       }
-      .padding(.horizontal, 12)
-      .frame(height: 40)
-      .background(
-        Color(.secondarySystemBackground),
-        in: RoundedRectangle(cornerRadius: 12))
-
-      Button {
-        searchFocused = false
-        showingPlatformFilter = true
-      } label: {
-        HStack(spacing: 4) {
-          Image(systemName: "line.3.horizontal.decrease.circle")
-          Text("\(selectedPlatforms.count)")
-            .font(.subheadline.weight(.semibold))
-        }
-        .foregroundStyle(isDefaultSelection ? Color.secondary : Color.accentColor)
-        .padding(.horizontal, 10)
-        .frame(height: 40)
-        .background(Color(.secondarySystemBackground), in: Capsule())
-      }
-      .buttonStyle(.plain)
-      .accessibilityLabel("筛选搜索平台，已勾选 \(selectedPlatforms.count) 个")
+      .foregroundStyle(isDefaultSelection ? Color.secondary : Color.accentColor)
+      .padding(.horizontal, 10)
+      .frame(height: 36)
+      .background(Color(.secondarySystemBackground), in: Capsule())
+      .contentShape(Capsule())
     }
-    .padding(.horizontal, 16)
-    .padding(.vertical, 8)
+    .buttonStyle(.plain)
+    .accessibilityLabel("筛选搜索平台，已勾选 \(selectedPlatforms.count) 个")
   }
 
   private var platformFilterSheet: some View {

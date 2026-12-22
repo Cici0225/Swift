@@ -90,12 +90,21 @@ public struct WeiboAccountSummary: Sendable {
     public let avatarURL: URL?
     public let isLoggedIn: Bool
     public let detail: String?
+    /// 本人 uid（包 D：我的页点账号进统一用户页 / 左滑移除用）。
+    public let id: String?
+    /// X 的 @handle（微博为 screenName），无则 nil。
+    public let handle: String?
 
-    public init(name: String?, avatarURL: URL?, isLoggedIn: Bool, detail: String?) {
+    public init(
+        name: String?, avatarURL: URL?, isLoggedIn: Bool, detail: String?,
+        id: String? = nil, handle: String? = nil
+    ) {
         self.name = name
         self.avatarURL = avatarURL
         self.isLoggedIn = isLoggedIn
         self.detail = detail
+        self.id = id
+        self.handle = handle
     }
 }
 
@@ -160,7 +169,7 @@ extension WeiboEntry {
                 return WeiboAccountSummary(
                     name: account.screenName ?? account.uid, avatarURL: nil,
                     isLoggedIn: true,
-                    detail: account.screenName == nil ? nil : account.uid)
+                    detail: nil, id: account.uid, handle: account.screenName)
             }
             if case .signedOut(expired: true) = graph.session.state {
                 let expired = graph.accounts.accounts.first {
@@ -177,7 +186,10 @@ extension WeiboEntry {
                 let active = accounts.filter { !$0.expired }.count
                 return WeiboAccountSummary(
                     name: account.name, avatarURL: nil, isLoggedIn: true,
-                    detail: active > 1 ? "\(active) 个账号" : nil)
+                    detail: account.session.account.screenName.map { "@\($0)" }
+                        ?? (active > 1 ? "\(active) 个账号" : nil),
+                    id: account.session.account.uid,
+                    handle: account.session.account.screenName)
             }
             if let account = accounts.first {
                 return WeiboAccountSummary(

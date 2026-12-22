@@ -1,0 +1,138 @@
+// 四页统一顶栏（包 D，用户 2026-12-22 17:17 定）：
+// 三段式同字号同位置同颜色——左无胶囊粗体页名 / 中（首页双态
+// 胶囊、关注搜索栏、我的搜索设置项、搜索搜索框）/ 右圆钮或胶囊。
+// 顶部蒙版：渐变模糊（scroll edge 渐变），内容滚到顶栏下时
+// 渐隐，不再是硬边色块。四页共用本组件保证一致。
+import SwiftUI
+
+/// 顶栏尺寸常量：四页同高同边距。
+enum ShellTopBarMetrics {
+  static let height: CGFloat = 48
+  static let horizontalPadding: CGFloat = 16
+  /// 蒙版向下渐隐的额外高度。
+  static let fadeHeight: CGFloat = 28
+  static let titleFont = Font.system(size: 20, weight: .bold)
+}
+
+/// 三段式顶栏。center/trailing 由各页提供；背景为渐变蒙版，
+/// 向上延伸进状态栏区、向下渐隐，滚动内容从其下穿过渐糊。
+struct ShellTopBar<Center: View, Trailing: View>: View {
+  let title: String
+  @ViewBuilder let center: () -> Center
+  @ViewBuilder let trailing: () -> Trailing
+
+  var body: some View {
+    HStack(spacing: 12) {
+      Text(title)
+        .font(ShellTopBarMetrics.titleFont)
+        .foregroundStyle(.primary)
+        .lineLimit(1)
+        .fixedSize()
+      center()
+        .frame(maxWidth: .infinity)
+      trailing()
+        .fixedSize()
+    }
+    .padding(.horizontal, ShellTopBarMetrics.horizontalPadding)
+    .frame(height: ShellTopBarMetrics.height)
+    .background(alignment: .top) { topMask }
+  }
+
+  /// 顶部蒙版渐变模糊：毛玻璃 + 系统背景色双层渐变，
+  /// 顶栏区近实、向下渐隐到透明（scroll edge 效果）。
+  private var topMask: some View {
+    ZStack {
+      Rectangle()
+        .fill(.ultraThinMaterial)
+        .mask(
+          LinearGradient(
+            stops: [
+              .init(color: .black, location: 0),
+              .init(color: .black, location: 0.72),
+              .init(color: .clear, location: 1),
+            ],
+            startPoint: .top, endPoint: .bottom))
+      LinearGradient(
+        stops: [
+          .init(color: Color(.systemBackground).opacity(0.88), location: 0),
+          .init(color: Color(.systemBackground).opacity(0.55), location: 0.72),
+          .init(color: Color(.systemBackground).opacity(0), location: 1),
+        ],
+        startPoint: .top, endPoint: .bottom)
+    }
+    // 向上盖住状态栏区、向下渐隐 fadeHeight：总高含状态栏余量，
+    // offset 上移使渐隐段落在顶栏下沿之下。
+    .frame(
+      height: ShellTopBarMetrics.height + ShellTopBarMetrics.fadeHeight + 64)
+    .offset(y: -64)
+    .allowsHitTesting(false)
+  }
+}
+
+extension ShellTopBar where Center == EmptyView {
+  init(title: String, @ViewBuilder trailing: @escaping () -> Trailing) {
+    self.init(title: title, center: { EmptyView() }, trailing: trailing)
+  }
+}
+
+/// 顶栏中段搜索栏形态（关注页内搜索入口 / 我的搜索设置项 /
+/// 搜索页搜索框共用外观）：圆角填充 + 放大镜 + 清空钮。
+struct ShellTopBarSearchField: View {
+  let placeholder: String
+  @Binding var text: String
+  var focused: FocusState<Bool>.Binding? = nil
+  var onSubmit: (() -> Void)? = nil
+
+  var body: some View {
+    HStack(spacing: 6) {
+      Image(systemName: "magnifyingglass")
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+      TextField(placeholder, text: $text)
+        .font(.subheadline)
+        .submitLabel(.search)
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled(true)
+        .modifier(FocusModifier(focused: focused))
+        .onSubmit { onSubmit?() }
+      if !text.isEmpty {
+        Button { text = "" } label: {
+          Image(systemName: "xmark.circle.fill")
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("清空")
+      }
+    }
+    .padding(.horizontal, 12)
+    .frame(height: 36)
+    .background(Color(.secondarySystemBackground), in: Capsule())
+  }
+
+  private struct FocusModifier: ViewModifier {
+    let focused: FocusState<Bool>.Binding?
+    func body(content: Content) -> some View {
+      if let focused {
+        content.focused(focused)
+      } else {
+        content
+      }
+    }
+  }
+}
+
+/// 「关注用户」聚合页占位（包 D 只留入口，包 E 接四平台
+/// 关注列表真接口）。如实标注，不编造数据。
+struct FollowingUsersPlaceholderView: View {
+  var body: some View {
+    ContentUnavailableView(
+      "关注用户即将接入",
+      systemImage: "person.2",
+      description: Text(
+        "微博 / 贴吧 / 知乎 / X 关注的人将在此聚合显示，下一包接入。"))
+      .navigationTitle("关注用户")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar(.hidden, for: .tabBar)
+  }
+}

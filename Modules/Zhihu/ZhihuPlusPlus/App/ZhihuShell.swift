@@ -135,12 +135,18 @@ public struct ZhihuAccountSummary: Sendable {
     public let avatarURL: URL?
     public let isLoggedIn: Bool
     public let detail: String?
+    /// 本人 url_token（包 D：我的页点账号进统一用户页）。
+    public let profileKey: String?
 
-    public init(name: String?, avatarURL: URL?, isLoggedIn: Bool, detail: String?) {
+    public init(
+        name: String?, avatarURL: URL?, isLoggedIn: Bool, detail: String?,
+        profileKey: String? = nil
+    ) {
         self.name = name
         self.avatarURL = avatarURL
         self.isLoggedIn = isLoggedIn
         self.detail = detail
+        self.profileKey = profileKey
     }
 }
 
@@ -233,6 +239,8 @@ public struct ZhihuAuthorDTO: Sendable, Identifiable {
     public let articleCount: Int
     public let voteupCount: Int
     public let isFollowing: Bool
+    /// 是否本人（包 D 关注钮守卫）。
+    public let isSelf: Bool
 }
 
 /// 作者主页内容面：回答 / 文章分页。

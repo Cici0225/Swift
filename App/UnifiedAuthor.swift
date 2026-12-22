@@ -1,11 +1,14 @@
-// 统一作者主页（第二包 C 组）。
+// 统一作者主页（第二包 C 组；包 D 四平台同骨架 + 关注钮）。
 //
-// 微博：模块 fetchProfile(uid/screenName) + fetchUserStatuses 真接入，
-// @提及按 screenName 解析。知乎：people + memberContent（回答/文章）
-// 真接入，profileKey=url_token；只有名字时（正文 @）经搜索 people
-// 精确同名解析，找不到如实报错。X：已有 UserTweets 作者帖子接口，
-// 资料只有帖子携带的 name/handle/头像（无独立 profile DTO 暴露）。
-// 贴吧作者页仍是模块原生 UserProfileView（详情内路由），不在此重做。
+// 头图/头像/昵称/简介/计数/关注钮/内容流四平台一致。
+// 微博：fetchProfile + fetchUserStatuses，@提及按 screenName 解析。
+// 知乎：people + memberContent，profileKey=url_token；只有名字时
+// 经搜索 people 精确同名解析。X：UserByRestId/UserByScreenName
+// 资料真接口（头图/简介/计数）+ UserTweets，@handle 可解析。
+// 贴吧：userProfile + userThreads（portrait 为关注标识）。
+// 关注/取关四平台均接模块真接口（用户点击触发、单发不重试、
+// 取关二次确认、isSelf 不显示钮、未登录提示）；X 受保护账号
+// 关注后为「已请求」态，X 写操作未经真实账号验收。
 import SwiftUI
 
 /// A 组 UnifiedTopicRoute 只声明 Hashable；详情话题路由走
@@ -27,6 +30,8 @@ struct UnifiedAuthorRoute: Hashable, Identifiable {
   var avatarURL: URL? = nil
   /// 来源账号（X/微博多账号路由），无则空。
   var owner: String = ""
+  /// 贴吧 portrait（关注/取关必填标识），其余平台 nil。
+  var portrait: String? = nil
 
   var id: String {
     "\(platform.rawValue):\(authorID):\(screenName ?? ""):\(owner)"
@@ -34,7 +39,8 @@ struct UnifiedAuthorRoute: Hashable, Identifiable {
 
   init(
     platform: UnifiedPlatform, authorID: String = "", screenName: String? = nil,
-    name: String = "", handle: String? = nil, avatarURL: URL? = nil, owner: String = ""
+    name: String = "", handle: String? = nil, avatarURL: URL? = nil, owner: String = "",
+    portrait: String? = nil
   ) {
     self.platform = platform
     self.authorID = authorID
@@ -43,6 +49,7 @@ struct UnifiedAuthorRoute: Hashable, Identifiable {
     self.handle = handle
     self.avatarURL = avatarURL
     self.owner = owner
+    self.portrait = portrait
   }
 
   /// 从帖子作者构造（详情左胶囊/评论作者）。
@@ -86,6 +93,13 @@ struct UnifiedAuthorProfile: Sendable {
   var voteupCount: Int? = nil
   var isFollowing: Bool = false
   var followsMe: Bool = false
+  /// 本人主页不显示关注钮。
+  var isSelf: Bool = false
+  /// X 受保护账号关注请求待确认（「已请求」态）。
+  var isRequested: Bool = false
+  var isProtected: Bool = false
+  /// 贴吧 portrait（关注标识），其余平台 nil。
+  var portrait: String? = nil
 }
 
 // MARK: - 可点富文本（正文话题 / @提及）
@@ -236,6 +250,10 @@ struct UnifiedAuthorView: View {
   @State private var resolvedKey: String?
   @State private var topicRoute: UnifiedTopicRoute?
   @State private var mentionRoute: UnifiedAuthorRoute?
+  /// 关注写操作进行中（防连点，单发不重试）。
+  @State private var followBusy = false
+  @State private var confirmingUnfollow = false
+  @State private var followError: String?
   @Environment(\.dismiss) private var dismiss
 
   var body: some View {
@@ -305,6 +323,24 @@ struct UnifiedAuthorView: View {
     }
     .refreshable { await load(reset: true) }
     .task { await load(reset: true) }
+    .confirmationDialog(
+      unfollowTitle, isPresented: $confirmingUnfollow, titleVisibility: .visible
+    ) {
+      Button(profile?.isRequested == true ? "取消请求" : "取消关注", role: .destructive) {
+        Task { await setFollowing(false) }
+      }
+      Button("再想想", role: .cancel) {}
+    } message: {
+      Text("取消后将不再看到对方的新内容（聚合关注流同步变化）。")
+    }
+    .alert("操作失败", isPresented: Binding(
+      get: { followError != nil },
+      set: { if !$0 { followError = nil } }
+    )) {
+      Button("好", role: .cancel) {}
+    } message: {
+      Text(followError ?? "")
+    }
     .onChange(of: zhihuArticles) { _, _ in
       Task { await load(reset: true) }
     }
@@ -315,48 +351,66 @@ struct UnifiedAuthorView: View {
     return name.isEmpty ? "\(route.platform.rawValue)用户" : name
   }
 
+  /// 统一页头骨架（包 D 四平台一致）：头图（无头图用平台色
+  /// 渐变占位）/ 头像 / 昵称+认证 / handle / 平台徽标 /
+  /// 关注钮 / 简介 / 位置 / 计数行。
   private var header: some View {
     VStack(alignment: .leading, spacing: 10) {
-      if let cover = profile?.coverURL {
-        AsyncImage(url: cover) { image in
-          image.resizable().scaledToFill()
-        } placeholder: {
-          Color(.tertiarySystemFill)
+      ZStack(alignment: .bottomLeading) {
+        if let cover = profile?.coverURL {
+          AsyncImage(url: cover) { image in
+            image.resizable().scaledToFill()
+          } placeholder: {
+            coverPlaceholder
+          }
+        } else {
+          coverPlaceholder
         }
-        .frame(maxWidth: .infinity)
-        .frame(height: 120)
-        .clipShape(RoundedRectangle(cornerRadius: 16))
-        .clipped()
       }
-      HStack(spacing: 12) {
+      .frame(maxWidth: .infinity)
+      .frame(height: 120)
+      .clipShape(RoundedRectangle(cornerRadius: 16))
+      .clipped()
+
+      HStack(alignment: .top, spacing: 12) {
         AsyncImage(url: profile?.author.avatarURL ?? route.avatarURL) { image in
           image.resizable().scaledToFill()
         } placeholder: {
-          Image(systemName: "person.crop.circle.fill").foregroundStyle(.secondary)
+          Image(systemName: "person.crop.circle.fill")
+            .resizable().scaledToFit().foregroundStyle(.secondary)
+            .padding(8)
+            .background(Color(.tertiarySystemFill), in: Circle())
         }
         .frame(width: 56, height: 56)
         .clipShape(Circle())
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 3) {
           HStack(spacing: 4) {
             Text(displayName).font(.headline).lineLimit(1)
             if profile?.author.isVerified == true {
               Image(systemName: "checkmark.seal.fill")
                 .font(.caption).foregroundStyle(.blue)
             }
+            if profile?.isProtected == true {
+              Image(systemName: "lock.fill")
+                .font(.caption2).foregroundStyle(.secondary)
+            }
           }
           if let handle = profile?.author.handle ?? route.handle, !handle.isEmpty {
             Text(handle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
           }
-          Text(route.platform.rawValue)
-            .font(.caption2.weight(.semibold))
-            .padding(.horizontal, 8).padding(.vertical, 3)
-            .background(route.platform.tint.opacity(0.14), in: Capsule())
-            .foregroundStyle(route.platform.tint)
+          HStack(spacing: 6) {
+            Text(route.platform.rawValue)
+              .font(.caption2.weight(.semibold))
+              .padding(.horizontal, 8).padding(.vertical, 3)
+              .background(route.platform.tint.opacity(0.14), in: Capsule())
+              .foregroundStyle(route.platform.tint)
+            if profile?.followsMe == true, profile?.isFollowing != true {
+              Text("关注了你").font(.caption2).foregroundStyle(.secondary)
+            }
+          }
         }
-        Spacer()
-        if profile?.isFollowing == true {
-          Text("已关注").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-        }
+        Spacer(minLength: 8)
+        followButton
       }
       if let description = profile?.description, !description.isEmpty {
         Text(description).font(.subheadline).foregroundStyle(.primary.opacity(0.88))
@@ -370,6 +424,113 @@ struct UnifiedAuthorView: View {
     .padding(14)
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+  }
+
+  private var coverPlaceholder: some View {
+    LinearGradient(
+      colors: [
+        route.platform.tint.opacity(0.35),
+        route.platform.tint.opacity(0.10),
+      ],
+      startPoint: .topLeading, endPoint: .bottomTrailing)
+  }
+
+  private var unfollowTitle: String {
+    profile?.isRequested == true
+      ? "取消关注请求？" : "取消关注「\(displayName)」？"
+  }
+
+  /// 关注钮（包 D）：本人不显示；未关注=「关注」实心，
+  /// 已关注/互相关注/已请求=描边态，点击取关需二次确认；
+  /// 资料未加载完不显示（状态未知不猜）。
+  @ViewBuilder
+  private var followButton: some View {
+    if let profile, !profile.isSelf {
+      let active = profile.isFollowing || profile.isRequested
+      Button {
+        if active {
+          confirmingUnfollow = true
+        } else {
+          Task { await setFollowing(true) }
+        }
+      } label: {
+        Group {
+          if followBusy {
+            ProgressView().controlSize(.small)
+          } else {
+            Text(followButtonTitle(profile))
+              .font(.subheadline.weight(.semibold))
+          }
+        }
+        .frame(minWidth: 72)
+        .padding(.horizontal, 14)
+        .frame(height: 36)
+        .foregroundStyle(active ? Color.primary : Color.white)
+        .background(
+          active ? Color(.tertiarySystemFill) : Color.accentColor,
+          in: Capsule())
+        .contentShape(Capsule())
+      }
+      .buttonStyle(.plain)
+      .disabled(followBusy)
+      .accessibilityLabel(followButtonTitle(profile))
+    } else if profile?.isSelf == true {
+      Text("我的主页")
+        .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+        .padding(.horizontal, 10).frame(height: 32)
+        .background(Color(.tertiarySystemFill), in: Capsule())
+    }
+  }
+
+  private func followButtonTitle(_ profile: UnifiedAuthorProfile) -> String {
+    if profile.isRequested { return "已请求" }
+    if profile.isFollowing { return profile.followsMe ? "互相关注" : "已关注" }
+    return "关注"
+  }
+
+  /// 关注/取关执行（用户点击触发、单发不重试）：成功后翻转
+  /// 本地状态并调整关注者计数，失败如实报错不翻转。
+  private func setFollowing(_ following: Bool) async {
+    guard var current = profile, !followBusy, !current.isSelf else { return }
+    followBusy = true
+    defer { followBusy = false }
+    do {
+      switch route.platform {
+      case .weibo:
+        current.isFollowing = try await WeiboUnifiedAdapter()
+          .setFollowing(uid: current.author.id, following: following)
+      case .zhihu:
+        try await ZhihuUnifiedAdapter()
+          .setFollowing(profileKey: current.author.id, following: following)
+        current.isFollowing = following
+      case .x:
+        let result = try await XUnifiedAdapter().setFollowing(
+          authorID: current.author.id, owner: route.owner, following: following)
+        current.isFollowing = result.following
+        current.isRequested = result.requested
+      case .tieba:
+        guard let portrait = current.portrait ?? route.portrait, !portrait.isEmpty
+        else {
+          throw UnifiedAuthorError.message("缺少作者标识，无法关注")
+        }
+        try await TiebaUnifiedAdapter().setFollowing(
+          userID: current.author.id, portrait: portrait,
+          name: current.author.name, following: following)
+        current.isFollowing = following
+      }
+      if following, current.isFollowing,
+        let count = current.followersCount
+      {
+        current.followersCount = count + 1
+      } else if !following, profile?.isFollowing == true,
+        let count = current.followersCount
+      {
+        current.followersCount = max(0, count - 1)
+      }
+      profile = current
+    } catch {
+      followError = error.localizedDescription
+    }
   }
 
   @ViewBuilder
@@ -423,8 +584,7 @@ struct UnifiedAuthorView: View {
       case .x:
         try await loadX(reset: reset)
       case .tieba:
-        throw UnifiedAuthorError.message(
-          "贴吧作者主页在贴吧详情内打开（模块原生用户页），统一作者页暂不承载")
+        try await loadTieba(reset: reset)
       }
       error = nil
     } catch {
@@ -486,20 +646,53 @@ struct UnifiedAuthorView: View {
     append(page, reset: reset)
   }
 
+  /// X（包 D）：资料真接口（头图/简介/计数/关注态）+ 帖子流；
+  /// authorID 空时按 @handle 解析。资料失败不挡帖子（帖子可
+  /// 独立降级），但两边都失败时如实报错。
   private func loadX(reset: Bool) async throws {
-    guard !route.authorID.isEmpty else {
-      throw UnifiedAuthorError.message(
-        "X 作者主页接口需要作者 id，按 @handle 查询的接口未暴露")
-    }
+    let adapter = XUnifiedAdapter()
+    var profileError: Error?
     if profile == nil {
-      profile = UnifiedAuthorProfile(
-        author: UnifiedAuthor(
-          id: route.authorID, name: route.name, handle: route.handle,
-          avatarURL: route.avatarURL))
+      do {
+        profile = try await adapter.authorProfile(
+          authorID: route.authorID,
+          handle: route.handle ?? route.screenName, owner: route.owner)
+      } catch {
+        // 资料拉不到时 profile 保持 nil：页头用路由携带的
+        // 昵称/头像，关注钮不显示（状态未知不猜），帖子照常加载。
+        profileError = error
+      }
     }
-    let page = try await XUnifiedAdapter().authorPostsPage(
-      authorID: route.authorID, owner: route.owner, cursor: reset ? nil : cursor)
-    append(page, reset: reset)
+    let authorID = profile?.author.id ?? route.authorID
+    guard !authorID.isEmpty else {
+      throw profileError ?? UnifiedAuthorError.message(
+        "该作者没有可打开的主页（缺少标识）")
+    }
+    do {
+      let page = try await adapter.authorPostsPage(
+        authorID: authorID, owner: route.owner, cursor: reset ? nil : cursor)
+      append(page, reset: reset)
+    } catch {
+      // 资料已到但帖子失败：保留页头，错误如实呈现。
+      throw error
+    }
+  }
+
+  /// 贴吧（包 D 统一骨架）：userProfile + userThreads。
+  private func loadTieba(reset: Bool) async throws {
+    let adapter = TiebaUnifiedAdapter()
+    if reset || profile == nil {
+      let result = try await adapter.authorPage(
+        userID: route.authorID, portrait: route.portrait,
+        name: route.name.isEmpty ? route.screenName : route.name,
+        cursor: nil)
+      profile = result.profile
+      append(result.page, reset: true)
+    } else if let uid = profile?.author.id, !uid.isEmpty {
+      append(
+        try await adapter.authorThreadsPage(userID: uid, cursor: cursor),
+        reset: false)
+    }
   }
 }
 

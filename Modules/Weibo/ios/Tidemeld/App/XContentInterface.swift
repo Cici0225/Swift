@@ -109,6 +109,56 @@ public struct XConversationDTO: Sendable {
     }
 }
 
+/// X 作者资料 DTO（包 D：统一用户页头图/简介/计数/关注态）。
+/// 数据来自模块已有 XWebAPI.profile 解析（UserByRestId /
+/// UserByScreenName），此前壳层只拼空 profile。
+public struct XAuthorDTO: Sendable, Identifiable {
+    public let id: String
+    public let name: String
+    public let handle: String
+    public let avatarURL: URL?
+    public let coverURL: URL?
+    public let description: String?
+    public let location: String?
+    public let followersCount: Int?
+    public let followingCount: Int?
+    public let postsCount: Int?
+    public let following: Bool
+    public let followsMe: Bool
+    public let verified: Bool
+    public let isProtected: Bool
+    /// 是否本人（关注钮守卫）。
+    public let isSelf: Bool
+    /// 受保护账号关注请求待确认（「已请求」态）；资料接口不带
+    /// 此标志，关注写操作回读后由 xSetFollowing 返回。
+    public let isRequested: Bool
+
+    public init(
+        id: String, name: String, handle: String, avatarURL: URL?,
+        coverURL: URL?, description: String?, location: String?,
+        followersCount: Int?, followingCount: Int?, postsCount: Int?,
+        following: Bool, followsMe: Bool, verified: Bool,
+        isProtected: Bool, isSelf: Bool, isRequested: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.handle = handle
+        self.avatarURL = avatarURL
+        self.coverURL = coverURL
+        self.description = description
+        self.location = location
+        self.followersCount = followersCount
+        self.followingCount = followingCount
+        self.postsCount = postsCount
+        self.following = following
+        self.followsMe = followsMe
+        self.verified = verified
+        self.isProtected = isProtected
+        self.isSelf = isSelf
+        self.isRequested = isRequested
+    }
+}
+
 // MARK: - 内容接口
 
 extension WeiboEntry {
@@ -270,6 +320,61 @@ extension WeiboEntry {
         }
     }
 
+    /// 作者资料（包 D）：authorID 优先走 UserByRestId，只有
+    /// handle 时走 UserByScreenName（顺带修 @提及进主页）。
+    /// 未登录抛错（X 资料需登录会话，与时间线同语义）。
+    public static func xAuthorProfile(
+        authorID: String, handle: String?, owner: String
+    ) async throws -> XAuthorDTO {
+        try await xRead(owner: owner) { account, api in
+            let cleanHandle = handle?
+                .trimmingCharacters(in: CharacterSet(charactersIn: "@ \t\n"))
+            let profile = try await api.profile(
+                account.session,
+                user: XProfileUser(
+                    id: authorID.isEmpty ? nil : authorID,
+                    handle: cleanHandle?.isEmpty == false ? cleanHandle : nil),
+                onCookies: xCookies(account))
+            return dto(of: profile, ownUID: account.session.account.uid)
+        }
+    }
+
+    /// 本人资料（包 D：我的页 X 头像/昵称/@handle 补全）。
+    /// 未登录抛错，壳层静默降级为占位图标。
+    public static func xOwnProfile() async throws -> XAuthorDTO {
+        let account = try xAccount()
+        return try await xAuthorProfile(
+            authorID: account.session.account.uid, handle: nil, owner: account.id)
+    }
+
+    /// 关注 / 取关（包 D：统一用户页关注钮，用户点击触发、单发
+    /// 不重试）。模块 changeRelationship 走 REST friendships/
+    /// create|destroy 并回读 friendships/show 确认；受保护账号
+    /// 关注后为「已请求」态。写操作未经真实账号验收（模块文档
+    /// 明示），首次真机点击即验收，失败如实抛错不自动重试。
+    /// 返回 (following, requested) 确认后状态。
+    public static func xSetFollowing(
+        authorID: String, owner: String, following: Bool
+    ) async throws -> (following: Bool, requested: Bool) {
+        let target = authorID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else { throw WeiboError.api("缺少作者标识") }
+        return try await xRead(owner: owner) { account, api in
+            guard target != account.session.account.uid else {
+                throw WeiboError.api("不能关注自己")
+            }
+            let revision = account.revision
+            let result = try await api.changeRelationship(
+                account.session, uid: target, action: .follow(following),
+                onCookies: xCookies(account),
+                isCurrent: {
+                    await MainActor.run {
+                        ensureGraph().accounts.find(account.id)?.revision == revision
+                    }
+                })
+            return (result.following, result.requested)
+        }
+    }
+
     /// 新发帖（右上 +；纯看不发言，入口接现有即可）。
     public static func xPublish(text: String) async throws {
         _ = try await xRead { account, api in
@@ -279,6 +384,25 @@ extension WeiboEntry {
     }
 
     // MARK: DTO 投影
+
+    private static func dto(of profile: XUserProfile, ownUID: String) -> XAuthorDTO {
+        XAuthorDTO(
+            id: profile.user.id ?? "",
+            name: profile.user.name ?? profile.user.handle ?? "",
+            handle: profile.user.handle ?? "",
+            avatarURL: profile.user.avatar.flatMap { URL(string: $0) },
+            coverURL: profile.coverURL.flatMap { URL(string: $0) },
+            description: profile.description,
+            location: profile.location,
+            followersCount: profile.followers.map { Int(clamping: $0) },
+            followingCount: profile.following.map { Int(clamping: $0) },
+            postsCount: profile.posts.map { Int(clamping: $0) },
+            following: profile.followed,
+            followsMe: profile.followsYou,
+            verified: profile.verified,
+            isProtected: profile.protected,
+            isSelf: profile.user.id == ownUID)
+    }
 
     private static func dto(of post: XPost, owner: String) -> XPostDTO {
         XPostDTO(

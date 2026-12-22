@@ -281,7 +281,28 @@ extension ZhihuEntry {
             coverURL: profile.coverURL, followerCount: profile.followerCount,
             followingCount: profile.followingCount,
             answerCount: profile.answerCount, articleCount: profile.articleCount,
-            voteupCount: profile.voteupCount, isFollowing: profile.isFollowing)
+            voteupCount: profile.voteupCount, isFollowing: profile.isFollowing,
+            isSelf: AccountStore.shared.profile?.urlToken != nil
+                && AccountStore.shared.profile?.urlToken == profile.urlToken)
+    }
+
+    /// 关注 / 取关（包 D：统一用户页关注钮，用户点击触发、单发
+    /// 不重试）。模块 ZhihuAPI.followMember 走 POST/DELETE
+    /// /members/{token}/followers，xsrf 与签名由 ZhihuClient
+    /// 自动处理；未登录 / 对自己操作直接抛错由壳层提示。
+    public static func setFollowing(profileKey: String, following: Bool) async throws {
+        await primeIfNeeded()
+        guard AccountStore.shared.isLoggedIn else {
+            throw ZhihuError(message: "登录知乎后可关注", statusCode: 401)
+        }
+        let key = profileKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty, key != "0" else {
+            throw ZhihuError(message: "该作者没有可关注的主页（匿名或缺少标识）")
+        }
+        guard AccountStore.shared.profile?.urlToken != key else {
+            throw ZhihuError(message: "不能关注自己")
+        }
+        try await ZhihuAPI.followMember(key, follow: following)
     }
 
     /// 作者回答/文章分页。cursor 为上一页 paging.next（不透明），

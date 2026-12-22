@@ -457,9 +457,13 @@ struct TiebaSearchView: View {
 
 // MARK: - 共用「我的」页
 //
-// 账号信息（微博/知乎/X/贴吧上下排列）在上，全部设置分块内嵌在下
-// （全局项在上、分 App 项在下）；右上角齿轮滚动到设置区，不再弹
-// 设置 sheet。贴吧关注的吧与一键签到在关注页（第 6 步，用户定）。
+// 顶栏三段式（包 D）：左粗体「我的」/ 中搜索设置项（输入过滤
+// 设置项）/ 右「关注用户」入口（聚合页包 E 接真，本包占位页）。
+// 账号区（微博/贴吧/知乎/X 顺序，用户 2026-12-22 17:26 定）
+// 在上：点账号进各自统一用户页（本人主页），左滑删除移除该
+// 账号登录态（二次确认），昵称下不冗余显示平台名（右侧徽标
+// 保留），四账号下「添加账号」弹平台选择直达网页登录。
+// 全部设置分块内嵌在下（全局项在上、分 App 项在下）。
 
 struct ShellAccountRow: Identifiable {
   let platform: ShellPlatform
@@ -467,49 +471,56 @@ struct ShellAccountRow: Identifiable {
   var avatarURL: URL?
   var isLoggedIn: Bool
   var detail: String?
+  /// 本人统一用户页路由（已登录才有）。
+  var authorRoute: UnifiedAuthorRoute?
+  /// 微博/X 账号移除标识（"weibo:<uid>" / "x:<uid>"）。
+  var managedID: String?
   var id: String { platform.rawValue }
 }
 
+/// 添加账号 / 未登录点账号行的登录宿主平台。
+private enum ShellLoginPlatform: String, Identifiable {
+  case weibo, tieba, zhihu, x
+  var id: String { rawValue }
+  var label: String {
+    switch self {
+    case .weibo: return "微博"
+    case .tieba: return "贴吧"
+    case .zhihu: return "知乎"
+    case .x: return "X"
+    }
+  }
+}
+
 struct MyPageView: View {
-  /// 点账号行：未登录直达该平台登录网页，已登录进账号管理/资料页。
+  /// 兼容旧入口回调（包 D 后账号行走统一用户页/登录宿主，
+  /// 不再经此切换平台 override；保留参数防壳层调用点大改）。
   let onOpenAccount: (ShellPlatform, Bool) -> Void
 
   @State private var accounts: [ShellAccountRow] = []
+  @State private var settingsQuery = ""
+  @State private var authorRoute: UnifiedAuthorRoute?
+  @State private var showingFollowingUsers = false
+  @State private var showingAddAccount = false
+  @State private var loginPlatform: ShellLoginPlatform?
+  @State private var removingAccount: ShellAccountRow?
+  @State private var removeError: String?
+
+  private var filteringSettings: Bool {
+    !settingsQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
 
   var body: some View {
     NavigationStack {
-      ScrollViewReader { proxy in
-        List {
+      List {
+        if !filteringSettings {
           Section {
             ForEach(accounts) { account in
-              Button { onOpenAccount(account.platform, account.isLoggedIn) } label: {
-                HStack(spacing: 12) {
-                  AsyncImage(url: account.avatarURL) { image in
-                    image.resizable().scaledToFill()
-                  } placeholder: {
-                    Image(systemName: account.platform.icon)
-                      .frame(width: 40, height: 40)
-                      .background(account.platform.tint.opacity(0.14), in: Circle())
-                      .foregroundStyle(account.platform.tint)
-                  }
-                  .frame(width: 40, height: 40)
-                  .clipShape(Circle())
-
-                  VStack(alignment: .leading, spacing: 2) {
-                    Text(account.isLoggedIn ? (account.name ?? account.platform.rawValue) : "未登录")
-                      .foregroundStyle(.primary)
-                    Text(account.detail ?? account.platform.rawValue)
-                      .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
-                  }
-                  Spacer()
-                  Text(account.platform.rawValue)
-                    .font(.caption2.weight(.semibold))
-                    .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(account.platform.tint.opacity(0.14), in: Capsule())
-                    .foregroundStyle(account.platform.tint)
-                  Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
-                }
-              }
+              accountRow(account)
+            }
+            Button { showingAddAccount = true } label: {
+              Label("添加账号", systemImage: "plus.circle")
+                .foregroundStyle(.primary)
             }
             NavigationLink {
               WeiboAccountsSettingsView()
@@ -519,47 +530,188 @@ struct MyPageView: View {
           } header: {
             Text("账号")
           } footer: {
-            Text("点账号行进入对应平台的「我的」/账号面（登录、资料、收藏、历史）；微博 / X 多账号的切换、添加与移除在账号管理里。")
+            Text("点账号进入该平台的我的主页（统一用户页）；左滑可移除该账号的本机登录状态。微博 / X 多账号切换在账号管理里。")
           }
 
-          // 设置区锚点：齿轮点按滚动到这里（设置已内嵌本页，
-          // 不再弹 sheet，同一套 UnifiedSettingsView 分块呈现）。
           Section {
             Text("设置").font(.title3.bold())
-              .id("my-settings-anchor")
               .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 0, trailing: 0))
               .listRowBackground(Color.clear)
               .listRowSeparator(.hidden)
           }
-
-          UnifiedSettingsView(accounts: accounts)
         }
-        .toolbar(.hidden, for: .navigationBar)
-        .safeAreaInset(edge: .top) {
-          HStack {
-            Text("我的").font(.largeTitle.bold())
-            Spacer()
-            Button {
-              withAnimation {
-                proxy.scrollTo("my-settings-anchor", anchor: .top)
-              }
-            } label: {
-              Image(systemName: "gearshape")
-                .font(.title3)
-                .frame(width: 40, height: 40)
-            }
-            .buttonStyle(.glass)
-            .buttonBorderShape(.circle)
-            .accessibilityLabel("滚动到设置")
+
+        UnifiedSettingsView(accounts: accounts, filter: settingsQuery)
+      }
+      .toolbar(.hidden, for: .navigationBar)
+      .safeAreaInset(edge: .top, spacing: 0) {
+        ShellTopBar(title: "我的") {
+          ShellTopBarSearchField(
+            placeholder: "搜索设置项", text: $settingsQuery)
+        } trailing: {
+          Button { showingFollowingUsers = true } label: {
+            Label("关注用户", systemImage: "person.2")
+              .font(.subheadline.weight(.semibold))
+              .padding(.horizontal, 12)
+              .frame(height: 36)
+              .glassEffect(.regular.interactive(), in: .capsule)
           }
-          .padding(.horizontal, 20)
-          .padding(.top, 8)
-          .background(Color(.systemBackground).opacity(0.85))
+          .accessibilityLabel("关注用户")
         }
       }
+      .navigationDestination(item: $authorRoute) { route in
+        UnifiedAuthorDestinationView(route: route)
+      }
+      .navigationDestination(isPresented: $showingFollowingUsers) {
+        FollowingUsersPlaceholderView()
+      }
+    }
+    .confirmationDialog(
+      "添加账号", isPresented: $showingAddAccount, titleVisibility: .visible
+    ) {
+      ForEach([ShellLoginPlatform.weibo, .tieba, .zhihu, .x]) { platform in
+        Button(platform.label) { loginPlatform = platform }
+      }
+      Button("取消", role: .cancel) {}
+    } message: {
+      Text("选择平台后直达该平台的网页登录界面。")
+    }
+    .confirmationDialog(
+      removingAccount.map { "移除\($0.platform.rawValue)账号？" } ?? "移除账号？",
+      isPresented: Binding(
+        get: { removingAccount != nil },
+        set: { if !$0 { removingAccount = nil } }),
+      titleVisibility: .visible
+    ) {
+      Button("移除登录状态", role: .destructive) {
+        if let account = removingAccount {
+          removingAccount = nil
+          Task { await remove(account) }
+        }
+      }
+      Button("取消", role: .cancel) { removingAccount = nil }
+    } message: {
+      Text("只清除本机保存的该账号登录状态，不影响平台账号本身；之后可重新添加。")
+    }
+    .alert("移除失败", isPresented: Binding(
+      get: { removeError != nil },
+      set: { if !$0 { removeError = nil } }
+    )) {
+      Button("好", role: .cancel) {}
+    } message: {
+      Text(removeError ?? "")
+    }
+    .sheet(item: $loginPlatform, onDismiss: { Task { await reload() } }) { platform in
+      loginHost(platform)
+        .ignoresSafeArea()
     }
     .task { await reload() }
     .refreshable { await reload() }
+  }
+
+  @ViewBuilder
+  private func accountRow(_ account: ShellAccountRow) -> some View {
+    Button {
+      if account.isLoggedIn, let route = account.authorRoute {
+        authorRoute = route
+      } else {
+        switch account.platform {
+        case .weibo: loginPlatform = .weibo
+        case .tieba: loginPlatform = .tieba
+        case .zhihu: loginPlatform = .zhihu
+        case .x: loginPlatform = .x
+        case .aggregate:
+          onOpenAccount(account.platform, account.isLoggedIn)
+        }
+      }
+    } label: {
+      HStack(spacing: 12) {
+        AsyncImage(url: account.avatarURL) { image in
+          image.resizable().scaledToFill()
+        } placeholder: {
+          Image(systemName: account.platform.icon)
+            .frame(width: 40, height: 40)
+            .background(account.platform.tint.opacity(0.14), in: Circle())
+            .foregroundStyle(account.platform.tint)
+        }
+        .frame(width: 40, height: 40)
+        .clipShape(Circle())
+
+        VStack(alignment: .leading, spacing: 2) {
+          Text(account.isLoggedIn ? (account.name ?? account.platform.rawValue) : "未登录")
+            .foregroundStyle(.primary)
+          // 昵称下不冗余显示平台名（右侧徽标已标明）；
+          // detail 只显示 @handle / headline / 过期提示。
+          if let detail = account.detail, !detail.isEmpty,
+            detail != account.platform.rawValue
+          {
+            Text(detail)
+              .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+          }
+        }
+        Spacer()
+        Text(account.platform.rawValue)
+          .font(.caption2.weight(.semibold))
+          .padding(.horizontal, 8).padding(.vertical, 3)
+          .background(account.platform.tint.opacity(0.14), in: Capsule())
+          .foregroundStyle(account.platform.tint)
+        Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
+      }
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+      if account.isLoggedIn {
+        Button(role: .destructive) {
+          removingAccount = account
+        } label: {
+          Image(systemName: "trash")
+        }
+        .accessibilityLabel("移除\(account.platform.rawValue)账号登录状态")
+      }
+    }
+  }
+
+  /// 各平台现有登录宿主（直达网页登录界面）。
+  @ViewBuilder
+  private func loginHost(_ platform: ShellLoginPlatform) -> some View {
+    switch platform {
+    case .weibo:
+      CachedHostedViewController(
+        make: { WeiboEntry.makeLoginViewController(feed: "weibo") })
+    case .x:
+      CachedHostedViewController(
+        make: { WeiboEntry.makeLoginViewController(feed: "x") })
+    case .zhihu:
+      CachedHostedViewController(
+        make: { ZhihuEntry.makeLoginViewController() })
+    case .tieba:
+      CachedHostedViewController(
+        make: { TiebaEntry.makeLoginViewController() })
+    }
+  }
+
+  /// 左滑删除 = 移除该账号本机登录态（各平台同一路径：
+  /// 微博/X removeAccount、知乎 logout、贴吧 logout）。
+  private func remove(_ account: ShellAccountRow) async {
+    do {
+      switch account.platform {
+      case .weibo, .x:
+        guard let managedID = account.managedID else {
+          throw UnifiedAuthorError.message("找不到该账号的登录记录")
+        }
+        try await WeiboEntry.removeAccount(id: managedID)
+      case .zhihu:
+        ZhihuEntry.logout()
+      case .tieba:
+        try await TiebaEntry.logout()
+      case .aggregate:
+        break
+      }
+      await reload()
+    } catch {
+      removeError = error.localizedDescription
+    }
   }
 
   private func reload() async {
@@ -567,15 +719,63 @@ struct MyPageView: View {
     let x = WeiboEntry.accountSummary(feed: "x")
     let tieba = await TiebaEntry.accountSummary()
     let zhihu = await ZhihuEntry.accountSummary()
+
+    // 微博/X 本机不存头像：登录后异步拉本人资料补头像/昵称
+    // （包 D X 补头像，微博同理）；失败静默降级占位图标。
+    var weiboAvatar = weibo.avatarURL
+    var weiboName = weibo.name
+    if weibo.isLoggedIn, let profile = try? await WeiboEntry.ownProfile() {
+      weiboAvatar = profile.avatarURL ?? weiboAvatar
+      if !profile.name.isEmpty { weiboName = profile.name }
+    }
+    var xAvatar = x.avatarURL
+    var xName = x.name
+    var xDetail = x.detail
+    if x.isLoggedIn,
+      let profile = try? await XUnifiedAdapter().ownProfile()
+    {
+      xAvatar = profile.author.avatarURL ?? xAvatar
+      if !profile.author.name.isEmpty { xName = profile.author.name }
+      if let handle = profile.author.handle { xDetail = handle }
+    }
+
+    // 顺序：微博 / 贴吧 / 知乎 / X（用户 2026-12-22 定）。
     accounts = [
-      ShellAccountRow(platform: .weibo, name: weibo.name, avatarURL: weibo.avatarURL,
-                      isLoggedIn: weibo.isLoggedIn, detail: weibo.detail),
-      ShellAccountRow(platform: .zhihu, name: zhihu.name, avatarURL: zhihu.avatarURL,
-                      isLoggedIn: zhihu.isLoggedIn, detail: zhihu.detail),
-      ShellAccountRow(platform: .x, name: x.name, avatarURL: x.avatarURL,
-                      isLoggedIn: x.isLoggedIn, detail: x.detail),
-      ShellAccountRow(platform: .tieba, name: tieba.name, avatarURL: tieba.avatarURL,
-                      isLoggedIn: tieba.isLoggedIn, detail: tieba.detail),
+      ShellAccountRow(
+        platform: .weibo, name: weiboName, avatarURL: weiboAvatar,
+        isLoggedIn: weibo.isLoggedIn, detail: weibo.detail,
+        authorRoute: weibo.id.map {
+          UnifiedAuthorRoute(
+            platform: .weibo, authorID: $0, name: weiboName ?? "",
+            avatarURL: weiboAvatar)
+        },
+        managedID: weibo.id.map { "weibo:\($0)" }),
+      ShellAccountRow(
+        platform: .tieba, name: tieba.name, avatarURL: tieba.avatarURL,
+        isLoggedIn: tieba.isLoggedIn, detail: tieba.detail,
+        authorRoute: tieba.id.map {
+          UnifiedAuthorRoute(
+            platform: .tieba, authorID: $0, name: tieba.name ?? "",
+            avatarURL: tieba.avatarURL, portrait: tieba.portrait)
+        }),
+      ShellAccountRow(
+        platform: .zhihu, name: zhihu.name, avatarURL: zhihu.avatarURL,
+        isLoggedIn: zhihu.isLoggedIn, detail: zhihu.detail,
+        authorRoute: zhihu.profileKey.map {
+          UnifiedAuthorRoute(
+            platform: .zhihu, authorID: $0, name: zhihu.name ?? "",
+            avatarURL: zhihu.avatarURL)
+        }),
+      ShellAccountRow(
+        platform: .x, name: xName, avatarURL: xAvatar,
+        isLoggedIn: x.isLoggedIn, detail: xDetail,
+        authorRoute: x.id.map {
+          UnifiedAuthorRoute(
+            platform: .x, authorID: $0, name: xName ?? "",
+            handle: x.handle.map { "@\($0)" }, avatarURL: xAvatar,
+            owner: "x:\($0)")
+        },
+        managedID: x.id.map { "x:\($0)" }),
     ]
   }
 }
@@ -590,6 +790,19 @@ struct MyPageView: View {
 
 struct UnifiedSettingsView: View {
   let accounts: [ShellAccountRow]
+  /// 我的页顶栏搜索设置项的过滤词（包 D）：空 = 全部显示，
+  /// 非空只显示标题/关键词命中的设置项（分区随之显隐）。
+  var filter: String = ""
+
+  private var query: String {
+    filter.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  private func show(_ keywords: String...) -> Bool {
+    query.isEmpty || keywords.contains {
+      $0.localizedCaseInsensitiveContains(query)
+    }
+  }
 
   @AppStorage("shell.themeMode") private var themeMode = "system"
   @AppStorage(UnifiedSettings.showSensitiveMediaKey)
@@ -617,6 +830,7 @@ struct UnifiedSettingsView: View {
   /// 账号区在「我的」页本体，不在这里重复。
   var body: some View {
     Group {
+      if show("外观", "主题", "深色", "浅色") {
       Section("外观") {
         Picker("主题", selection: $themeMode) {
           Text("跟随系统").tag("system")
@@ -624,7 +838,9 @@ struct UnifiedSettingsView: View {
           Text("深色").tag("dark")
         }
       }
+      }
 
+      if show("启动", "刷新", "缓存") {
       Section {
         Toggle("进入应用立刻刷新", isOn: $refreshOnLaunch)
       } header: {
@@ -632,6 +848,8 @@ struct UnifiedSettingsView: View {
       } footer: {
         Text("关闭时缓存优先：打开应用先展示上次的时间线顶部，不自动刷新，双击首页 tab、下拉或滑到底才刷新。开启后每次进入首页立刻刷新。")
       }
+      }
+      if show("内容", "媒体", "敏感") {
       Section {
         Toggle("显示被标记为敏感内容的媒体", isOn: $showSensitiveMedia)
       } header: {
@@ -639,8 +857,11 @@ struct UnifiedSettingsView: View {
       } footer: {
         Text("全局开关：被平台标记为敏感内容的媒体（如 X 的敏感标记）是否直接显示。")
       }
+      }
 
+      if show("微博", "X", "字号", "图片", "缓存", "过滤", "实况") {
       Section("微博 / X") {
+        if show("微博", "X", "字号") {
         Picker("微博 / X 字号", selection: weiboBinding(\.textSize)) {
           Text("特小").tag("extraSmall")
           Text("小").tag("small")
@@ -648,19 +869,29 @@ struct UnifiedSettingsView: View {
           Text("大").tag("large")
           Text("特大").tag("extraLarge")
         }
+        }
+        if show("微博", "X", "图片质量", "原图") {
         Picker("微博 / X 图片质量", selection: weiboBinding(\.imageQuality)) {
           Text("省流量").tag("dataSaver")
           Text("标准").tag("standard")
           Text("原图").tag("original")
         }
+        }
+        if show("实况", "自动播放") {
         Toggle("自动播放实况照片", isOn: weiboBoolBinding(\.autoplayLivePhotos))
+        }
+        if show("缓存", "图片缓存") {
         Picker("图片缓存上限", selection: weiboIntBinding(\.imageCacheLimitMB)) {
           ForEach([100, 300, 500, 1024], id: \.self) { mb in
             Text(mb >= 1024 ? "1 GB" : "\(mb) MB").tag(mb)
           }
         }
+        }
+        if show("缓存", "清除") {
         Button("清除微博 / X 图片缓存") { confirmingClearCache = true }
           .badge(Text(weibo.imageCacheUsageText))
+        }
+        if show("过滤", "关键词", "屏蔽") {
         NavigationLink {
           KeywordListEditorView(
             title: "微博 / X 内容过滤",
@@ -680,9 +911,13 @@ struct UnifiedSettingsView: View {
             Text("\(weibo.filterKeywords.count) 个").foregroundStyle(.secondary)
           }
         }
+        }
+      }
       }
 
+      if show("知乎", "字号", "质量过滤", "盐选", "屏蔽") {
       Section {
+        if show("知乎", "字号") {
         Stepper(value: zhihuFontBinding, in: 13...26, step: 1) {
           HStack {
             Text("知乎正文字号")
@@ -690,9 +925,17 @@ struct UnifiedSettingsView: View {
             Text("\(Int(zhihu.fontSize))").foregroundStyle(.secondary)
           }
         }
+        }
+        if show("知乎", "质量过滤") {
         Toggle("知乎质量过滤", isOn: zhihuBoolBinding(\.qualityFilter))
+        }
+        if show("盐选", "付费", "屏蔽") {
         Toggle("屏蔽知乎盐选付费内容", isOn: zhihuBoolBinding(\.blockPaidContent))
+        }
+        if show("屏蔽", "占位") {
         Toggle("显示被屏蔽内容占位", isOn: zhihuBoolBinding(\.showFilteredPlaceholder))
+        }
+        if show("知乎", "屏蔽") {
         NavigationLink {
           ZhihuBlocklistSettingsView(zhihu: $zhihu)
         } label: {
@@ -703,13 +946,17 @@ struct UnifiedSettingsView: View {
               .foregroundStyle(.secondary)
           }
         }
+        }
       } header: {
         Text("知乎")
       } footer: {
         Text("质量过滤会隐藏知乎首页中低赞且未关注作者的回答、文章，以及回答数和关注数都很少的问题。")
       }
+      }
 
+      if show("贴吧", "屏蔽", "阅读", "签到", "发帖", "回帖", "点赞", "保存", "退出") {
       Section {
+        if show("贴吧", "屏蔽") {
         NavigationLink {
           TiebaBlocklistSettingsView(tieba: $tieba)
         } label: {
@@ -719,11 +966,15 @@ struct UnifiedSettingsView: View {
             Text("\(tieba.blocklist.count) 条").foregroundStyle(.secondary)
           }
         }
+        }
+        if show("贴吧", "阅读", "字号") {
         NavigationLink {
           TiebaReadingSettingsView(tieba: $tieba)
         } label: {
           Label("贴吧阅读设置", systemImage: "textformat.size")
         }
+        }
+        if show("贴吧", "保存", "本地") {
         NavigationLink {
           TiebaSavedThreadsSettingsView {
             tieba = TiebaEntry.settingsSnapshot()
@@ -735,18 +986,28 @@ struct UnifiedSettingsView: View {
             Text("\(tieba.savedThreadCount) 个").foregroundStyle(.secondary)
           }
         }
+        }
+        if show("发帖", "贴吧") {
         Toggle("允许发帖", isOn: tiebaBoolBinding(\.newThreadsEnabled) {
           TiebaEntry.updateSettings(newThreadsEnabled: $0)
         })
+        }
+        if show("回帖", "贴吧") {
         Toggle("允许回帖", isOn: tiebaBoolBinding(\.repliesEnabled) {
           TiebaEntry.updateSettings(repliesEnabled: $0)
         })
+        }
+        if show("点赞", "贴吧") {
         Toggle("允许点赞", isOn: tiebaBoolBinding(\.likesEnabled) {
           TiebaEntry.updateSettings(likesEnabled: $0)
         })
+        }
+        if show("签到", "贴吧") {
         Toggle("每日自动签到", isOn: tiebaBoolBinding(\.automaticSignEnabled) {
           TiebaEntry.updateSettings(automaticSignEnabled: $0)
         })
+        }
+        if show("签到", "贴吧") {
         Button {
           TiebaEntry.startSignAll()
           isSigning = true
@@ -759,7 +1020,8 @@ struct UnifiedSettingsView: View {
           }
         }
         .disabled(isSigning || !tiebaLoggedIn)
-        if tiebaLoggedIn {
+        }
+        if tiebaLoggedIn, show("退出", "登录", "贴吧") {
           Button("退出贴吧登录", role: .destructive) {
             confirmingTiebaLogout = true
           }
@@ -769,6 +1031,8 @@ struct UnifiedSettingsView: View {
       } footer: {
         Text(signFooterText)
       }
+      }
+      if show("关于", "版本", "隐私", "许可", "条款") {
       Section("关于") {
         LabeledContent(
           "Swift 版本",
@@ -799,6 +1063,7 @@ struct UnifiedSettingsView: View {
              destination: URL(string: "https://github.com/zly2006/zhihu-plus-plus")!)
         Text("贴吧 + 知乎 + 微博/X 三合一，自用侧载。整体 AGPL-3.0，各平台模块保留原项目版权与许可证。叠澜是非官方客户端，与微博、X 及其运营方没有任何关联；使用非官方客户端可能导致账号被风控或受到限制，风险由使用者自行承担。Zhihu++ 是开源社区开发的第三方知乎客户端，不由知乎官方开发或运营。")
           .font(.footnote).foregroundStyle(.secondary)
+      }
       }
 
       #if DEBUG
