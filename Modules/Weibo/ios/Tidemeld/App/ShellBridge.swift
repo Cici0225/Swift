@@ -276,7 +276,7 @@ extension WeiboEntry {
             items: items, nextCursor: page.nextCursor, hasMore: page.nextCursor != nil)
     }
 
-    private static func cacheAggregateStatuses(_ statuses: [Status]) {
+    static func cacheAggregateStatuses(_ statuses: [Status]) {
         for status in statuses {
             if aggregateStatuses[status.id] == nil {
                 aggregateStatusOrder.append(status.id)

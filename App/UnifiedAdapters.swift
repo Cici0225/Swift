@@ -193,3 +193,120 @@ extension ZhihuUnifiedAdapter {
       childCount: item.childCount)
   }
 }
+
+// MARK: - 微博独立页适配（统一架构第 4 步）
+
+extension WeiboUnifiedAdapter {
+  func homePage(cursor: String?) async throws -> UnifiedPage {
+    let page = try await WeiboEntry.homePage(cursor: cursor)
+    return UnifiedPage(
+      items: page.items.map(Self.post(from:)),
+      nextCursor: page.nextCursor, hasMore: page.hasMore)
+  }
+
+  func searchPage(query: String, cursor: String?) async throws -> UnifiedPage {
+    let page = try await WeiboEntry.searchPage(query: query, cursor: cursor)
+    return UnifiedPage(
+      items: page.items.map(Self.post(from:)),
+      nextCursor: page.nextCursor, hasMore: page.hasMore)
+  }
+
+  func detail(id: String, owner: String) async throws -> UnifiedPost {
+    Self.post(from: try await WeiboEntry.detail(id: id, owner: owner))
+  }
+
+  func commentsPage(statusID: String, authorID: String, cursor: String?, hot: Bool)
+    async throws -> (items: [UnifiedComment], nextCursor: String?, hasMore: Bool, total: Int?)
+  {
+    let page = try await WeiboEntry.commentsPage(
+      statusID: statusID, authorID: authorID, cursor: cursor, hot: hot)
+    return (page.items.map(Self.comment(from:)), page.nextCursor, page.hasMore, page.total)
+  }
+
+  func commentRepliesPage(commentID: String, authorID: String, cursor: String?)
+    async throws -> (items: [UnifiedComment], nextCursor: String?, hasMore: Bool)
+  {
+    let page = try await WeiboEntry.commentRepliesPage(
+      commentID: commentID, authorID: authorID, cursor: cursor)
+    return (page.items.map(Self.comment(from:)), page.nextCursor, page.hasMore)
+  }
+
+  func noticesPage(kind: WeiboNoticeKindDTO, cursor: String?)
+    async throws -> (items: [UnifiedNotice], posts: [String: UnifiedPost], nextCursor: String?, hasMore: Bool)
+  {
+    let page = try await WeiboEntry.noticesPage(kind: kind, cursor: cursor)
+    var posts: [String: UnifiedPost] = [:]
+    let items = page.items.map { notice -> UnifiedNotice in
+      if let target = notice.targetPost {
+        posts[notice.id] = Self.post(from: target)
+      }
+      return UnifiedNotice(
+        id: UnifiedPostID(platform: .weibo, rawID: notice.id),
+        kind: Self.noticeKind(from: notice.kind),
+        actor: UnifiedAuthor(
+          id: notice.actorID, name: notice.actorName, avatarURL: notice.actorAvatarURL),
+        summary: notice.summary,
+        createdAt: notice.date,
+        targetPostID: notice.targetPost.map {
+          UnifiedPostID(platform: .weibo, rawID: $0.id)
+        })
+    }
+    return (items, posts, page.nextCursor, page.hasMore)
+  }
+
+  private static func noticeKind(from kind: WeiboNoticeKindDTO) -> UnifiedNotice.Kind {
+    switch kind {
+    case .comments: return .comment
+    case .mentionStatuses, .mentionComments: return .mention
+    case .likes: return .like
+    }
+  }
+
+  static func post(from dto: WeiboPostDTO) -> UnifiedPost {
+    var post = UnifiedPost(
+      id: UnifiedPostID(platform: .weibo, rawID: dto.id),
+      routeOwner: dto.owner,
+      author: UnifiedAuthor(
+        id: dto.authorID, name: dto.authorName,
+        handle: [dto.sourceText.map { "来自 \($0)" }, dto.region.map { "发布于 \($0)" }]
+          .compactMap { $0 }.joined(separator: " · ").nilIfEmpty,
+        avatarURL: dto.authorAvatarURL, isVerified: dto.authorVerified),
+      createdAt: dto.date,
+      body: RichText(parsing: dto.text),
+      media: dto.media.map { media in
+        UnifiedMedia(
+          kind: media.kind == .video ? .video : .image,
+          url: media.url, thumbnailURL: media.thumbnailURL,
+          width: media.width, height: media.height,
+          durationSeconds: media.durationSeconds)
+      },
+      counts: UnifiedCounts(
+        comments: dto.commentsCount, reposts: dto.repostsCount, likes: dto.likesCount),
+      viewerState: UnifiedViewerState(isLiked: dto.liked))
+    if let quoted = dto.quoted {
+      post.quoted = UnifiedPostBox(Self.post(from: quoted))
+      if post.body.isEmpty {
+        post.repostContext = UnifiedRepostContext(author: post.author)
+      }
+    }
+    return post
+  }
+
+  static func comment(from dto: WeiboCommentDTO) -> UnifiedComment {
+    UnifiedComment(
+      id: UnifiedPostID(platform: .weibo, rawID: dto.id),
+      author: UnifiedAuthor(
+        id: dto.authorID, name: dto.authorName,
+        handle: dto.sourceText, avatarURL: dto.authorAvatarURL),
+      createdAt: dto.date,
+      body: RichText(parsing: dto.text),
+      media: dto.imageURLs.map { UnifiedMedia(kind: .image, url: $0) },
+      likeCount: dto.likesCount, isLiked: dto.liked,
+      children: dto.children.map { UnifiedCommentBox(comment(from: $0)) },
+      childCount: dto.childCount)
+  }
+}
+
+extension String {
+  fileprivate var nilIfEmpty: String? { isEmpty ? nil : self }
+}

@@ -1,0 +1,589 @@
+import Foundation
+import Observation
+import SwiftUI
+import UIKit
+
+// 微博内容接口（统一架构第 4 步：微博拆）。
+//
+// 壳层统一微博页只经这里拿 DTO（feed/搜索热榜/详情/评论/通知/登录
+// 状态），模块原生 UI 退出微博用户路径；X 独立页仍走 RootView，
+// 与微博共用 AppGraph（拆 X 时在此预留解耦：本文件只碰微博
+// session/api，不碰 X 状态）。文件保留原生 UI 待收尾清理，版权声明不变。
+
+// MARK: - 壳层控制通道（与 ZhihuShellController 同构）
+
+public enum WeiboShellTab: Hashable, CaseIterable, Sendable {
+    case home
+    case following
+    case search
+    case account
+}
+
+@MainActor
+@Observable
+public final class WeiboShellController {
+    public init() {}
+
+    public var selected: WeiboShellTab = .home
+    /// 聚合搜索点微博热词时带入的查询词，统一搜索页消费后清空。
+    public var pendingSearchQuery: String?
+    /// 壳层右上 + 发微博请求计数，统一微博页观察后唤起发布/登录。
+    public var composeRequest = 0
+    public var onDetailVisibilityChanged: ((Bool) -> Void)?
+
+    /// 由壳层统一微博页注册：根部时滚回顶部，详情页时回到根部。
+    @ObservationIgnored public var reselectHandler: (@MainActor () -> Void)?
+
+    public func reselect() {
+        reselectHandler?()
+    }
+}
+
+// MARK: - DTO
+
+public struct WeiboMediaDTO: Sendable, Hashable {
+    public enum Kind: Sendable, Hashable { case image, video }
+    public let kind: Kind
+    public let url: URL
+    public let thumbnailURL: URL?
+    public let width: Int?
+    public let height: Int?
+    public let durationSeconds: Int?
+
+    public init(
+        kind: Kind, url: URL, thumbnailURL: URL? = nil,
+        width: Int? = nil, height: Int? = nil, durationSeconds: Int? = nil
+    ) {
+        self.kind = kind
+        self.url = url
+        self.thumbnailURL = thumbnailURL
+        self.width = width
+        self.height = height
+        self.durationSeconds = durationSeconds
+    }
+}
+
+/// 一条微博的壳层投影；quoted 递归（转发链），详情页可逐层展开。
+public final class WeiboPostDTO: Sendable, Identifiable {
+    public let id: String
+    /// 来源账号 id（"weibo:<uid>"）；游客为 ""。
+    public let owner: String
+    public let authorID: String
+    public let authorName: String
+    public let authorAvatarURL: URL?
+    public let authorVerified: Bool
+    public let date: Date?
+    /// 纯文本正文（HTML 已摊平，@/#话题#/链接保留文字）。
+    public let text: String
+    /// 来源文案（如"微博网页版"）与发布地，无则 nil。
+    public let sourceText: String?
+    public let region: String?
+    public let media: [WeiboMediaDTO]
+    public let repostsCount: Int
+    public let commentsCount: Int
+    public let likesCount: Int
+    public let liked: Bool
+    public let quoted: WeiboPostDTO?
+
+    public init(
+        id: String, owner: String, authorID: String, authorName: String,
+        authorAvatarURL: URL?, authorVerified: Bool, date: Date?, text: String,
+        sourceText: String?, region: String?, media: [WeiboMediaDTO],
+        repostsCount: Int, commentsCount: Int, likesCount: Int, liked: Bool,
+        quoted: WeiboPostDTO?
+    ) {
+        self.id = id
+        self.owner = owner
+        self.authorID = authorID
+        self.authorName = authorName
+        self.authorAvatarURL = authorAvatarURL
+        self.authorVerified = authorVerified
+        self.date = date
+        self.text = text
+        self.sourceText = sourceText
+        self.region = region
+        self.media = media
+        self.repostsCount = repostsCount
+        self.commentsCount = commentsCount
+        self.likesCount = likesCount
+        self.liked = liked
+        self.quoted = quoted
+    }
+}
+
+public struct WeiboPostPage: Sendable {
+    public let items: [WeiboPostDTO]
+    public let nextCursor: String?
+    public let hasMore: Bool
+
+    public init(items: [WeiboPostDTO], nextCursor: String?, hasMore: Bool) {
+        self.items = items
+        self.nextCursor = nextCursor
+        self.hasMore = hasMore
+    }
+}
+
+public final class WeiboCommentDTO: Sendable, Identifiable {
+    public let id: String
+    public let authorID: String
+    public let authorName: String
+    public let authorAvatarURL: URL?
+    public let date: Date?
+    public let text: String
+    public let sourceText: String?
+    public let imageURLs: [URL]
+    public let likesCount: Int
+    public let liked: Bool
+    /// 楼中楼预览（完整列表走 commentRepliesPage）。
+    public let children: [WeiboCommentDTO]
+    public let childCount: Int
+
+    public init(
+        id: String, authorID: String, authorName: String, authorAvatarURL: URL?,
+        date: Date?, text: String, sourceText: String?, imageURLs: [URL],
+        likesCount: Int, liked: Bool, children: [WeiboCommentDTO], childCount: Int
+    ) {
+        self.id = id
+        self.authorID = authorID
+        self.authorName = authorName
+        self.authorAvatarURL = authorAvatarURL
+        self.date = date
+        self.text = text
+        self.sourceText = sourceText
+        self.imageURLs = imageURLs
+        self.likesCount = likesCount
+        self.liked = liked
+        self.children = children
+        self.childCount = childCount
+    }
+}
+
+public struct WeiboCommentPage: Sendable {
+    public let items: [WeiboCommentDTO]
+    public let nextCursor: String?
+    public let hasMore: Bool
+    public let total: Int?
+
+    public init(items: [WeiboCommentDTO], nextCursor: String?, hasMore: Bool, total: Int?) {
+        self.items = items
+        self.nextCursor = nextCursor
+        self.hasMore = hasMore
+        self.total = total
+    }
+}
+
+public enum WeiboNoticeKindDTO: String, CaseIterable, Sendable, Hashable {
+    case comments
+    case mentionStatuses
+    case mentionComments
+    case likes
+
+    public var label: String {
+        switch self {
+        case .comments: "评论"
+        case .mentionStatuses: "@我的微博"
+        case .mentionComments: "@我的评论"
+        case .likes: "赞"
+        }
+    }
+}
+
+public struct WeiboNoticeDTO: Sendable, Identifiable {
+    public let id: String
+    public let kind: WeiboNoticeKindDTO
+    public let actorID: String
+    public let actorName: String
+    public let actorAvatarURL: URL?
+    public let date: Date?
+    /// 摘要：评论正文 / 点赞说明 / @微博正文。
+    public let summary: String
+    /// 点开目标微博（统一详情路由），无则 nil。
+    public let targetPost: WeiboPostDTO?
+
+    public init(
+        id: String, kind: WeiboNoticeKindDTO, actorID: String, actorName: String,
+        actorAvatarURL: URL?, date: Date?, summary: String, targetPost: WeiboPostDTO?
+    ) {
+        self.id = id
+        self.kind = kind
+        self.actorID = actorID
+        self.actorName = actorName
+        self.actorAvatarURL = actorAvatarURL
+        self.date = date
+        self.summary = summary
+        self.targetPost = targetPost
+    }
+}
+
+public struct WeiboNoticePage: Sendable {
+    public let items: [WeiboNoticeDTO]
+    public let nextCursor: String?
+    public let hasMore: Bool
+
+    public init(items: [WeiboNoticeDTO], nextCursor: String?, hasMore: Bool) {
+        self.items = items
+        self.nextCursor = nextCursor
+        self.hasMore = hasMore
+    }
+}
+
+public struct WeiboHotItemDTO: Sendable, Identifiable, Hashable {
+    public let word: String
+    public let query: String
+    public let rank: Int?
+    public let heat: Int64?
+    public let badge: String?
+    public let isPinned: Bool
+
+    public var id: String { "\(isPinned ? "pin" : "\(rank ?? 0)"):\(query)" }
+
+    public init(
+        word: String, query: String, rank: Int?, heat: Int64?, badge: String?,
+        isPinned: Bool
+    ) {
+        self.word = word
+        self.query = query
+        self.rank = rank
+        self.heat = heat
+        self.badge = badge
+        self.isPinned = isPinned
+    }
+}
+
+// MARK: - 内容接口
+
+extension WeiboEntry {
+    public static var isWeiboLoggedIn: Bool {
+        ensureGraph().session.state.uid != nil
+    }
+
+    /// 首页关注流一页（与聚合共用 aggregatePage 的取数与缓存，
+    /// 这里投影为递归 DTO）。游客为 guestTimeline 首屏、无分页。
+    public static func homePage(cursor: String?) async throws -> WeiboPostPage {
+        let graph = ensureGraph()
+        if let uid = graph.session.state.uid {
+            let page = try await graph.api.fetchHomeTimeline(uid: uid, maxId: cursor)
+            cacheAggregateStatuses(page.items)
+            return WeiboPostPage(
+                items: page.items.map { dto(of: $0, owner: "weibo:\(uid)") },
+                nextCursor: page.nextCursor, hasMore: page.nextCursor != nil)
+        }
+        guard cursor == nil else {
+            return WeiboPostPage(items: [], nextCursor: nil, hasMore: false)
+        }
+        try await graph.guestTimeline.refresh()
+        if graph.guestTimeline.state.list == nil {
+            try await graph.guestTimeline.refresh()
+        }
+        cacheAggregateStatuses(graph.guestTimeline.items)
+        return WeiboPostPage(
+            items: graph.guestTimeline.items.map { dto(of: $0, owner: "") },
+            nextCursor: nil, hasMore: false)
+    }
+
+    /// 详情：全文正文 + 当前计数 + 新签视频地址。owner 是其它未过期
+    /// 微博账号时走该账号的 api；取不到时回退聚合缓存投影。
+    public static func detail(id: String, owner: String) async throws -> WeiboPostDTO {
+        let graph = ensureGraph()
+        let api: WeiboAPI
+        if owner.isEmpty || owner == graph.session.state.uid.map({ "weibo:\($0)" }) {
+            api = graph.api
+        } else if let scoped = graph.forAccount(owner) {
+            api = scoped.api
+        } else if let cached = aggregateStatuses[id] {
+            return dto(of: cached, owner: owner)
+        } else {
+            throw WeiboError.api("来源账号不可用")
+        }
+        do {
+            let status = try await api.fetchStatus(id)
+            cacheAggregateStatuses([status])
+            return dto(of: status, owner: owner)
+        } catch {
+            if let cached = aggregateStatuses[id] {
+                return dto(of: cached, owner: owner)
+            }
+            throw error
+        }
+    }
+
+    /// 评论一页（hot 按热度 / time 按时间）。
+    public static func commentsPage(
+        statusID: String, authorID: String, cursor: String?, hot: Bool
+    ) async throws -> WeiboCommentPage {
+        let page = try await ensureGraph().api.fetchComments(
+            statusId: statusID, authorId: authorID,
+            order: hot ? .hot : .time, maxId: cursor)
+        return WeiboCommentPage(
+            items: page.items.map(dto(of:)),
+            nextCursor: page.nextCursor, hasMore: page.nextCursor != nil,
+            total: page.total)
+    }
+
+    /// 楼中楼回复一页。
+    public static func commentRepliesPage(
+        commentID: String, authorID: String, cursor: String?
+    ) async throws -> WeiboCommentPage {
+        let page = try await ensureGraph().api.fetchReplies(
+            commentId: commentID, authorId: authorID, maxId: cursor)
+        return WeiboCommentPage(
+            items: page.items.map(dto(of:)),
+            nextCursor: page.nextCursor, hasMore: page.nextCursor != nil,
+            total: page.total)
+    }
+
+    /// 热搜榜（置顶 + 榜单，带排名/热度/角标）。
+    public static func hotSearchItems() async throws -> [WeiboHotItemDTO] {
+        let hot = try await ensureGraph().api.fetchHotSearch()
+        return hot.pinned.map { dto(of: $0, pinned: true) }
+            + hot.items.map { dto(of: $0, pinned: false) }
+    }
+
+    /// 搜索微博一页（cursor 为页码字符串）。游客无搜索接口，抛错由
+    /// 壳层提示登录（原原生页游客走网页搜索，统一页不嵌网页）。
+    public static func searchPage(query: String, cursor: String?) async throws -> WeiboPostPage {
+        let graph = ensureGraph()
+        guard let uid = graph.session.state.uid else {
+            throw WeiboError.api("登录后可搜索微博")
+        }
+        let page = Int(cursor ?? "1") ?? 1
+        let results = try await graph.api.searchStatuses(query, page: page)
+        cacheAggregateStatuses(results.statuses.items)
+        return WeiboPostPage(
+            items: results.statuses.items.map { dto(of: $0, owner: "weibo:\(uid)") },
+            nextCursor: results.statuses.nextCursor,
+            hasMore: results.statuses.nextCursor != nil)
+    }
+
+    /// 消息通知一页（四类）。取列表即在微博侧标已读，与原生页一致；
+    /// 之后刷新未读角标。
+    public static func noticesPage(
+        kind: WeiboNoticeKindDTO, cursor: String?
+    ) async throws -> WeiboNoticePage {
+        let graph = ensureGraph()
+        guard let uid = graph.session.state.uid else {
+            throw WeiboError.api("登录后可查看消息")
+        }
+        let owner = "weibo:\(uid)"
+        let page: WeiboNoticePage
+        switch kind {
+        case .comments:
+            let raw = try await graph.api.fetchCommentNotices(maxId: cursor)
+            page = WeiboNoticePage(
+                items: raw.items.map { dto(of: $0, kind: kind, owner: owner) },
+                nextCursor: raw.nextCursor, hasMore: raw.nextCursor != nil)
+        case .mentionComments:
+            let raw = try await graph.api.fetchMentionComments(maxId: cursor)
+            page = WeiboNoticePage(
+                items: raw.items.map { dto(of: $0, kind: kind, owner: owner) },
+                nextCursor: raw.nextCursor, hasMore: raw.nextCursor != nil)
+        case .mentionStatuses:
+            let raw = try await graph.api.fetchMentionStatuses(maxId: cursor)
+            cacheAggregateStatuses(raw.items)
+            page = WeiboNoticePage(
+                items: raw.items.map { status in
+                    WeiboNoticeDTO(
+                        id: status.id, kind: kind,
+                        actorID: status.user?.id ?? "",
+                        actorName: status.user?.screenName ?? "",
+                        actorAvatarURL: status.user?.avatarURL.flatMap { URL(string: $0) },
+                        date: status.createdAt,
+                        summary: plainStatusText(status.text),
+                        targetPost: dto(of: status, owner: owner))
+                },
+                nextCursor: raw.nextCursor, hasMore: raw.nextCursor != nil)
+        case .likes:
+            let raw = try await graph.api.fetchLikeNotices(maxId: cursor)
+            page = WeiboNoticePage(
+                items: raw.items.map { notice in
+                    WeiboNoticeDTO(
+                        id: notice.id, kind: kind,
+                        actorID: notice.user?.id ?? "",
+                        actorName: notice.user?.screenName ?? "",
+                        actorAvatarURL: notice.user?.avatarURL.flatMap { URL(string: $0) },
+                        date: notice.createdAt,
+                        summary: notice.comment.map { "赞了你的评论：\(plainStatusText($0.text))" }
+                            ?? "赞了你的微博",
+                        targetPost: notice.status.map { dto(of: $0, owner: owner) })
+                },
+                nextCursor: raw.nextCursor, hasMore: raw.nextCursor != nil)
+        }
+        // 列表已取，该类在微博侧已读：本地角标同步清掉这一类。
+        graph.unread.markRead(noticeKind(of: kind))
+        notifyUnread(graph.unread.state.total)
+        return page
+    }
+
+    public static func likeStatus(id: String, liked: Bool) async throws {
+        try await ensureGraph().api.likeStatus(id, liked: liked)
+    }
+
+    public static func likeComment(id: String, liked: Bool) async throws {
+        try await ensureGraph().api.likeComment(id, liked: liked)
+    }
+
+    /// 未读角标刷新（统一微博页/壳层在打开与回前台时调用；
+    /// 原生 RootView 不再是微博入口，不能只靠它驱动）。
+    public static func refreshUnread() {
+        let graph = ensureGraph()
+        Task { @MainActor in
+            await graph.unread.check(minInterval: unreadRecheckInterval)
+            notifyUnread(graph.unread.state.total)
+        }
+    }
+
+    // MARK: 登录 / 账号 / 发布宿主（统一微博页用，模块只剩这些宿主）
+
+    /// 登录页宿主（直达微博官方登录网页，与原 showLogin 同一页）。
+    public static func makeLoginViewController(feed: String) -> UIViewController {
+        let graph = ensureGraph()
+        graph.router.loginPlatform = SocialPlatform(rawValue: feed.lowercased())
+        let view = LoginFlowPage()
+            .environment(graph)
+            .tint(AppTheme.accent)
+            .preferredColorScheme(graph.settings.settings.themeMode.colorScheme)
+        return UIHostingController(rootView: view)
+    }
+
+    /// 账号管理宿主（自带导航栈，内部呈现复用 Presentations）。
+    public static func makeAccountsViewController() -> UIViewController {
+        let graph = ensureGraph()
+        graph.router.externalPath = []
+        let view = ExternalAccountsHost()
+            .environment(graph)
+        return UIHostingController(rootView: view)
+    }
+
+    /// 发微博宿主（未登录时壳层改走登录宿主）。
+    public static func makeComposeViewController() -> UIViewController {
+        let graph = ensureGraph()
+        let view = ComposePage()
+            .environment(graph)
+            .tint(AppTheme.accent)
+            .preferredColorScheme(graph.settings.settings.themeMode.colorScheme)
+        return UIHostingController(rootView: view)
+    }
+
+    // MARK: DTO 投影
+
+    private static func noticeKind(of kind: WeiboNoticeKindDTO) -> NoticeKind {
+        switch kind {
+        case .comments: .comments
+        case .mentionStatuses: .mentionStatuses
+        case .mentionComments: .mentionComments
+        case .likes: .likes
+        }
+    }
+
+    private static func dto(of item: HotSearchItem, pinned: Bool) -> WeiboHotItemDTO {
+        WeiboHotItemDTO(
+            word: item.word, query: item.query, rank: item.rank,
+            heat: item.heat, badge: item.badge, isPinned: pinned)
+    }
+
+    private static func dto(of notice: CommentNotice, kind: WeiboNoticeKindDTO, owner: String)
+        -> WeiboNoticeDTO
+    {
+        WeiboNoticeDTO(
+            id: notice.id, kind: kind,
+            actorID: notice.comment.user?.id ?? "",
+            actorName: notice.comment.user?.screenName ?? "",
+            actorAvatarURL: notice.comment.user?.avatarURL.flatMap { URL(string: $0) },
+            date: notice.comment.createdAt,
+            summary: plainStatusText(notice.comment.text),
+            targetPost: notice.status.map { dto(of: $0, owner: owner) })
+    }
+
+    private static func dto(of comment: Comment) -> WeiboCommentDTO {
+        WeiboCommentDTO(
+            id: comment.id,
+            authorID: comment.user?.id ?? "",
+            authorName: comment.user?.screenName ?? "",
+            authorAvatarURL: comment.user?.avatarURL.flatMap { URL(string: $0) },
+            date: comment.createdAt,
+            text: plainStatusText(comment.text),
+            sourceText: comment.source,
+            imageURLs: comment.pics.compactMap { URL(string: $0.variant(for: 400).url) },
+            likesCount: comment.likesCount,
+            liked: comment.liked,
+            children: comment.replies.map(dto(of:)),
+            childCount: comment.replyCount)
+    }
+
+    private static func dto(of status: Status, owner: String) -> WeiboPostDTO {
+        var media: [WeiboMediaDTO] = []
+        if status.mixedMedia.isEmpty {
+            media += status.pics.map(mediaDTO(of:))
+            if let video = status.video { media.append(mediaDTO(of: video)) }
+        } else {
+            for item in status.mixedMedia {
+                switch item {
+                case .pic(let pic): media.append(mediaDTO(of: pic))
+                case .video(let video): media.append(mediaDTO(of: video))
+                }
+            }
+        }
+        return WeiboPostDTO(
+            id: status.id, owner: owner,
+            authorID: status.user?.id ?? "",
+            authorName: status.user?.screenName ?? "",
+            authorAvatarURL: status.user?.avatarURL.flatMap { URL(string: $0) },
+            authorVerified: status.user?.verifiedType != nil,
+            date: status.createdAt,
+            text: plainStatusText(status.text),
+            sourceText: status.source,
+            region: status.region,
+            media: media,
+            repostsCount: status.repostsCount,
+            commentsCount: status.commentsCount,
+            likesCount: status.likesCount,
+            liked: status.liked,
+            quoted: status.retweeted.map { dto(of: $0, owner: owner) })
+    }
+
+    private static func mediaDTO(of pic: PicInfo) -> WeiboMediaDTO {
+        let variant = pic.variant(for: 800)
+        return WeiboMediaDTO(
+            kind: .image,
+            url: URL(string: variant.url) ?? URL(string: "about:blank")!,
+            thumbnailURL: URL(string: pic.variant(for: 400).url),
+            width: variant.width > 0 ? variant.width : nil,
+            height: variant.height > 0 ? variant.height : nil)
+    }
+
+    private static func mediaDTO(of video: VideoInfo) -> WeiboMediaDTO {
+        let cover = video.coverURL.flatMap { URL(string: $0) }
+        let stream = video.streamURLs.first.flatMap { URL(string: $0) }
+        return WeiboMediaDTO(
+            kind: .video,
+            url: stream ?? cover ?? URL(string: "about:blank")!,
+            thumbnailURL: cover,
+            width: nil, height: nil,
+            durationSeconds: video.duration)
+    }
+}
+
+private struct ExternalAccountsHost: View {
+    @Environment(AppGraph.self) private var graph
+    @Namespace private var media
+    @State private var imageSources = ImageTransitionSources()
+
+    var body: some View {
+        NavigationStack(path: graph.router.externalPathBinding) {
+            AccountsPage()
+                .navigationTitle("账号")
+                .navigationBarTitleDisplayMode(.inline)
+                .navigationDestination(for: Route.self) { route in
+                    RouteView(route: route)
+                }
+        }
+        .overlay { ToastHost() }
+        .modifier(Presentations(media: media))
+        .environment(graph.toasts)
+        .environment(\.mediaNamespace, media)
+        .environment(\.imageTransitionSources, imageSources)
+        .tint(AppTheme.accent)
+        .preferredColorScheme(graph.settings.settings.themeMode.colorScheme)
+        .onDisappear { WeiboEntry.clearExternalDetail() }
+    }
+}

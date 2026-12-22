@@ -824,6 +824,7 @@ struct ZhihuAggregateDetailCover: View {
       UnifiedZhihuDetailView(post: post, onClose: onClose) { related in
         path.append(related)
       }
+      .edgeSwipeBack(enabled: path.isEmpty) { onClose() }
       .navigationDestination(for: UnifiedPost.self) { related in
         UnifiedZhihuDetailView(post: related) { next in
           path.append(next)

@@ -1,0 +1,1070 @@
+// 微博统一页（统一架构第 4 步：微博拆）。
+//
+// 首页关注流 / 搜索（热搜+发现）/ 消息通知 / 详情 / 评论全部走
+// 统一模型 + 统一卡片（贴吧 UI），微博模块只提供内容接口 DTO 与
+// 登录/账号/发布宿主。X 独立页本步不动（仍走模块 RootView）。
+// 用户纯看不发言：阅读优先，写评论/转发入口不做（点赞保留）。
+import AVKit
+import SwiftUI
+import WeiboModule
+
+@MainActor
+@Observable
+final class WeiboUnifiedModel {
+  var path: [UnifiedPost] = []
+  var scrollToken = 0
+  var showingLogin = false
+  var showingCompose = false
+
+  func reselect() {
+    if path.isEmpty {
+      scrollToken += 1
+    } else {
+      path.removeAll()
+    }
+  }
+}
+
+struct WeiboUnifiedRootView: View {
+  let controller: WeiboShellController
+  @State private var model = WeiboUnifiedModel()
+
+  var body: some View {
+    NavigationStack(path: $model.path) {
+      Group {
+        switch controller.selected {
+        case .home:
+          WeiboFeedListView(scrollToken: model.scrollToken) { post in
+            model.path.append(post)
+          }
+        case .following:
+          WeiboNoticesView(onLogin: { model.showingLogin = true }) { post in
+            model.path.append(post)
+          }
+        case .search:
+          WeiboSearchUnifiedView(controller: controller) { post in
+            model.path.append(post)
+          }
+        case .account:
+          if WeiboEntry.isWeiboLoggedIn {
+            CachedHostedViewController(make: { WeiboEntry.makeAccountsViewController() })
+              .padding(.top, 52)
+              .padding(.bottom, 84)
+          } else {
+            ContentUnavailableView {
+              Label("未登录微博", systemImage: "person.crop.circle.badge.questionmark")
+            } description: {
+              Text("登录后可看关注流与消息。")
+            } actions: {
+              Button("登录微博") { model.showingLogin = true }
+                .buttonStyle(.glassProminent)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.top, 52)
+            .padding(.bottom, 84)
+          }
+        }
+      }
+      .background(Color(.systemBackground))
+      .toolbar(.hidden, for: .navigationBar)
+      .navigationDestination(for: UnifiedPost.self) { post in
+        UnifiedWeiboDetailView(post: post) { related in
+          model.path.append(related)
+        }
+      }
+    }
+    .onAppear {
+      controller.reselectHandler = { [model] in model.reselect() }
+      controller.onDetailVisibilityChanged?(!model.path.isEmpty)
+      WeiboEntry.refreshUnread()
+    }
+    .onChange(of: model.path) { _, path in
+      controller.onDetailVisibilityChanged?(!path.isEmpty)
+    }
+    .onChange(of: controller.composeRequest) { _, _ in
+      requestCompose()
+    }
+    .sheet(isPresented: $model.showingLogin) {
+      CachedHostedViewController(make: { WeiboEntry.makeLoginViewController(feed: "weibo") })
+        .ignoresSafeArea()
+    }
+    .sheet(isPresented: $model.showingCompose) {
+      CachedHostedViewController(make: { WeiboEntry.makeComposeViewController() })
+        .ignoresSafeArea()
+    }
+  }
+
+  /// 右上 + 发微博：壳层经此唤起（未登录改登录）。
+  func requestCompose() {
+    if WeiboEntry.isWeiboLoggedIn {
+      model.showingCompose = true
+    } else {
+      model.showingLogin = true
+    }
+  }
+}
+
+// MARK: - 首页关注流
+
+@MainActor
+@Observable
+final class WeiboFeedModel {
+  private(set) var items: [UnifiedPost] = []
+  private(set) var error: String?
+  private(set) var isLoading = false
+  private(set) var hasLoaded = false
+  private(set) var hasMore = true
+  private var cursor: String?
+  private let adapter = WeiboUnifiedAdapter()
+
+  func loadIfNeeded() async {
+    guard !hasLoaded else { return }
+    await refresh()
+  }
+
+  func refresh() async {
+    guard !isLoading else { return }
+    isLoading = true
+    defer { isLoading = false; hasLoaded = true }
+    do {
+      let page = try await adapter.homePage(cursor: nil)
+      items = page.items
+      cursor = page.nextCursor
+      hasMore = page.hasMore
+      error = nil
+    } catch {
+      self.error = error.localizedDescription
+    }
+  }
+
+  func loadMore() async {
+    guard !isLoading, hasMore, hasLoaded else { return }
+    isLoading = true
+    defer { isLoading = false }
+    do {
+      let page = try await adapter.homePage(cursor: cursor)
+      var seen = Set(items.map(\.id.key))
+      items += page.items.filter { seen.insert($0.id.key).inserted }
+      cursor = page.nextCursor
+      hasMore = page.hasMore
+      error = nil
+    } catch {
+      self.error = error.localizedDescription
+      hasMore = false
+    }
+  }
+}
+
+struct WeiboFeedListView: View {
+  var scrollToken = 0
+  let onOpen: (UnifiedPost) -> Void
+  @State private var model = WeiboFeedModel()
+
+  var body: some View {
+    ScrollViewReader { proxy in
+      ScrollView {
+        LazyVStack(spacing: 12) {
+          Color.clear.frame(height: 0).id("weibo-feed-top")
+          if let error = model.error {
+            HStack(spacing: 8) {
+              Image(systemName: "exclamationmark.triangle")
+              Text("微博加载失败：\(error)").font(.footnote).lineLimit(2)
+              Spacer()
+              Button("重试") { Task { await model.refresh() } }
+                .font(.footnote.weight(.semibold))
+            }
+            .padding(12)
+            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+          }
+          ForEach(model.items) { item in
+            Button { onOpen(item) } label: { UnifiedPostCard(post: item) }
+              .buttonStyle(.plain)
+              .onAppear {
+                if item.id.key == model.items.last?.id.key {
+                  Task { await model.loadMore() }
+                }
+              }
+          }
+          if model.isLoading {
+            ProgressView().padding(.vertical, 16)
+          } else if model.hasLoaded, model.items.isEmpty, model.error == nil {
+            ContentUnavailableView(
+              "暂无内容", systemImage: "eye",
+              description: Text("下拉刷新试试"))
+              .padding(.top, 40)
+          } else if model.hasLoaded, !model.hasMore, !model.items.isEmpty {
+            Text("没有更多了").font(.footnote).foregroundStyle(.secondary).padding(.vertical, 12)
+          }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 64)
+        .padding(.bottom, 96)
+      }
+      .shellScrollCollapse()
+      .refreshable {
+        await model.refresh()
+        WeiboEntry.refreshUnread()
+      }
+      .task { await model.loadIfNeeded() }
+      .onChange(of: scrollToken) { _, _ in
+        withAnimation { proxy.scrollTo("weibo-feed-top", anchor: .top) }
+      }
+    }
+  }
+}
+
+// MARK: - 搜索（热搜 / 发现 / 搜索三段）
+
+struct WeiboSearchUnifiedView: View {
+  let controller: WeiboShellController
+  let onOpen: (UnifiedPost) -> Void
+
+  private enum Segment: String, CaseIterable, Hashable {
+    case hot = "热搜"
+    case discover = "发现"
+    case search = "搜索"
+  }
+
+  @State private var segment: Segment = .hot
+  @State private var hotItems: [WeiboHotItemDTO] = []
+  @State private var hotError: String?
+  @State private var query = ""
+  @State private var submitted = ""
+  @State private var results: [UnifiedPost] = []
+  @State private var searchError: String?
+  @State private var searching = false
+  @State private var searchCursor: String?
+  @State private var searchHasMore = false
+  @AppStorage("weibo.searchHistory") private var historyRaw = ""
+
+  private var history: [String] { historyRaw.split(separator: "\n").map(String.init) }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      Picker("微博搜索", selection: $segment) {
+        ForEach(Segment.allCases, id: \.self) { segment in
+          Text(segment.rawValue).tag(segment)
+        }
+      }
+      .pickerStyle(.segmented)
+      .padding(.horizontal, 16)
+      .padding(.top, 60)
+      .padding(.bottom, 8)
+
+      switch segment {
+      case .hot: hotList(pinnedOnly: false)
+      case .discover: hotList(pinnedOnly: true)
+      case .search: searchContent
+      }
+    }
+    .onAppear { consumePendingQuery() }
+    .onChange(of: controller.pendingSearchQuery) { _, _ in consumePendingQuery() }
+    .task { await loadHot() }
+  }
+
+  private func loadHot() async {
+    do {
+      hotItems = try await WeiboEntry.hotSearchItems()
+      hotError = nil
+    } catch {
+      hotError = error.localizedDescription
+    }
+  }
+
+  private func consumePendingQuery() {
+    guard let pending = controller.pendingSearchQuery, !pending.isEmpty else { return }
+    controller.pendingSearchQuery = nil
+    segment = .search
+    search(pending)
+  }
+
+  /// 热搜段为完整榜单；发现段为置顶条目 + 热度靠前条目（微博无独立
+  /// 发现接口，不编造内容，只换呈现重点）。
+  private func hotList(pinnedOnly: Bool) -> some View {
+    ScrollView {
+      LazyVStack(alignment: .leading, spacing: 0) {
+        if let hotError {
+          HStack(spacing: 8) {
+            Text("热搜加载失败：\(hotError)").font(.footnote).lineLimit(2)
+            Spacer()
+            Button("重试") { Task { await loadHot() } }
+              .font(.footnote.weight(.semibold))
+          }
+          .padding(12)
+        }
+        let shown = pinnedOnly
+          ? hotItems.filter { $0.isPinned || ($0.rank ?? 99) <= 10 }
+          : hotItems
+        ForEach(shown) { item in
+          Button { search(item.query) } label: {
+            HStack(spacing: 12) {
+              Text(item.isPinned ? "顶" : "\(item.rank ?? 0)")
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(
+                  item.isPinned ? .red : (item.rank ?? 99) <= 3 ? .orange : .secondary)
+                .frame(width: 28)
+              Text(item.word).foregroundStyle(.primary).lineLimit(1)
+              if let badge = item.badge, !badge.isEmpty {
+                Text(badge)
+                  .font(.caption2.weight(.semibold))
+                  .padding(.horizontal, 5).padding(.vertical, 2)
+                  .background(Color.orange.opacity(0.14), in: Capsule())
+                  .foregroundStyle(.orange)
+              }
+              Spacer()
+              if let heat = item.heat {
+                Text(UnifiedPostCard.format(Int(heat)))
+                  .font(.caption).foregroundStyle(.secondary)
+              }
+            }
+            .padding(.vertical, 10)
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          Divider()
+        }
+        if hotItems.isEmpty, hotError == nil {
+          ProgressView().frame(maxWidth: .infinity).padding(.vertical, 24)
+        }
+      }
+      .padding(.horizontal, 16)
+      .padding(.bottom, 96)
+    }
+    .shellScrollCollapse()
+    .refreshable { await loadHot() }
+  }
+
+  private var searchContent: some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 8) {
+        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+        TextField("搜索微博", text: $query)
+          .submitLabel(.search)
+          .onSubmit { search(query) }
+        if !query.isEmpty {
+          Button {
+            query = ""
+            submitted = ""
+            results = []
+          } label: {
+            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+          }
+        }
+      }
+      .padding(10)
+      .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+      .padding(.horizontal, 16)
+      .padding(.bottom, 8)
+
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: 12) {
+          if submitted.isEmpty {
+            if !history.isEmpty {
+              HStack {
+                Text("搜索历史").font(.headline)
+                Spacer()
+                Button("清除") { historyRaw = "" }.font(.footnote)
+              }
+              ForEach(history, id: \.self) { word in
+                Button(word) { search(word) }
+                  .foregroundStyle(.primary)
+              }
+            }
+            if !hotItems.isEmpty {
+              Text("微博热搜").font(.headline).padding(.top, 8)
+              ForEach(hotItems.filter { !$0.isPinned }.prefix(10)) { item in
+                Button { search(item.query) } label: {
+                  HStack(spacing: 12) {
+                    Text("\(item.rank ?? 0)")
+                      .font(.subheadline.weight(.semibold))
+                      .foregroundStyle((item.rank ?? 99) <= 3 ? .orange : .secondary)
+                      .frame(width: 24, alignment: .trailing)
+                    Text(item.word).foregroundStyle(.primary).lineLimit(1)
+                    Spacer()
+                  }
+                }
+              }
+            }
+          } else {
+            if let searchError {
+              HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle")
+                Text("搜索失败：\(searchError)").font(.footnote).lineLimit(2)
+                Spacer()
+                Button("重试") { search(submitted) }.font(.footnote.weight(.semibold))
+              }
+              .padding(12)
+              .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+            }
+            ForEach(results) { item in
+              Button { onOpen(item) } label: { UnifiedPostCard(post: item) }
+                .buttonStyle(.plain)
+                .onAppear {
+                  if item.id.key == results.last?.id.key, searchHasMore {
+                    Task { await loadMoreSearch() }
+                  }
+                }
+            }
+            if searching {
+              ProgressView().frame(maxWidth: .infinity).padding(.vertical, 16)
+            } else if results.isEmpty, searchError == nil {
+              ContentUnavailableView("没有找到相关微博", systemImage: "magnifyingglass")
+                .padding(.top, 40)
+            }
+          }
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 96)
+      }
+      .shellScrollCollapse()
+    }
+  }
+
+  private func search(_ raw: String) {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return }
+    segment = .search
+    query = trimmed
+    submitted = trimmed
+    historyRaw = ([trimmed] + history.filter { $0 != trimmed }).prefix(20).joined(separator: "\n")
+    Task { await runSearch(cursor: nil) }
+  }
+
+  private func loadMoreSearch() async {
+    guard !searching, searchHasMore else { return }
+    await runSearch(cursor: searchCursor)
+  }
+
+  private func runSearch(cursor: String?) async {
+    searching = true
+    defer { searching = false }
+    do {
+      let page = try await WeiboUnifiedAdapter().searchPage(query: submitted, cursor: cursor)
+      if cursor == nil {
+        results = page.items
+      } else {
+        var seen = Set(results.map(\.id.key))
+        results += page.items.filter { seen.insert($0.id.key).inserted }
+      }
+      searchCursor = page.nextCursor
+      searchHasMore = page.hasMore
+      searchError = nil
+    } catch {
+      searchError = error.localizedDescription
+      searchHasMore = false
+    }
+  }
+}
+
+// MARK: - 消息通知（四类）
+
+struct WeiboNoticesView: View {
+  let onLogin: () -> Void
+  let onOpen: (UnifiedPost) -> Void
+
+  @State private var kind: WeiboNoticeKindDTO = .comments
+  @State private var items: [UnifiedNotice] = []
+  @State private var posts: [String: UnifiedPost] = [:]
+  @State private var cursor: String?
+  @State private var hasMore = false
+  @State private var loading = false
+  @State private var loadedKinds: Set<WeiboNoticeKindDTO> = []
+  @State private var error: String?
+
+  var body: some View {
+    VStack(spacing: 0) {
+      Picker("消息", selection: $kind) {
+        ForEach(WeiboNoticeKindDTO.allCases, id: \.self) { kind in
+          Text(kind.label).tag(kind)
+        }
+      }
+      .pickerStyle(.segmented)
+      .padding(.horizontal, 16)
+      .padding(.top, 60)
+      .padding(.bottom, 8)
+
+      if !WeiboEntry.isWeiboLoggedIn {
+        ContentUnavailableView {
+          Label("未登录微博", systemImage: "bell.slash")
+        } description: {
+          Text("登录后可查看评论、@ 与赞。")
+        } actions: {
+          Button("登录微博") { onLogin() }
+            .buttonStyle(.glassProminent)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.bottom, 84)
+      } else {
+        ScrollView {
+          LazyVStack(spacing: 12) {
+            if let error {
+              HStack(spacing: 8) {
+                Text("消息加载失败：\(error)").font(.footnote).lineLimit(2)
+                Spacer()
+                Button("重试") { Task { await load(reset: true) } }
+                  .font(.footnote.weight(.semibold))
+              }
+              .padding(12)
+              .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+            }
+            ForEach(items) { notice in
+              Button {
+                if let post = posts[notice.id.rawID] { onOpen(post) }
+              } label: {
+                noticeRow(notice)
+              }
+              .buttonStyle(.plain)
+              .disabled(posts[notice.id.rawID] == nil)
+              .onAppear {
+                if notice.id.key == items.last?.id.key, hasMore {
+                  Task { await load(reset: false) }
+                }
+              }
+            }
+            if loading {
+              ProgressView().padding(.vertical, 16)
+            } else if loadedKinds.contains(kind), items.isEmpty, error == nil {
+              ContentUnavailableView("暂无\(kind.label)", systemImage: "bell")
+                .padding(.top, 40)
+            }
+          }
+          .padding(.horizontal, 16)
+          .padding(.bottom, 96)
+        }
+        .shellScrollCollapse()
+        .refreshable { await load(reset: true) }
+      }
+    }
+    .task(id: kind) {
+      if !loadedKinds.contains(kind) { await load(reset: true) }
+    }
+  }
+
+  private func noticeRow(_ notice: UnifiedNotice) -> some View {
+    HStack(alignment: .top, spacing: 10) {
+      AsyncImage(url: notice.actor?.avatarURL) { image in
+        image.resizable().scaledToFill()
+      } placeholder: {
+        Image(systemName: "person.crop.circle.fill").foregroundStyle(.secondary)
+      }
+      .frame(width: 36, height: 36)
+      .clipShape(Circle())
+      VStack(alignment: .leading, spacing: 3) {
+        HStack(spacing: 6) {
+          Text(notice.actor?.name ?? "")
+            .font(.subheadline.weight(.semibold)).lineLimit(1)
+          if let date = notice.createdAt {
+            Text(date, style: .relative).font(.caption).foregroundStyle(.secondary)
+          }
+          Spacer()
+          Text(kind.label)
+            .font(.caption2.weight(.semibold))
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .background(Color.orange.opacity(0.14), in: Capsule())
+            .foregroundStyle(.orange)
+        }
+        Text(notice.summary)
+          .font(.subheadline)
+          .foregroundStyle(.primary.opacity(0.88))
+          .lineLimit(3)
+          .multilineTextAlignment(.leading)
+      }
+    }
+    .padding(14)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+  }
+
+  private func load(reset: Bool) async {
+    guard !loading, WeiboEntry.isWeiboLoggedIn else { return }
+    loading = true
+    defer { loading = false }
+    let currentKind = kind
+    do {
+      let page = try await WeiboUnifiedAdapter().noticesPage(
+        kind: currentKind, cursor: reset ? nil : cursor)
+      guard currentKind == kind else { return }
+      if reset {
+        items = page.items
+        posts = page.posts
+      } else {
+        var seen = Set(items.map(\.id.key))
+        items += page.items.filter { seen.insert($0.id.key).inserted }
+        posts.merge(page.posts) { _, new in new }
+      }
+      cursor = page.nextCursor
+      hasMore = page.hasMore
+      loadedKinds.insert(currentKind)
+      error = nil
+    } catch {
+      error = error.localizedDescription
+      hasMore = false
+    }
+  }
+}
+
+// MARK: - 统一详情（正文 / 转发链 / 图片视频 / 评论）
+
+struct UnifiedWeiboDetailView: View {
+  let post: UnifiedPost
+  var onClose: (() -> Void)?
+  let onOpenRelated: (UnifiedPost) -> Void
+
+  @State private var detail: UnifiedPost?
+  @State private var loadError: String?
+  @State private var liked = false
+  @State private var likeCount = 0
+  @State private var actionError: String?
+  @State private var comments: [UnifiedComment] = []
+  @State private var commentsCursor: String?
+  @State private var commentsHasMore = false
+  @State private var commentsLoaded = false
+  @State private var commentsError: String?
+  @State private var hotOrder = true
+  @State private var expandedChildren: Set<String> = []
+  @State private var playingVideo: URL?
+
+  private var shown: UnifiedPost { detail ?? post }
+
+  var body: some View {
+    ScrollView {
+      LazyVStack(alignment: .leading, spacing: 14) {
+        detailHeader(shown)
+        if !shown.body.isEmpty {
+          Text(shown.body.plainText)
+            .font(.body)
+            .lineSpacing(5)
+            .textSelection(.enabled)
+        }
+        mediaSection(shown.media)
+        if let quoted = shown.quoted?.post {
+          quotedSection(quoted)
+        }
+        countsBar(shown)
+        if detail == nil, loadError == nil {
+          ProgressView().frame(maxWidth: .infinity).padding(.vertical, 16)
+        }
+        if let loadError {
+          HStack(spacing: 8) {
+            Text("详情加载失败：\(loadError)").font(.footnote).lineLimit(2)
+            Spacer()
+            Button("重试") { Task { await load() } }
+              .font(.footnote.weight(.semibold))
+          }
+          .padding(12)
+          .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        }
+        commentsSection
+      }
+      .padding(.horizontal, 16)
+      .padding(.top, 12)
+      .padding(.bottom, 40)
+    }
+    .background(Color(.systemBackground))
+    .navigationTitle("微博正文")
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbar {
+      if let onClose {
+        ToolbarItem(placement: .topBarLeading) {
+          Button("关闭") { onClose() }
+        }
+      }
+    }
+    .task { await load() }
+    .alert("操作失败", isPresented: Binding(
+      get: { actionError != nil }, set: { if !$0 { actionError = nil } }
+    )) {
+      Button("好", role: .cancel) {}
+    } message: {
+      Text(actionError ?? "")
+    }
+    .fullScreenCover(item: Binding(
+      get: { playingVideo.map { IdentifiedURL(url: $0) } },
+      set: { playingVideo = $0?.url }
+    )) { item in
+      VideoPlayer(player: AVPlayer(url: item.url))
+        .ignoresSafeArea()
+        .overlay(alignment: .topLeading) {
+          Button("关闭") { playingVideo = nil }
+            .padding()
+            .buttonStyle(.glass)
+        }
+    }
+  }
+
+  private struct IdentifiedURL: Identifiable {
+    let url: URL
+    var id: String { url.absoluteString }
+  }
+
+  private func detailHeader(_ post: UnifiedPost) -> some View {
+    HStack(spacing: 10) {
+      AsyncImage(url: post.author.avatarURL) { image in
+        image.resizable().scaledToFill()
+      } placeholder: {
+        Image(systemName: "person.crop.circle.fill").foregroundStyle(.secondary)
+      }
+      .frame(width: 40, height: 40)
+      .clipShape(Circle())
+      VStack(alignment: .leading, spacing: 1) {
+        HStack(spacing: 4) {
+          Text(post.author.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+          if post.author.isVerified {
+            Image(systemName: "checkmark.seal.fill").font(.caption).foregroundStyle(.blue)
+          }
+        }
+        HStack(spacing: 6) {
+          if let date = post.createdAt { Text(date, style: .relative) }
+          if let handle = post.author.handle, !handle.isEmpty {
+            Text(handle).lineLimit(1)
+          }
+        }
+        .font(.caption).foregroundStyle(.secondary)
+      }
+      Spacer()
+      Text("微博")
+        .font(.caption2.weight(.semibold))
+        .padding(.horizontal, 8).padding(.vertical, 3)
+        .background(Color.orange.opacity(0.14), in: Capsule())
+        .foregroundStyle(.orange)
+    }
+  }
+
+  @ViewBuilder
+  private func mediaSection(_ media: [UnifiedMedia]) -> some View {
+    let shownMedia = Array(media.prefix(9))
+    if shownMedia.count == 1 {
+      mediaItem(shownMedia[0], aspect: shownMedia[0].aspectRatio ?? 16.0 / 9.0)
+    } else if !shownMedia.isEmpty {
+      let columns = shownMedia.count == 2 || shownMedia.count == 4 ? 2 : 3
+      LazyVGrid(
+        columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: columns),
+        spacing: 4
+      ) {
+        ForEach(Array(shownMedia.enumerated()), id: \.offset) { _, item in
+          mediaItem(item, aspect: 1)
+        }
+      }
+    }
+  }
+
+  private func mediaItem(_ media: UnifiedMedia, aspect: Double) -> some View {
+    Color.clear
+      .aspectRatio(min(max(aspect, 0.5), 2.0), contentMode: .fit)
+      .frame(maxWidth: .infinity)
+      .overlay {
+        AsyncImage(url: media.displayURL) { image in
+          image.resizable().scaledToFill()
+        } placeholder: {
+          Color(.tertiarySystemFill)
+        }
+        if media.kind == .video {
+          Image(systemName: "play.circle.fill")
+            .font(.largeTitle).foregroundStyle(.white.opacity(0.92))
+            .shadow(radius: 4)
+        }
+      }
+      .clipShape(RoundedRectangle(cornerRadius: 12))
+      .clipped()
+      .contentShape(Rectangle())
+      .onTapGesture {
+        if media.kind == .video { playingVideo = media.url }
+      }
+  }
+
+  private func quotedSection(_ quoted: UnifiedPost) -> some View {
+    Button { onOpenRelated(quoted) } label: {
+      VStack(alignment: .leading, spacing: 8) {
+        HStack(spacing: 6) {
+          Text("@\(quoted.author.name)")
+            .font(.subheadline.weight(.semibold)).lineLimit(1)
+          if let date = quoted.createdAt {
+            Text(date, style: .relative).font(.caption).foregroundStyle(.secondary)
+          }
+          Spacer()
+          Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+        }
+        if !quoted.body.isEmpty {
+          Text(quoted.body.plainText)
+            .font(.subheadline)
+            .foregroundStyle(.primary.opacity(0.88))
+            .multilineTextAlignment(.leading)
+        }
+        mediaSection(quoted.media)
+        if let nested = quoted.quoted?.post {
+          Text("转发 @\(nested.author.name)：\(nested.body.plainText)")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(3)
+            .multilineTextAlignment(.leading)
+        }
+        HStack(spacing: 16) {
+          if let value = quoted.counts.reposts {
+            Label(UnifiedPostCard.format(value), systemImage: "arrow.2.squarepath")
+          }
+          if let value = quoted.counts.comments {
+            Label(UnifiedPostCard.format(value), systemImage: "bubble.right")
+          }
+          if let value = quoted.counts.likes {
+            Label(UnifiedPostCard.format(value), systemImage: "heart")
+          }
+        }
+        .font(.caption).foregroundStyle(.secondary)
+      }
+      .padding(12)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+    }
+    .buttonStyle(.plain)
+  }
+
+  private func countsBar(_ post: UnifiedPost) -> some View {
+    HStack(spacing: 22) {
+      if let value = post.counts.reposts {
+        Label(UnifiedPostCard.format(value), systemImage: "arrow.2.squarepath")
+      }
+      Label(
+        UnifiedPostCard.format(post.counts.comments ?? comments.count),
+        systemImage: "bubble.right")
+      Button {
+        Task { await toggleLike() }
+      } label: {
+        Label(
+          UnifiedPostCard.format(likeCount),
+          systemImage: liked ? "heart.fill" : "heart")
+      }
+      .foregroundStyle(liked ? .red : .secondary)
+      Spacer()
+    }
+    .font(.subheadline)
+    .foregroundStyle(.secondary)
+    .padding(.vertical, 4)
+  }
+
+  // MARK: 评论区
+
+  private var commentsSection: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Divider()
+      HStack {
+        Text("评论").font(.headline)
+        Spacer()
+        Picker("排序", selection: $hotOrder) {
+          Text("按热度").tag(true)
+          Text("按时间").tag(false)
+        }
+        .pickerStyle(.segmented)
+        .frame(width: 160)
+      }
+      if let commentsError {
+        HStack(spacing: 8) {
+          Text("评论加载失败：\(commentsError)").font(.footnote).lineLimit(2)
+          Spacer()
+          Button("重试") { Task { await loadComments(reset: true) } }
+            .font(.footnote.weight(.semibold))
+        }
+      }
+      ForEach(comments) { comment in
+        UnifiedCommentRow(
+          comment: comment, isChild: false,
+          isLoggedIn: false,
+          expanded: expandedChildren.contains(comment.id.rawID),
+          onLike: { target in Task { await toggleCommentLike(target) } },
+          onReply: { _ in },
+          onExpand: { target in Task { await expandChildren(target) } })
+      }
+      if commentsLoaded, comments.isEmpty, commentsError == nil {
+        Text("还没有评论").font(.footnote).foregroundStyle(.secondary)
+      }
+      if commentsHasMore {
+        Button("加载更多评论") { Task { await loadComments(reset: false) } }
+          .font(.footnote.weight(.semibold))
+          .frame(maxWidth: .infinity)
+          .padding(.vertical, 8)
+      }
+    }
+    .onChange(of: hotOrder) { _, _ in
+      Task { await loadComments(reset: true) }
+    }
+  }
+
+  // MARK: 动作
+
+  private func load() async {
+    guard detail == nil else { return }
+    liked = post.viewerState.isLiked
+    likeCount = post.counts.likes ?? 0
+    do {
+      let result = try await WeiboUnifiedAdapter().detail(
+        id: post.id.rawID, owner: post.routeOwner)
+      detail = result
+      liked = result.viewerState.isLiked
+      likeCount = result.counts.likes ?? likeCount
+      loadError = nil
+      await loadComments(reset: true)
+    } catch {
+      loadError = error.localizedDescription
+      await loadComments(reset: true)
+    }
+  }
+
+  private func loadComments(reset: Bool) async {
+    do {
+      let page = try await WeiboUnifiedAdapter().commentsPage(
+        statusID: post.id.rawID, authorID: shown.author.id,
+        cursor: reset ? nil : commentsCursor, hot: hotOrder)
+      if reset {
+        comments = page.items
+      } else {
+        var seen = Set(comments.map(\.id.key))
+        comments += page.items.filter { seen.insert($0.id.key).inserted }
+      }
+      commentsCursor = page.nextCursor
+      commentsHasMore = page.hasMore
+      commentsLoaded = true
+      commentsError = nil
+    } catch {
+      commentsLoaded = true
+      commentsError = error.localizedDescription
+    }
+  }
+
+  private func expandChildren(_ comment: UnifiedComment) async {
+    expandedChildren.insert(comment.id.rawID)
+    do {
+      let page = try await WeiboUnifiedAdapter().commentRepliesPage(
+        commentID: comment.id.rawID, authorID: shown.author.id, cursor: nil)
+      if let index = comments.firstIndex(where: { $0.id == comment.id }) {
+        comments[index].children = page.items.map(UnifiedCommentBox.init)
+      }
+    } catch {
+      actionError = error.localizedDescription
+    }
+  }
+
+  private func toggleLike() async {
+    guard WeiboEntry.isWeiboLoggedIn else {
+      actionError = "请先登录"
+      return
+    }
+    let next = !liked
+    liked = next
+    likeCount = max(0, likeCount + (next ? 1 : -1))
+    do {
+      try await WeiboEntry.likeStatus(id: post.id.rawID, liked: next)
+    } catch {
+      liked = !next
+      likeCount = max(0, likeCount + (next ? -1 : 1))
+      actionError = error.localizedDescription
+    }
+  }
+
+  private func toggleCommentLike(_ comment: UnifiedComment) async {
+    guard WeiboEntry.isWeiboLoggedIn else {
+      actionError = "请先登录"
+      return
+    }
+    let next = !comment.isLiked
+    updateComment(comment.id) {
+      $0.isLiked = next
+      $0.likeCount = max(0, ($0.likeCount ?? 0) + (next ? 1 : -1))
+    }
+    do {
+      try await WeiboEntry.likeComment(id: comment.id.rawID, liked: next)
+    } catch {
+      updateComment(comment.id) {
+        $0.isLiked = comment.isLiked
+        $0.likeCount = comment.likeCount
+      }
+      actionError = error.localizedDescription
+    }
+  }
+
+  private func updateComment(_ id: UnifiedPostID, _ mutate: (inout UnifiedComment) -> Void) {
+    for index in comments.indices {
+      if comments[index].id == id {
+        mutate(&comments[index])
+        return
+      }
+      for childIndex in comments[index].children.indices
+      where comments[index].children[childIndex].comment.id == id {
+        var child = comments[index].children[childIndex].comment
+        mutate(&child)
+        comments[index].children[childIndex] = UnifiedCommentBox(child)
+        return
+      }
+    }
+  }
+}
+
+/// 聚合页打开微博详情：独立导航栈宿主，关闭返回聚合原位置；
+/// 与微博独立页同一统一详情（全屏 cover + 左边缘右滑返回）。
+struct WeiboAggregateDetailCover: View {
+  let post: UnifiedPost
+  let onClose: @MainActor () -> Void
+  @State private var path: [UnifiedPost] = []
+
+  var body: some View {
+    NavigationStack(path: $path) {
+      UnifiedWeiboDetailView(post: post, onClose: onClose) { related in
+        path.append(related)
+      }
+      .edgeSwipeBack(enabled: path.isEmpty) { onClose() }
+      .navigationDestination(for: UnifiedPost.self) { related in
+        UnifiedWeiboDetailView(post: related) { next in
+          path.append(next)
+        }
+      }
+    }
+  }
+}
+
+// MARK: - 左边缘右滑返回（全屏 cover 无系统返回手势时补）
+//
+// 跟手拖动整页右移，松手过阈值（位移 > 90 或预测落点 > 160）关闭，
+// 否则弹回。只认左边缘 28pt 内起手且横向占优，避免抢纵向滚动。
+
+struct EdgeSwipeBackModifier: ViewModifier {
+  var enabled = true
+  let onClose: @MainActor () -> Void
+  @State private var offset: CGFloat = 0
+  @State private var tracking = false
+
+  func body(content: Content) -> some View {
+    content
+      .offset(x: offset)
+      .shadow(color: .black.opacity(offset > 0 ? 0.18 : 0), radius: 16, x: -4)
+      .simultaneousGesture(
+        DragGesture(minimumDistance: 12)
+          .onChanged { value in
+            guard enabled else { return }
+            if !tracking {
+              guard value.startLocation.x < 28,
+                abs(value.translation.width) > abs(value.translation.height)
+              else { return }
+              tracking = true
+            }
+            offset = max(0, value.translation.width)
+          }
+          .onEnded { value in
+            guard tracking else { return }
+            tracking = false
+            if value.translation.width > 90 || value.predictedEndTranslation.width > 160 {
+              withAnimation(.easeOut(duration: 0.22)) { offset = 420 }
+              Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(200))
+                onClose()
+                offset = 0
+              }
+            } else {
+              withAnimation(.spring(duration: 0.3, bounce: 0.15)) { offset = 0 }
+            }
+          })
+  }
+}
+
+extension View {
+  func edgeSwipeBack(enabled: Bool = true, onClose: @escaping @MainActor () -> Void) -> some View {
+    modifier(EdgeSwipeBackModifier(enabled: enabled, onClose: onClose))
+  }
+}
