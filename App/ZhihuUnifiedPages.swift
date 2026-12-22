@@ -12,6 +12,8 @@ final class ZhihuUnifiedModel {
   /// 路线 A 原生 TabView：每页签独立导航栈。
   var paths: [ShellTab: [UnifiedPost]] = [:]
   var scrollTokens: [ShellTab: Int] = [:]
+  /// 首页双态已访问集合（包 B）：首次切到才建实例，之后保活显隐。
+  var visitedHomeModes: Set<FeedMode> = [.recommend]
 
   func pathBinding(_ tab: ShellTab) -> Binding<[UnifiedPost]> {
     Binding(get: { self.paths[tab] ?? [] }, set: { self.paths[tab] = $0 })
@@ -33,15 +35,33 @@ struct ZhihuUnifiedTabView: View {
   let tab: ShellTab
   /// 当前平台+页签是否激活（隐藏变体不报详情状态）。
   var isActive = true
+  /// 首页双态（包 B）：推荐 = .home 面，关注 = .following moments 面。
+  var feedMode: FeedMode = .recommend
 
   var body: some View {
     NavigationStack(path: model.pathBinding(tab)) {
       Group {
         switch tab {
         case .home:
-          ZhihuFeedListView(
-            surface: .home, scrollToken: model.scrollTokens[.home] ?? 0
-          ) { post in model.paths[.home, default: []].append(post) }
+          ZStack {
+            ForEach(FeedMode.allCases, id: \.self) { mode in
+              // 当前态恒建（在其他平台切的双态切过来也要有实例）。
+              if model.visitedHomeModes.contains(mode) || mode == feedMode {
+                ZhihuFeedListView(
+                  surface: mode == .recommend ? .home : .following,
+                  scrollToken: model.scrollTokens[.home] ?? 0,
+                  isActive: mode == feedMode
+                ) { post in model.paths[.home, default: []].append(post) }
+                .opacity(mode == feedMode ? 1 : 0)
+                .allowsHitTesting(mode == feedMode)
+                .accessibilityHidden(mode != feedMode)
+              }
+            }
+          }
+          .onAppear { model.visitedHomeModes.insert(feedMode) }
+          .onChange(of: feedMode) { _, mode in
+            model.visitedHomeModes.insert(mode)
+          }
         case .following:
           ContentUnavailableView {
             Label("消息", systemImage: "bell.slash")
@@ -99,8 +119,14 @@ final class ZhihuFeedModel {
   private let adapter = ZhihuUnifiedAdapter()
   /// 正在展示启动缓存、尚未网络刷新：滑到底先 refresh 而非拿空 cursor 续拉。
   private var isShowingCache = false
-  /// 只有首页推荐流走启动缓存；热榜/发现照常刷新、不读写缓存。
-  private var cacheFeedName: String? { surface == .home ? "zhihu.home" : nil }
+  /// 首页双态走启动缓存且各自分键；热榜/发现照常刷新、不读写缓存。
+  private var cacheFeedName: String? {
+    switch surface {
+    case .home: return "zhihu.home"
+    case .following: return "zhihu.following"
+    case .discover, .hot: return nil
+    }
+  }
 
   init(surface: ZhihuFeedSurface) { self.surface = surface }
 
@@ -157,17 +183,21 @@ struct ZhihuFeedListView: View {
   let surface: ZhihuFeedSurface
   var scrollToken = 0
   var topPadding: CGFloat = 64
+  /// 双态保活时只有当前可见实例响应双击刷新。
+  var isActive = true
   let onOpen: (UnifiedPost) -> Void
   @State private var model: ZhihuFeedModel
   @State private var showingVerification = false
 
   init(
     surface: ZhihuFeedSurface, scrollToken: Int = 0, topPadding: CGFloat = 64,
+    isActive: Bool = true,
     onOpen: @escaping (UnifiedPost) -> Void
   ) {
     self.surface = surface
     self.scrollToken = scrollToken
     self.topPadding = topPadding
+    self.isActive = isActive
     self.onOpen = onOpen
     _model = State(initialValue: ZhihuFeedModel(surface: surface))
   }
@@ -218,7 +248,9 @@ struct ZhihuFeedListView: View {
           } else if model.hasLoaded, model.items.isEmpty, model.error == nil {
             ContentUnavailableView(
               "暂无内容", systemImage: "questionmark.bubble",
-              description: Text("下拉刷新试试"))
+              description: Text(surface == .following
+                ? "关注的人暂无新动态，下拉刷新试试（关注流需登录知乎）"
+                : "下拉刷新试试"))
               .padding(.top, 40)
           } else if model.hasLoaded, !model.hasMore, !model.items.isEmpty {
             Text("没有更多了").font(.footnote).foregroundStyle(.secondary).padding(.vertical, 12)
@@ -231,9 +263,12 @@ struct ZhihuFeedListView: View {
             .refreshable { await model.refresh() }
       .task { await model.loadIfNeeded() }
       .onChange(of: scrollToken) { _, _ in
-        // 双击首页 tab：滚顶 + 刷新（只有首页实例收到 scrollToken 变化）。
+        // 双击首页 tab：滚顶 + 刷新（双态保活只有当前可见实例响应）。
+        guard isActive else { return }
         withAnimation { proxy.scrollTo("zhihu-feed-top", anchor: .top) }
-        if surface == .home { Task { await model.refresh() } }
+        if surface == .home || surface == .following {
+          Task { await model.refresh() }
+        }
       }
       .sheet(isPresented: $showingVerification, onDismiss: {
         Task { await model.refresh() }

@@ -41,6 +41,12 @@ enum ShellPlatform: String, CaseIterable {
     case .x: return .primary
     }
   }
+
+  /// 顶栏胶囊 / 展开条目的双态标签：聚合推荐/聚合关注、
+  /// 微博推荐/关注、贴吧推荐/关注、知乎推荐/关注、X 推荐/关注。
+  func feedLabel(_ mode: FeedMode) -> String {
+    self == .x ? "X \(mode.label)" : rawValue + mode.label
+  }
 }
 
 // MARK: - 聚合混排流
@@ -48,6 +54,11 @@ enum ShellPlatform: String, CaseIterable {
 @MainActor
 @Observable
 final class AggregateFeedModel {
+  /// 双态各自一个实例保活（包 B）：推荐 = 贴吧 personalized +
+  /// 知乎 recommend + 微博暂沿用关注流（页内标注待接入）；
+  /// 关注 = 微博 friendstimeline + 知乎 moments + 贴吧暂占位
+  /// （逐吧聚合包 C）。聚合不含 X。
+  let mode: FeedMode
   private(set) var items: [UnifiedPost] = []
   private(set) var errors: [UnifiedPlatform: String] = [:]
   private(set) var isLoading = false
@@ -58,7 +69,23 @@ final class AggregateFeedModel {
   /// 正在展示启动缓存、尚未网络刷新：滑到底先 refresh 而非拿空 cursor 续拉。
   private var isShowingCache = false
   private var seq = 0
-  private let adapters = UnifiedAdapters.aggregate
+  private let adapters: [any UnifiedPlatformAdapter]
+
+  init(mode: FeedMode) {
+    self.mode = mode
+    adapters = UnifiedAdapters.aggregate(mode: mode)
+  }
+
+  /// 双态各自的启动缓存键，沿用缓存首屏语义。
+  private var cacheName: String { "aggregate.\(mode.rawValue)" }
+
+  /// 缺失数据源的如实标注（不编造）：推荐态微博、关注态贴吧。
+  var placeholderNotices: [String] {
+    switch mode {
+    case .recommend: return ["微博推荐待接入，暂显示微博关注流"]
+    case .following: return ["贴吧关注待接入（关注的吧动态后续接入），暂不显示贴吧"]
+    }
+  }
 
   var canLoadMore: Bool { adapters.contains { hasMore[$0.platform] == true } }
 
@@ -67,7 +94,10 @@ final class AggregateFeedModel {
     // 缓存优先（默认）：先展示上次混排顶部，不自动刷新；
     // 双击首页 tab（通知）/下拉/滑到底才刷。hasMore 先全置 true，
     // 免得缓存态误显「没有更多了」，loadMore 会拦截转 refresh。
-    if let cached = FeedCache.cachedIfCacheFirst("aggregate.home") {
+    // 推荐态兼容旧键 aggregate.home（双态前的混排即推荐构成）。
+    let cached = FeedCache.cachedIfCacheFirst(cacheName)
+      ?? (mode == .recommend ? FeedCache.cachedIfCacheFirst("aggregate.home") : nil)
+    if let cached {
       items = cached
       hasMore = Dictionary(uniqueKeysWithValues: adapters.map { ($0.platform, true) })
       hasLoaded = true
@@ -113,7 +143,7 @@ final class AggregateFeedModel {
     // 与当前展示一致地缺该平台）；全失败则保留旧缓存展示、不覆盖。
     if !collected.isEmpty {
       isShowingCache = false
-      FeedCache.save("aggregate.home", items)
+      FeedCache.save(cacheName, items)
     }
   }
 
@@ -179,15 +209,35 @@ final class AggregateFeedModel {
 }
 
 struct AggregateFeedView: View {
+  let mode: FeedMode
+  /// 当前双态是否可见（隐藏保活实例不响应双击刷新通知）。
+  var isActive = true
   let onOpen: (UnifiedPost) -> Void
-  @State private var model = AggregateFeedModel()
+  @State private var model: AggregateFeedModel
   @State private var showingZhihuVerification = false
+
+  init(mode: FeedMode, isActive: Bool = true, onOpen: @escaping (UnifiedPost) -> Void) {
+    self.mode = mode
+    self.isActive = isActive
+    self.onOpen = onOpen
+    _model = State(initialValue: AggregateFeedModel(mode: mode))
+  }
 
   var body: some View {
     ScrollViewReader { proxy in
     ScrollView {
       LazyVStack(spacing: 12) {
         Color.clear.frame(height: 0).id("aggregate-feed-top")
+        ForEach(model.placeholderNotices, id: \.self) { notice in
+          HStack(spacing: 8) {
+            Image(systemName: "info.circle")
+            Text(notice).font(.footnote)
+            Spacer()
+          }
+          .foregroundStyle(.secondary)
+          .padding(12)
+          .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        }
         ForEach(Array(model.errors.keys), id: \.self) { source in
           HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle")
@@ -221,7 +271,9 @@ struct AggregateFeedView: View {
         } else if model.hasLoaded, model.items.isEmpty {
           ContentUnavailableView(
             "暂无聚合内容", systemImage: "square.stack.3d.up",
-            description: Text("登录微博、贴吧、知乎后，这里会混排三平台信息流"))
+            description: Text(mode == .following
+              ? "登录微博、知乎后，这里会混排关注流（知乎关注流需登录）"
+              : "登录微博、贴吧、知乎后，这里会混排三平台信息流"))
             .padding(.top, 60)
         } else if model.hasLoaded, !model.canLoadMore, !model.items.isEmpty {
           Text("没有更多了").font(.footnote).foregroundStyle(.secondary).padding(.vertical, 12)
@@ -235,7 +287,9 @@ struct AggregateFeedView: View {
     .refreshable { await model.refresh() }
     .task { await model.loadIfNeeded() }
     // 双击首页 tab（壳层发通知，聚合页无 scrollToken）：滚顶 + 刷新。
+    // 双态保活两实例都收到通知，只有当前可见态响应。
     .onReceive(NotificationCenter.default.publisher(for: .shellHomeReselectRefresh)) { _ in
+      guard isActive else { return }
       withAnimation { proxy.scrollTo("aggregate-feed-top", anchor: .top) }
       Task { await model.refresh() }
     }

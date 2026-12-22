@@ -239,11 +239,46 @@ func parseXEntries(_ instructions: [JSON], previousCursor: String?) -> Paged<XPo
         nextCursor: cursor == previousCursor || cursor?.isEmpty == true ? nil : cursor)
 }
 
+/// queryId 自愈结果的持久化（包 B）：operation 名 → 配置 JSON 文本。
+/// 只在 404/422 兜底成功后写入，启动时读入优先于打包快照。
+final class XHealedSpecStore: @unchecked Sendable {
+    private let lock = NSLock()
+    private var specs: [String: JSON] = [:]
+    private let defaultsKey = "x.healedOperationSpecs.v1"
+
+    init() {
+        if let saved = UserDefaults.standard.dictionary(forKey: defaultsKey)
+            as? [String: String]
+        {
+            for (operation, text) in saved {
+                if let parsed = JSON.parse(text), parsed["queryId"]?.string != nil {
+                    specs[operation] = parsed
+                }
+            }
+        }
+    }
+
+    func spec(for operation: String) -> JSON? {
+        lock.lock()
+        defer { lock.unlock() }
+        return specs[operation]
+    }
+
+    func save(_ spec: JSON, for operation: String) {
+        lock.lock()
+        specs[operation] = spec
+        let snapshot = specs.mapValues(\.text)
+        lock.unlock()
+        UserDefaults.standard.set(snapshot, forKey: defaultsKey)
+    }
+}
+
 /// The web client's public protocol; no developer API key or aggregation server is involved.
 final class XWebAPI: Sendable {
     private let session: URLSession
     private let spec: JSON
     private let throttle: RequestThrottle
+    private let healedSpecs = XHealedSpecStore()
     init(
         spec: JSON, throttle: RequestThrottle = RequestThrottle(),
         configuration: URLSessionConfiguration = .ephemeral
@@ -280,22 +315,39 @@ final class XWebAPI: Sendable {
         return StoredSession(
             account: Account(uid: uid, screenName: name), cookies: ["x.com": cookies])
     }
+    /// 首页时间线：forYou=false 关注（HomeLatestTimeline，
+    /// chronological），forYou=true 为你（HomeTimeline，包 B）。
+    /// 两者同鉴权、同响应结构，parseXTimeline 复用（promoted 已过滤）。
+    /// HomeTimeline variables 取 fa0311/twitter-openapi placeholder
+    /// 录制值（count/includePromotedContent/requestContext/
+    /// seenTweetIds/withCommunity），features/fieldToggles 在
+    /// x-web.json 同源录制；queryId 轮换由 query() 自愈兜底。
     func timeline(
-        _ stored: StoredSession, cursor: String?,
+        _ stored: StoredSession, cursor: String?, forYou: Bool = false,
         onCookies: (@Sendable (Cookies) async -> Void)? = nil
     ) async throws -> Paged<XPost> {
         var cookies = stored.cookies["x.com"] ?? [:]
-        var variables: [String: JSON] = [
-            "count": .int(20), "includePromotedContent": .bool(true),
-            "latestControlAvailable": .bool(true), "withCommunity": .bool(true),
-            "enableRanking": .bool(false),
-            "requestContext": .string(cursor == nil ? "launch" : "scroll"),
-            "seenTweetIds": .array([]),
-        ]
+        var variables: [String: JSON]
+        if forYou {
+            variables = [
+                "count": .int(20), "includePromotedContent": .bool(true),
+                "requestContext": .string(cursor == nil ? "launch" : "scroll"),
+                "seenTweetIds": .array([]), "withCommunity": .bool(true),
+            ]
+        } else {
+            variables = [
+                "count": .int(20), "includePromotedContent": .bool(true),
+                "latestControlAvailable": .bool(true), "withCommunity": .bool(true),
+                "enableRanking": .bool(false),
+                "requestContext": .string(cursor == nil ? "launch" : "scroll"),
+                "seenTweetIds": .array([]),
+            ]
+        }
         if let cursor { variables["cursor"] = .string(cursor) }
         do {
             let result = try await query(
-                "HomeLatestTimeline", variables: .object(variables), cookies: &cookies)
+                forYou ? "HomeTimeline" : "HomeLatestTimeline",
+                variables: .object(variables), cookies: &cookies)
             if cookies != stored.cookies["x.com"] { await onCookies?(["x.com": cookies]) }
             return try parseXTimeline(result, previousCursor: cursor)
         } catch {
@@ -586,13 +638,42 @@ final class XWebAPI: Sendable {
         }
     }
 
+    /// GraphQL 查询入口，带 queryId 自愈（包 B）：打包的 x-web.json
+    /// queryId 约 2–4 周轮换，请求遇 404/422（operation 已失效）
+    /// 时拉 fa0311/twitter-openapi placeholder.json（社区录制的
+    /// 真实前端请求）更新该 operation 的 queryId/features/
+    /// fieldToggles 并重试一次。仅兜底：启动不拉、不覆盖，
+    /// 平时零额外请求；全部 operation 共用此机制。拉取失败或
+    /// 录制值与当前相同则如实抛原错，不拖累其他平台/操作。
+    /// 自愈结果持久化，下次启动直接用新值（仍只在失效时再更新）。
     private func query(
         _ operation: String, variables: JSON, cookies: inout [String: String], write: Bool = false,
         isCurrent: @Sendable @escaping () async -> Bool = { true }
     ) async throws
         -> JSON
     {
-        guard let operationSpec = spec["operations"]?[operation],
+        do {
+            return try await queryOnce(
+                operation, variables: variables, cookies: &cookies,
+                write: write, isCurrent: isCurrent)
+        } catch let error as WeiboError {
+            guard case .api(_, let status) = error, status == 404 || status == 422,
+                let healed = await refreshOperationSpec(operation)
+            else { throw error }
+            return try await queryOnce(
+                operation, variables: variables, cookies: &cookies,
+                write: write, isCurrent: isCurrent, specOverride: healed)
+        }
+    }
+
+    private func queryOnce(
+        _ operation: String, variables: JSON, cookies: inout [String: String], write: Bool = false,
+        isCurrent: @Sendable @escaping () async -> Bool = { true },
+        specOverride: JSON? = nil
+    ) async throws
+        -> JSON
+    {
+        guard let operationSpec = specOverride ?? effectiveSpec(operation),
             let queryID = operationSpec["queryId"]?.string
         else { throw WeiboError.api("X 接口配置不可用") }
         var url = URLComponents(string: "https://api.x.com/graphql/\(queryID)/\(operation)")!
@@ -634,6 +715,42 @@ final class XWebAPI: Sendable {
         }
         return json
     }
+
+    /// 当前生效的 operation 配置：自愈持久化值优先，否则打包快照。
+    private func effectiveSpec(_ operation: String) -> JSON? {
+        healedSpecs.spec(for: operation) ?? spec["operations"]?[operation]
+    }
+
+    /// 拉 placeholder.json 更新单个 operation。只取 queryId/
+    /// features/fieldToggles 并与当前配置合并（录制缺 features
+    /// 时保留旧 features）；queryId 与当前相同视为无更新返回 nil，
+    /// 避免无意义重试（写操作尤其）。请求不带任何账号凭据。
+    private func refreshOperationSpec(_ operation: String) async -> JSON? {
+        let url = URL(
+            string:
+                "https://raw.githubusercontent.com/fa0311/twitter-openapi/refs/heads/main/src/config/placeholder.json"
+        )!
+        var request = URLRequest(url: url, timeoutInterval: 15)
+        request.setValue(browserUserAgent, forHTTPHeaderField: "User-Agent")
+        guard let (data, response) = try? await session.data(for: request),
+            let http = response as? HTTPURLResponse, http.statusCode == 200,
+            let entry = JSON.parse(data)?[operation],
+            let queryID = entry["queryId"]?.string, !queryID.isEmpty
+        else { return nil }
+        var merged = effectiveSpec(operation)?.object ?? [:]
+        guard merged["queryId"]?.string != queryID else { return nil }
+        merged["queryId"] = .string(queryID)
+        if let features = entry["features"], features.isObject {
+            merged["features"] = features
+        }
+        if let toggles = entry["fieldToggles"], toggles.isObject {
+            merged["fieldToggles"] = toggles
+        }
+        let healed = JSON.object(merged)
+        healedSpecs.save(healed, for: operation)
+        return healed
+    }
+
     private func get(
         _ url: URL, cookies: inout [String: String], api: Bool, body: String? = nil,
         isCurrent: @Sendable @escaping () async -> Bool = { true }, contentType: String = "application/json"

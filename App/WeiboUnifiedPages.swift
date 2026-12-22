@@ -50,13 +50,19 @@ struct WeiboUnifiedTabView: View {
   let tab: ShellTab
   /// 当前平台+页签是否激活（隐藏变体不报详情状态）。
   var isActive = true
+  /// 首页双态（包 B）：关注 = friendstimeline 真流；推荐
+  /// hottimeline 包 C 才接，本包暂沿用关注流并页内标注。
+  var feedMode: FeedMode = .recommend
 
   var body: some View {
     NavigationStack(path: model.pathBinding(tab)) {
       Group {
         switch tab {
         case .home:
-          WeiboFeedListView(scrollToken: model.scrollTokens[.home] ?? 0) { post in
+          WeiboFeedListView(
+            scrollToken: model.scrollTokens[.home] ?? 0,
+            showsRecommendPlaceholder: feedMode == .recommend
+          ) { post in
             model.paths[.home, default: []].append(post)
           }
         case .following:
@@ -177,6 +183,8 @@ final class WeiboFeedModel {
 
 struct WeiboFeedListView: View {
   var scrollToken = 0
+  /// 推荐态占位标注（包 B）：内容暂为关注流，不冒充推荐。
+  var showsRecommendPlaceholder = false
   let onOpen: (UnifiedPost) -> Void
   @State private var model = WeiboFeedModel()
 
@@ -185,6 +193,16 @@ struct WeiboFeedListView: View {
       ScrollView {
         LazyVStack(spacing: 12) {
           Color.clear.frame(height: 0).id("weibo-feed-top")
+          if showsRecommendPlaceholder {
+            HStack(spacing: 8) {
+              Image(systemName: "info.circle")
+              Text("微博推荐待接入，暂显示关注流").font(.footnote)
+              Spacer()
+            }
+            .foregroundStyle(.secondary)
+            .padding(12)
+            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+          }
           if let error = model.error {
             HStack(spacing: 8) {
               Image(systemName: "exclamationmark.triangle")

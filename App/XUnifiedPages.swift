@@ -1,10 +1,11 @@
 // X 统一页（统一架构第 7 步：X 拆）。
 //
-// 首页关注时间线 / 详情（祖先链+引用帖+回复串）/ 作者主页全部走
+// 首页双态时间线 / 详情（祖先链+引用帖+回复串）/ 作者主页全部走
 // 统一模型 + 统一卡片 + 统一详情控件；模块只提供内容接口 DTO 与
 // 登录/账号宿主，原生 UI 退出 X 用户路径（文件保留待收尾）。
-// 接口实况：时间线只有 HomeLatestTimeline（关注），无「为你」；
-// 通知/私信/关注话题/收藏无接口，关注页如实占位，不借微博会话。
+// 接口实况（包 B）：推荐 = 为你 HomeTimeline、关注 =
+// HomeLatestTimeline，均真接口；通知/私信/关注话题/收藏无接口，
+// 关注页如实占位，不借微博会话。聚合不含 X，双态只在 X 独立页。
 // 敏感媒体接统一设置全局开关 + 逐条点显（卡片与详情同语义）。
 // 用户纯看不发言：阅读优先，回复/引用入口不做（点赞/转发保留）。
 import AVKit
@@ -17,6 +18,8 @@ final class XUnifiedModel {
   /// 每页签独立导航栈；登录/发帖 sheet 由壳层统一呈现。
   var paths: [ShellTab: [UnifiedPost]] = [:]
   var scrollTokens: [ShellTab: Int] = [:]
+  /// 首页双态已访问集合（包 B）：首次切到才建实例，之后保活显隐。
+  var visitedHomeModes: Set<FeedMode> = [.recommend]
   var showingLogin = false
   var showingCompose = false
 
@@ -43,12 +46,13 @@ final class XUnifiedModel {
 }
 
 /// X 每页签根（原生 TabView 的一个页签内容）。
-/// 首页=关注时间线；我的=账号管理（未登录直达登录）；关注/搜索
-/// 强制统合不走这里，仅为保活结构完整保留占位分支。
+/// 首页双态（推荐=为你/关注）；我的=账号管理（未登录直达登录）；
+/// 关注/搜索强制统合不走这里，仅为保活结构完整保留占位分支。
 struct XUnifiedTabView: View {
   let model: XUnifiedModel
   let tab: ShellTab
   var isActive = true
+  var feedMode: FeedMode = .recommend
   var onDetailVisibilityChanged: (Bool) -> Void = { _ in }
 
   var body: some View {
@@ -56,8 +60,25 @@ struct XUnifiedTabView: View {
       Group {
         switch tab {
         case .home:
-          XFeedListView(scrollToken: model.scrollTokens[.home] ?? 0) { post in
-            model.paths[.home, default: []].append(post)
+          ZStack {
+            ForEach(FeedMode.allCases, id: \.self) { mode in
+              if model.visitedHomeModes.contains(mode) || mode == feedMode {
+                XFeedListView(
+                  mode: mode,
+                  scrollToken: model.scrollTokens[.home] ?? 0,
+                  isActive: mode == feedMode
+                ) { post in
+                  model.paths[.home, default: []].append(post)
+                }
+                .opacity(mode == feedMode ? 1 : 0)
+                .allowsHitTesting(mode == feedMode)
+                .accessibilityHidden(mode != feedMode)
+              }
+            }
+          }
+          .onAppear { model.visitedHomeModes.insert(feedMode) }
+          .onChange(of: feedMode) { _, mode in
+            model.visitedHomeModes.insert(mode)
           }
         case .mine:
           if WeiboEntry.isXLoggedIn {
@@ -67,7 +88,7 @@ struct XUnifiedTabView: View {
             ContentUnavailableView {
               Label("未登录 X", systemImage: "person.crop.circle.badge.questionmark")
             } description: {
-              Text("登录后可看关注时间线。X 需梯子，聚合流不含 X。")
+              Text("登录后可看为你与关注时间线。X 需梯子，聚合流不含 X。")
             } actions: {
               Button("登录 X") { model.showingLogin = true }
                 .buttonStyle(.glassProminent)
@@ -107,11 +128,12 @@ struct XUnifiedTabView: View {
   }
 }
 
-// MARK: - 首页关注时间线
+// MARK: - 首页双态时间线（推荐=为你 / 关注）
 
 @MainActor
 @Observable
 final class XFeedModel {
+  let mode: FeedMode
   private(set) var items: [UnifiedPost] = []
   private(set) var error: String?
   private(set) var isLoading = false
@@ -122,10 +144,22 @@ final class XFeedModel {
   /// 正在展示启动缓存、尚未网络刷新：滑到底先 refresh 而非拿空 cursor 续拉。
   private var isShowingCache = false
 
+  init(mode: FeedMode) { self.mode = mode }
+
+  /// 双态各自缓存键；关注沿用旧键 x.home（双态前即关注流）。
+  private var cacheName: String { mode == .recommend ? "x.forYou" : "x.home" }
+
+  private func fetchPage(cursor: String?) async throws -> UnifiedPage {
+    if mode == .recommend {
+      return try await adapter.forYouPage(cursor: cursor)
+    }
+    return try await adapter.page(cursor: cursor)
+  }
+
   func loadIfNeeded() async {
     guard !hasLoaded else { return }
     // 缓存优先（默认）：先展示上次顶部，不自动刷新；双击 tab/下拉/滑到底才刷。
-    if let cached = FeedCache.cachedIfCacheFirst("x.home") {
+    if let cached = FeedCache.cachedIfCacheFirst(cacheName) {
       items = cached
       hasLoaded = true
       isShowingCache = true
@@ -139,13 +173,13 @@ final class XFeedModel {
     isLoading = true
     defer { isLoading = false; hasLoaded = true }
     do {
-      let page = try await adapter.page(cursor: nil)
+      let page = try await fetchPage(cursor: nil)
       items = page.items
       cursor = page.nextCursor
       hasMore = page.hasMore
       error = nil
       isShowingCache = false
-      FeedCache.save("x.home", items)
+      FeedCache.save(cacheName, items)
     } catch {
       self.error = error.localizedDescription
     }
@@ -158,7 +192,7 @@ final class XFeedModel {
     isLoading = true
     defer { isLoading = false }
     do {
-      let page = try await adapter.page(cursor: cursor)
+      let page = try await fetchPage(cursor: cursor)
       var seen = Set(items.map(\.id.key))
       items += page.items.filter { seen.insert($0.id.key).inserted }
       cursor = page.nextCursor
@@ -172,9 +206,23 @@ final class XFeedModel {
 }
 
 struct XFeedListView: View {
+  let mode: FeedMode
   var scrollToken = 0
+  /// 双态保活时只有当前可见实例响应双击刷新。
+  var isActive = true
   let onOpen: (UnifiedPost) -> Void
-  @State private var model = XFeedModel()
+  @State private var model: XFeedModel
+
+  init(
+    mode: FeedMode, scrollToken: Int = 0, isActive: Bool = true,
+    onOpen: @escaping (UnifiedPost) -> Void
+  ) {
+    self.mode = mode
+    self.scrollToken = scrollToken
+    self.isActive = isActive
+    self.onOpen = onOpen
+    _model = State(initialValue: XFeedModel(mode: mode))
+  }
 
   var body: some View {
     ScrollViewReader { proxy in
@@ -182,8 +230,8 @@ struct XFeedListView: View {
         LazyVStack(spacing: 12) {
           Color.clear.frame(height: 0).id("x-feed-top")
           HStack {
-            Text("关注").font(.headline)
-            Text("HomeLatestTimeline · 无「为你」接口")
+            Text(mode == .recommend ? "为你" : "关注").font(.headline)
+            Text(mode == .recommend ? "HomeTimeline" : "HomeLatestTimeline")
               .font(.caption).foregroundStyle(.secondary)
             Spacer()
           }
@@ -225,7 +273,8 @@ struct XFeedListView: View {
       .refreshable { await model.refresh() }
       .task { await model.loadIfNeeded() }
       .onChange(of: scrollToken) { _, _ in
-        // 双击首页 tab：滚顶 + 刷新（缓存优先时这也是手动刷新入口之一）。
+        // 双击首页 tab：滚顶 + 刷新（双态保活只有当前可见实例响应）。
+        guard isActive else { return }
         withAnimation { proxy.scrollTo("x-feed-top", anchor: .top) }
         Task { await model.refresh() }
       }

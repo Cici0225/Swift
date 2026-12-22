@@ -12,7 +12,7 @@ extension ZhihuEntry {
         await AccountStore.shared.refreshProfile()
     }
 
-    // MARK: Feed 面（首页推荐单流 / 发现精选 / 热榜）
+    // MARK: Feed 面（首页推荐单流 / 关注流 / 发现精选 / 热榜）
 
     /// 与聚合分页同语义：cursor nil 刷新，非 nil 只返回新增条目。
     /// 各面 loader 独立长持，互不干扰分页状态。
@@ -20,6 +20,12 @@ extension ZhihuEntry {
         surface: ZhihuFeedSurface, cursor: String?
     ) async throws -> ZhihuAggregatePage {
         await primeIfNeeded()
+        // 关注流必须登录（z_c0）：未登录如实抛错占位，
+        // 不用游客 moments_v3 冒充个人关注流（调研 2026-12-22）。
+        if surface == .following, !AccountStore.shared.isLoggedIn {
+            throw ZhihuError(
+                message: "请先登录知乎，登录后可看关注流", statusCode: 401)
+        }
         let loader = surfaceLoaders[surface.rawValue] ?? makeSurfaceLoader(surface)
         surfaceLoaders[surface.rawValue] = loader
         return try await page(from: loader, cursor: cursor)
@@ -40,6 +46,22 @@ extension ZhihuEntry {
                         options: .init(quality: true))
                 },
                 willLoad: { await LastReadReporter.shared.touch($0) })
+        case .following:
+            // 关注流（包 B）：GET www.zhihu.com/api/v3/moments，
+            // paging.next 分页、is_end 停（PagedLoader 既有机制）；
+            // 不带 include，条目 moments_feed 由 FeedParser 既有
+            // 分支解析（target + moment_desc 来源说明进统一卡片）。
+            // 关注内容不做质量过滤（动作人未必是作者），屏蔽词/
+            // 屏蔽用户/盐选过滤保留。签名 x-zse-93/96 走网页身份。
+            return PagedLoader<FeedItem>(
+                initialURL: {
+                    "https://www.zhihu.com/api/v3/moments?limit=10&desktop=true"
+                },
+                parse: { json in
+                    ContentFilter.apply(
+                        FeedParser.items(from: json["data"].array),
+                        options: .init(quality: false))
+                })
         case .discover:
             // 发现精选：官方安卓 App 身份请求同一推荐地址（原搜索页发现分段）。
             let source = RecommendationSource.android
@@ -76,7 +98,9 @@ extension ZhihuEntry {
         }
         if let error = loader.error {
             recordVerificationURL(error.verificationURL)
-            if error.verificationURL == nil {
+            // 40352 风控走 verificationURL 分流（壳层去验证横幅）；
+            // 401 未登录/失效补游客 Cookie 无用，直接抛错占位。
+            if error.verificationURL == nil, error.statusCode != 401 {
                 try? await Task.sleep(for: .seconds(1.5))
                 await ZhihuClient.shared.ensureGuestCookies()
                 if isRefresh { await loader.refresh() } else { await loader.loadMore() }

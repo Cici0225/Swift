@@ -16,6 +16,17 @@ enum UnifiedPlatform: String, CaseIterable, Hashable, Sendable, Codable {
   case x = "X"
 }
 
+/// 首页双态（包 B，2026-12-22 用户想法）：推荐 / 关注。
+/// 顶栏胶囊与展开条目标签带双态，首页根页左滑切关注、右滑回推荐；
+/// 各平台双态数据源见 UnifiedAdapters.aggregate(mode:) 与各独立页。
+/// 聚合不含 X，X 双态只在 X 独立页。
+enum FeedMode: String, CaseIterable, Hashable, Sendable {
+  case recommend
+  case following
+
+  var label: String { self == .recommend ? "推荐" : "关注" }
+}
+
 struct UnifiedPostID: Hashable, Sendable, Codable {
   let platform: UnifiedPlatform
   let rawID: String

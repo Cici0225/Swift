@@ -38,6 +38,11 @@ final class ShellModel {
   var platform: ShellPlatform = .aggregate
   var tab: ShellTab = .home
   var platformOverride = false
+  /// 首页双态（包 B）：默认推荐，根页左滑切关注、右滑回推荐；
+  /// 顶栏胶囊与展开条目标签带双态。聚合不含 X。
+  var feedMode: FeedMode = .recommend
+  /// 聚合双态已访问集合：首次切到才建实例，之后保活显隐。
+  var visitedAggregateModes: Set<FeedMode> = [.recommend]
   /// 各平台是否停在详情页（详情时收起顶栏与原生底栏）。
   var detailVisible: [ShellPlatform: Bool] = [:]
   /// 微博通知未读总数（「消息」角标；贴吧/知乎无未读计数接口，
@@ -136,6 +141,20 @@ final class ShellModel {
     platformOverride = false
     markCreated()
     applySelection()
+  }
+
+  func switchFeedMode(_ next: FeedMode) {
+    guard next != feedMode else { return }
+    feedMode = next
+    visitedAggregateModes.insert(next)
+    markCreated()
+  }
+
+  /// 首页根页横滑切双态（手势探针回调）：仅首页根页生效，
+  /// 详情页边缘返回优先（探针在详情时禁用，此处再守一层）。
+  func handleHomeSwipe(left: Bool) {
+    guard tab == .home, !platformOverride, !homeDetailVisible else { return }
+    switchFeedMode(left ? .following : .recommend)
   }
 
   func selectTab(_ next: ShellTab) {
@@ -480,6 +499,7 @@ struct ShellRootView: View {
     .animation(.snappy(duration: 0.25), value: model.chromeHidden)
     .onChange(of: model.tab) { _, _ in tabBarExpandedOverride = false }
     .onChange(of: model.platform) { _, _ in tabBarExpandedOverride = false }
+    .onChange(of: model.feedMode) { _, _ in tabBarExpandedOverride = false }
     .onChange(of: model.tiebaController.selected) { _, _ in
       model.syncFromTiebaSelection()
     }
@@ -579,8 +599,18 @@ struct ShellRootView: View {
     .background {
       TabBarMinimizeProbe(
         isActive: model.tab == tab,
-        identity: "\(tab.rawValue)-\(model.platform.rawValue)-\(model.platformOverride)",
+        identity: "\(tab.rawValue)-\(model.platform.rawValue)-\(model.platformOverride)-\(model.feedMode.rawValue)",
         expandedOverride: $tabBarExpandedOverride)
+    }
+    .background {
+      // 双态横滑探针只挂首页页签；详情/非首页禁用，
+      // 系统 pop 与底栏拖动不受影响（见 FeedModeSwipeProbe）。
+      if tab == .home {
+        FeedModeSwipeProbe(
+          isEnabled: model.tab == .home && !model.platformOverride
+            && !model.homeDetailVisible,
+          onSwipe: { left in model.handleHomeSwipe(left: left) })
+      }
     }
     // 底栏显隐按页签自身状态声明（见 ShellModel.tabBarHidden）：
     // 非选中页签恒 .visible，绝不让首页的隐藏声明泄漏到其他页签；
@@ -605,7 +635,19 @@ struct ShellRootView: View {
         NavigationStack(path: Binding(
           get: { model.aggregatePath }, set: { model.aggregatePath = $0 })
         ) {
-          AggregateFeedView { post in model.aggregatePath.append(post) }
+          // 双态保活：推荐/关注各一实例，首次切到才建、之后显隐。
+          ZStack {
+            ForEach(FeedMode.allCases, id: \.self) { mode in
+              if model.visitedAggregateModes.contains(mode) || mode == model.feedMode {
+                AggregateFeedView(mode: mode, isActive: mode == model.feedMode) { post in
+                  model.aggregatePath.append(post)
+                }
+                .opacity(mode == model.feedMode ? 1 : 0)
+                .allowsHitTesting(mode == model.feedMode)
+                .accessibilityHidden(mode != model.feedMode)
+              }
+            }
+          }
             .toolbar(.hidden, for: .navigationBar)
             // 根页内层显式 .visible：详情 destination 的 .hidden 是
             // pushed 页级声明，pop 回根页时以此恢复底栏，不依赖
@@ -636,20 +678,44 @@ struct ShellRootView: View {
     case .zhihu:
       ZhihuUnifiedTabView(
         controller: model.zhihuController, model: model.zhihuModel, tab: tab,
-        isActive: isVisible(platform, tab: tab))
+        isActive: isVisible(platform, tab: tab), feedMode: model.feedMode)
     case .weibo:
       WeiboUnifiedTabView(
         controller: model.weiboController, model: model.weiboModel, tab: tab,
-        isActive: isVisible(platform, tab: tab))
+        isActive: isVisible(platform, tab: tab), feedMode: model.feedMode)
     case .x:
       XUnifiedTabView(
         model: model.xModel, tab: tab,
-        isActive: isVisible(platform, tab: tab),
+        isActive: isVisible(platform, tab: tab), feedMode: model.feedMode,
         onDetailVisibilityChanged: { model.detailVisible[.x] = $0 })
     case .tieba:
-      HostedViewController(
-        viewController: model.rootViewController(
-          for: ShellContentKey(platform: platform, tab: tab)))
+      if tab == .home {
+        // 贴吧双态（包 B）：推荐 = 托管首页 personalized；
+        // 关注（关注的吧动态）逐吧聚合包 C，本包如实占位，
+        // 托管 VC 保活在占位之下，切回推荐滚动位置不丢。
+        ZStack {
+          HostedViewController(
+            viewController: model.rootViewController(
+              for: ShellContentKey(platform: platform, tab: tab)))
+            .opacity(model.feedMode == .recommend ? 1 : 0)
+            .allowsHitTesting(model.feedMode == .recommend)
+            .accessibilityHidden(model.feedMode != .recommend)
+          if model.feedMode == .following {
+            ContentUnavailableView {
+              Label("贴吧关注待接入", systemImage: "text.bubble")
+            } description: {
+              Text("关注的吧动态后续接入；当前可右滑回贴吧推荐，或在关注页看关注的吧列表。")
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.top, 52)
+            .background(Color(.systemBackground))
+          }
+        }
+      } else {
+        HostedViewController(
+          viewController: model.rootViewController(
+            for: ShellContentKey(platform: platform, tab: tab)))
+      }
     }
   }
 
@@ -670,6 +736,9 @@ struct ShellRootView: View {
     .allowsHitTesting(!model.chromeHidden)
   }
 
+  /// 顶栏胶囊双态（包 B）：聚合推荐/聚合关注等，默认推荐；
+  /// 点击展开条目不变（聚合/微博/贴吧/知乎/X），标签带双态。
+  /// 双态切换靠首页根页横滑（FeedModeSwipeProbe）。
   private var platformMenu: some View {
     Menu {
       ForEach(ShellPlatform.allCases, id: \.self) { candidate in
@@ -677,9 +746,9 @@ struct ShellRootView: View {
           model.switchPlatform(candidate)
         } label: {
           if candidate == model.platform {
-            Label(candidate.rawValue, systemImage: "checkmark")
+            Label(candidate.feedLabel(model.feedMode), systemImage: "checkmark")
           } else {
-            Label(candidate.rawValue, systemImage: candidate.icon)
+            Label(candidate.feedLabel(model.feedMode), systemImage: candidate.icon)
           }
         }
       }
@@ -687,7 +756,7 @@ struct ShellRootView: View {
       HStack(spacing: 5) {
         Image(systemName: model.platform.icon)
           .font(.subheadline.weight(.semibold))
-        Text(model.platform.rawValue)
+        Text(model.platform.feedLabel(model.feedMode))
           .font(.subheadline.weight(.semibold))
         Image(systemName: "chevron.down")
           .font(.caption2.weight(.bold))
@@ -698,7 +767,8 @@ struct ShellRootView: View {
       .frame(height: 40)
       .glassEffect(.regular.interactive(), in: .capsule)
     }
-    .accessibilityLabel("切换平台，当前\(model.platform.rawValue)")
+    .accessibilityLabel(
+      "切换平台，当前\(model.platform.feedLabel(model.feedMode))，左滑切关注右滑回推荐")
   }
 
   /// 右上 +：发布（按当前平台接现有入口）与添加平台。

@@ -92,7 +92,14 @@ struct TiebaUnifiedAdapter: UnifiedPlatformAdapter {
 
 struct ZhihuUnifiedAdapter: UnifiedPlatformAdapter {
   let platform: UnifiedPlatform = .zhihu
+  /// 聚合双态（包 B）：nil = 推荐（aggregatePage，与双态前一致）；
+  /// .following = 知乎关注流 moments（须登录，未登录抛错占位）。
+  var aggregateSurface: ZhihuFeedSurface? = nil
+
   func page(cursor: String?) async throws -> UnifiedPage {
+    if aggregateSurface == .following {
+      return try await feedPage(surface: .following, cursor: cursor)
+    }
     let page = try await ZhihuEntry.aggregatePage(cursor: cursor)
     return UnifiedPage(
       items: page.items.map(Self.post(from:)),
@@ -124,8 +131,17 @@ struct ZhihuUnifiedAdapter: UnifiedPlatformAdapter {
 /// 统一搜索 scopes 的 X 筛选位。
 struct XUnifiedAdapter: UnifiedPlatformAdapter {
   let platform: UnifiedPlatform = .x
+  /// 关注时间线（HomeLatestTimeline）。
   func page(cursor: String?) async throws -> UnifiedPage {
     let page = try await WeiboEntry.xHomePage(cursor: cursor)
+    return UnifiedPage(
+      items: page.items.map(Self.post(from:)),
+      nextCursor: page.nextCursor, hasMore: page.hasMore)
+  }
+
+  /// 为你（HomeTimeline，包 B 真接口；queryId 自愈在模块层）。
+  func forYouPage(cursor: String?) async throws -> UnifiedPage {
+    let page = try await WeiboEntry.xForYouPage(cursor: cursor)
     return UnifiedPage(
       items: page.items.map(Self.post(from:)),
       nextCursor: page.nextCursor, hasMore: page.hasMore)
@@ -204,10 +220,22 @@ struct XUnifiedAdapter: UnifiedPlatformAdapter {
 }
 
 /// 聚合混排的适配器集合（微博/贴吧/知乎，不含 X）。
+/// 双态数据源（包 B）：推荐 = 贴吧 personalized + 知乎 recommend +
+/// 微博暂沿用关注流（hottimeline 包 C，页内标注）；关注 = 微博
+/// friendstimeline + 知乎 moments，贴吧逐吧聚合包 C 暂不入混排
+/// （页内标注占位，不编造）。
 enum UnifiedAdapters {
-  static let aggregate: [any UnifiedPlatformAdapter] = [
-    WeiboUnifiedAdapter(), TiebaUnifiedAdapter(), ZhihuUnifiedAdapter(),
-  ]
+  static func aggregate(mode: FeedMode) -> [any UnifiedPlatformAdapter] {
+    switch mode {
+    case .recommend:
+      return [WeiboUnifiedAdapter(), TiebaUnifiedAdapter(), ZhihuUnifiedAdapter()]
+    case .following:
+      return [
+        WeiboUnifiedAdapter(),
+        ZhihuUnifiedAdapter(aggregateSurface: .following),
+      ]
+    }
+  }
 }
 
 // MARK: - 知乎独立页适配（统一架构第 2 步）

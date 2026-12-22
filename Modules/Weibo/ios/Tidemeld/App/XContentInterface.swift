@@ -10,8 +10,8 @@ import UIKit
 // 不碰微博 session/api（解耦预留落地）。
 //
 // 接口实况（不编造）：
-// - 时间线只有 HomeLatestTimeline（关注 chronological），无「为你」
-//   HomeTimeline operation 在 x-web.json 观测配置里。
+// - 时间线双态（包 B）：关注 HomeLatestTimeline（chronological）+
+//   为你 HomeTimeline（x-web.json 录制值，queryId 404/422 自愈）。
 // - 通知/私信/关注话题/收藏（bookmark）均无接口：壳层如实占位，
 //   绝不借微博会话顶替（第 6 步错接在此根除）。
 // - 搜索/趋势走 1.1 REST（见 XWebAPI.search/trends 注释）。
@@ -173,6 +173,19 @@ extension WeiboEntry {
         try await xRead { account, api in
             let page = try await api.timeline(
                 account.session, cursor: cursor, onCookies: xCookies(account))
+            return XPostPage(
+                items: page.items.map { dto(of: $0, owner: account.id) },
+                nextCursor: page.nextCursor, hasMore: page.nextCursor != nil)
+        }
+    }
+
+    /// 为你时间线一页（HomeTimeline，包 B；失败如实抛错，
+    /// 不拖累关注流与其他平台）。
+    public static func xForYouPage(cursor: String?) async throws -> XPostPage {
+        try await xRead { account, api in
+            let page = try await api.timeline(
+                account.session, cursor: cursor, forYou: true,
+                onCookies: xCookies(account))
             return XPostPage(
                 items: page.items.map { dto(of: $0, owner: account.id) },
                 nextCursor: page.nextCursor, hasMore: page.nextCursor != nil)

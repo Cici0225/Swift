@@ -154,9 +154,11 @@ public struct ZhihuAccountSummary: Sendable {
 // AccountViews/WebAuthViews）。连接器有 delete_file，但删文件会连带
 // 账号/设置引用，本步停用引用不删文件，收尾步再清。
 
-/// 知乎独立页的 feed 面：首页推荐单流 / 发现精选 / 热榜。
+/// 知乎独立页的 feed 面：首页推荐单流 / 关注流 / 发现精选 / 热榜。
+/// following 为包 B 新增：api/v3/moments 关注动态（须登录）。
 public enum ZhihuFeedSurface: String, Sendable {
     case home
+    case following
     case discover
     case hot
 }
