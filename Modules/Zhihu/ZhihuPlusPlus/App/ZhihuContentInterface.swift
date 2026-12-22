@@ -171,7 +171,7 @@ extension ZhihuEntry {
                 voteState: detail.voteState == .up ? 1 : (detail.voteState == .down ? -1 : 0),
                 isLoggedIn: AccountStore.shared.isLoggedIn,
                 shareURL: detail.shareURL, relatedItems: [],
-                isFavorited: detail.isFavorited, favoriteCount: detail.favoriteCount)
+                isFavorited: detail.isFavorited == true, favoriteCount: detail.favoriteCount)
         case .pin:
             let pin = try await ZhihuAPI.pin(rawID)
             return ZhihuDetailItem(
