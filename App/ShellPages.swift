@@ -54,10 +54,10 @@ enum ShellPlatform: String, CaseIterable {
 @MainActor
 @Observable
 final class AggregateFeedModel {
-  /// 双态各自一个实例保活（包 B）：推荐 = 贴吧 personalized +
-  /// 知乎 recommend + 微博暂沿用关注流（页内标注待接入）；
-  /// 关注 = 微博 friendstimeline + 知乎 moments + 贴吧暂占位
-  /// （逐吧聚合包 C）。聚合不含 X。
+  /// 双态各自一个实例保活（包 B/C）：推荐 = 贴吧 personalized +
+  /// 知乎 recommend + 微博 hottimeline 热门/发现（降级）；
+  /// 关注 = 微博 friendstimeline + 知乎 moments + 贴吧关注的吧
+  /// 逐吧聚合（降级）。聚合不含 X。
   let mode: FeedMode
   private(set) var items: [UnifiedPost] = []
   private(set) var errors: [UnifiedPlatform: String] = [:]
@@ -79,11 +79,13 @@ final class AggregateFeedModel {
   /// 双态各自的启动缓存键，沿用缓存首屏语义。
   private var cacheName: String { "aggregate.\(mode.rawValue)" }
 
-  /// 缺失数据源的如实标注（不编造）：推荐态微博、关注态贴吧。
+  /// 降级数据源的如实标注（包 C，不编造）：微博推荐实为热门/
+  /// 发现流；贴吧关注为逐吧聚合（跨批排序不严格、每页多请求，
+  /// 细节见 TiebaEntry.followingForumsPage 注释，UI 只留小字）。
   var placeholderNotices: [String] {
     switch mode {
-    case .recommend: return ["微博推荐待接入，暂显示微博关注流"]
-    case .following: return ["贴吧关注待接入（关注的吧动态后续接入），暂不显示贴吧"]
+    case .recommend: return ["微博为热门/发现流"]
+    case .following: return ["贴吧为关注的吧逐吧聚合"]
     }
   }
 
@@ -272,7 +274,7 @@ struct AggregateFeedView: View {
           ContentUnavailableView(
             "暂无聚合内容", systemImage: "square.stack.3d.up",
             description: Text(mode == .following
-              ? "登录微博、知乎后，这里会混排关注流（知乎关注流需登录）"
+              ? "登录微博、贴吧、知乎后，这里会混排关注流（知乎关注流与贴吧关注的吧需登录）"
               : "登录微博、贴吧、知乎后，这里会混排三平台信息流"))
             .padding(.top, 60)
         } else if model.hasLoaded, !model.canLoadMore, !model.items.isEmpty {
@@ -288,8 +290,9 @@ struct AggregateFeedView: View {
     .task { await model.loadIfNeeded() }
     // 双击首页 tab（壳层发通知，聚合页无 scrollToken）：滚顶 + 刷新。
     // 双态保活两实例都收到通知，只有当前可见态响应。
-    .onReceive(NotificationCenter.default.publisher(for: .shellHomeReselectRefresh)) { _ in
-      guard isActive else { return }
+    .onReceive(NotificationCenter.default.publisher(for: .shellHomeReselectRefresh)) { note in
+      // 带 target 的是贴吧关注态双击刷新，聚合不响应。
+      guard isActive, note.userInfo?["target"] == nil else { return }
       withAnimation { proxy.scrollTo("aggregate-feed-top", anchor: .top) }
       Task { await model.refresh() }
     }

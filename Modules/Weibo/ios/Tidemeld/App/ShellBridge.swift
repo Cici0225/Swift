@@ -36,6 +36,10 @@ public struct WeiboAggregateItem: Identifiable, Sendable {
     public let liked: Bool
     public let quoted: WeiboAggregateQuote?
     public let videoCoverURL: URL?
+    /// 广告/置顶标记（包 C）：沿用现有微博流处理——打标签不隐藏
+    /// （Status.isAd 注释 PLAN §2），壳层以 kindLabel 呈现。
+    public let isAd: Bool
+    public let isPinned: Bool
 
     public init(
         id: String, owner: String, authorName: String, title: String, text: String,
@@ -43,7 +47,8 @@ public struct WeiboAggregateItem: Identifiable, Sendable {
         authorID: String = "", authorVerified: Bool = false,
         repostsCount: Int = 0, commentsCount: Int = 0, likesCount: Int = 0,
         liked: Bool = false, quoted: WeiboAggregateQuote? = nil,
-        videoCoverURL: URL? = nil
+        videoCoverURL: URL? = nil,
+        isAd: Bool = false, isPinned: Bool = false
     ) {
         self.id = id
         self.owner = owner
@@ -62,6 +67,8 @@ public struct WeiboAggregateItem: Identifiable, Sendable {
         self.liked = liked
         self.quoted = quoted
         self.videoCoverURL = videoCoverURL
+        self.isAd = isAd
+        self.isPinned = isPinned
     }
 }
 
@@ -234,6 +241,27 @@ extension WeiboEntry {
         return aggregatePage(of: page, owner: "")
     }
 
+    /// 聚合推荐的微博源（包 C）：hottimeline 热门/发现降级流，
+    /// 假游标截断在 API 层。游客的 m.weibo.cn containerid=102803
+    /// 首屏即同一热门内容（调研 §3），沿用 guestTimeline 无分页，
+    /// 不拿无登录 jar 去打 weibo.com ajax 冒充。
+    public static func aggregateRecommendPage(cursor: String?) async throws -> WeiboAggregatePage {
+        let graph = ensureGraph()
+        if let uid = graph.session.state.uid {
+            let page = try await graph.api.fetchHotTimeline(maxId: cursor)
+            return aggregatePage(of: page, owner: "weibo:\(uid)")
+        }
+        guard cursor == nil else {
+            return WeiboAggregatePage(items: [], nextCursor: nil, hasMore: false)
+        }
+        try await graph.guestTimeline.refresh()
+        if graph.guestTimeline.state.list == nil {
+            try await graph.guestTimeline.refresh()
+        }
+        let page = Paged<Status>(items: graph.guestTimeline.items, nextCursor: nil)
+        return aggregatePage(of: page, owner: "")
+    }
+
     private static func aggregatePage(of page: Paged<Status>, owner: String) -> WeiboAggregatePage {
         cacheAggregateStatuses(page.items)
         let items = page.items.map { status in
@@ -270,7 +298,8 @@ extension WeiboEntry {
                         likesCount: quoted.likesCount)
                 },
                 videoCoverURL: (status.video ?? status.mixedVideos.first)?
-                    .coverURL.flatMap { URL(string: $0) })
+                    .coverURL.flatMap { URL(string: $0) },
+                isAd: status.isAd, isPinned: status.pinned)
         }
         return WeiboAggregatePage(
             items: items, nextCursor: page.nextCursor, hasMore: page.nextCursor != nil)

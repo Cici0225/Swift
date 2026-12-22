@@ -105,6 +105,33 @@ final class WeiboAPI: Sendable {
         return page
     }
 
+    /// 热门/发现流一页（包 C 降级「推荐」源）：与关注流同域、同登录
+    /// jar、同 `statuses[]` 形状，解析与鉴权复用。它是公共热门流，
+    /// 个性化程度未经验证，不能等同 App 个性化推荐无限流；分页
+    /// 同样不可靠——匿名实测 `max_id` 恒回假游标 1 且每次重掷内容
+    /// （调研-推荐关注双流-2026-12-22 §3）。假游标截断：返回游标
+    /// 为空/"0"/"1" 或与本次传入相同即视为无更多，防止滑到底无限
+    /// 重掷；刷新（maxId=nil）重新拉首屏换一批。登录态若真分页，
+    /// 游标变化时正常续拉。
+    func fetchHotTimeline(maxId: String? = nil) async throws -> Paged<Status> {
+        let json = try await getJSON(
+            "\(Self.web)/ajax/feed/hottimeline",
+            [
+                ("since_id", 0), ("refresh", 0),
+                ("group_id", 102803), ("containerid", 102803),
+                ("extparam", "discover|new_feed"),
+                ("max_id", maxId ?? "0"), ("count", 10),
+            ])
+        var page = Paged<Status>.feed(json)
+        if let next = page.nextCursor,
+            next.isEmpty || next == "0" || next == "1" || next == maxId
+        {
+            page.nextCursor = nil
+        }
+        devLog("hot timeline: \(page.items.count) statuses, more=\(page.nextCursor != nil)")
+        return page
+    }
+
     /// Status [id] with its full text (timelines truncate long posts), current
     /// counts and freshly signed video URLs.
     func fetchStatus(_ id: String) async throws -> Status {

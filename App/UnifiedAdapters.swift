@@ -11,8 +11,14 @@ import ZhihuModule
 
 struct WeiboUnifiedAdapter: UnifiedPlatformAdapter {
   let platform: UnifiedPlatform = .weibo
+  /// 聚合双态（包 C）：false = 关注流 friendstimeline；
+  /// true = 推荐态 hottimeline 热门/发现降级流（假游标截断在模块层）。
+  var aggregateRecommend = false
+
   func page(cursor: String?) async throws -> UnifiedPage {
-    let page = try await WeiboEntry.aggregatePage(cursor: cursor)
+    let page = aggregateRecommend
+      ? try await WeiboEntry.aggregateRecommendPage(cursor: cursor)
+      : try await WeiboEntry.aggregatePage(cursor: cursor)
     return UnifiedPage(
       items: page.items.map(Self.post(from:)),
       nextCursor: page.nextCursor, hasMore: page.hasMore)
@@ -35,7 +41,9 @@ struct WeiboUnifiedAdapter: UnifiedPlatformAdapter {
       counts: UnifiedCounts(
         comments: item.commentsCount, reposts: item.repostsCount,
         likes: item.likesCount),
-      viewerState: UnifiedViewerState(isLiked: item.liked))
+      viewerState: UnifiedViewerState(isLiked: item.liked),
+      // 广告/置顶沿用现有微博流处理：打标签不隐藏。
+      kindLabel: item.isAd ? "广告" : (item.isPinned ? "置顶" : nil))
     if let quoted = item.quoted {
       post.quoted = UnifiedPostBox(UnifiedPost(
         id: UnifiedPostID(platform: .weibo, rawID: quoted.id),
@@ -57,8 +65,22 @@ struct WeiboUnifiedAdapter: UnifiedPlatformAdapter {
 
 struct TiebaUnifiedAdapter: UnifiedPlatformAdapter {
   let platform: UnifiedPlatform = .tieba
+  /// 聚合双态（包 C）：false = 推荐 personalized；
+  /// true = 关注态「关注的吧」逐吧聚合降级源（须登录）。
+  var aggregateFollowing = false
+
   func page(cursor: String?) async throws -> UnifiedPage {
-    let page = try await TiebaEntry.aggregatePage(cursor: cursor)
+    let page = aggregateFollowing
+      ? try await TiebaEntry.followingForumsPage(cursor: cursor)
+      : try await TiebaEntry.aggregatePage(cursor: cursor)
+    return UnifiedPage(
+      items: page.items.map(Self.post(from:)),
+      nextCursor: page.nextCursor, hasMore: page.hasMore)
+  }
+
+  /// 贴吧独立页关注态（包 C）：关注的吧逐吧聚合，统一卡片流。
+  func followingPage(cursor: String?) async throws -> UnifiedPage {
+    let page = try await TiebaEntry.followingForumsPage(cursor: cursor)
     return UnifiedPage(
       items: page.items.map(Self.post(from:)),
       nextCursor: page.nextCursor, hasMore: page.hasMore)
@@ -220,18 +242,26 @@ struct XUnifiedAdapter: UnifiedPlatformAdapter {
 }
 
 /// 聚合混排的适配器集合（微博/贴吧/知乎，不含 X）。
-/// 双态数据源（包 B）：推荐 = 贴吧 personalized + 知乎 recommend +
-/// 微博暂沿用关注流（hottimeline 包 C，页内标注）；关注 = 微博
-/// friendstimeline + 知乎 moments，贴吧逐吧聚合包 C 暂不入混排
-/// （页内标注占位，不编造）。
+/// 双态数据源（包 C 补齐降级源）：推荐 = 贴吧 personalized +
+/// 知乎 recommend + 微博 hottimeline 热门/发现（降级，页内标注
+/// 来源）；关注 = 微博 friendstimeline + 知乎 moments + 贴吧
+/// 关注的吧逐吧聚合（降级，须登录）。聚合推荐引入微博热门后与
+/// 微博独立页推荐重复属预期语义；聚合内同 id 去重在
+/// AggregateFeedModel.merged 保持，混排权重维持三源各一页按
+/// 时间混排（微博热门每页 10 条、贴吧逐吧一批 5 吧，量级相近，
+/// 不另加权）。
 enum UnifiedAdapters {
   static func aggregate(mode: FeedMode) -> [any UnifiedPlatformAdapter] {
     switch mode {
     case .recommend:
-      return [WeiboUnifiedAdapter(), TiebaUnifiedAdapter(), ZhihuUnifiedAdapter()]
+      return [
+        WeiboUnifiedAdapter(aggregateRecommend: true),
+        TiebaUnifiedAdapter(), ZhihuUnifiedAdapter(),
+      ]
     case .following:
       return [
         WeiboUnifiedAdapter(),
+        TiebaUnifiedAdapter(aggregateFollowing: true),
         ZhihuUnifiedAdapter(aggregateSurface: .following),
       ]
     }
@@ -313,6 +343,14 @@ extension ZhihuUnifiedAdapter {
 // MARK: - 微博独立页适配（统一架构第 4 步）
 
 extension WeiboUnifiedAdapter {
+  /// 微博独立页推荐态（包 C）：hottimeline 热门/发现降级流。
+  func recommendPage(cursor: String?) async throws -> UnifiedPage {
+    let page = try await WeiboEntry.recommendPage(cursor: cursor)
+    return UnifiedPage(
+      items: page.items.map(Self.post(from:)),
+      nextCursor: page.nextCursor, hasMore: page.hasMore)
+  }
+
   func homePage(cursor: String?) async throws -> UnifiedPage {
     let page = try await WeiboEntry.homePage(cursor: cursor)
     return UnifiedPage(
@@ -398,7 +436,9 @@ extension WeiboUnifiedAdapter {
       },
       counts: UnifiedCounts(
         comments: dto.commentsCount, reposts: dto.repostsCount, likes: dto.likesCount),
-      viewerState: UnifiedViewerState(isLiked: dto.liked))
+      viewerState: UnifiedViewerState(isLiked: dto.liked),
+      // 广告/置顶沿用现有微博流处理：打标签不隐藏。
+      kindLabel: dto.isAd ? "广告" : (dto.isPinned ? "置顶" : nil))
     if let quoted = dto.quoted {
       post.quoted = UnifiedPostBox(Self.post(from: quoted))
       if post.body.isEmpty {

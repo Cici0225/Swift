@@ -88,13 +88,16 @@ public final class WeiboPostDTO: Sendable, Identifiable {
     public let likesCount: Int
     public let liked: Bool
     public let quoted: WeiboPostDTO?
+    /// 广告/置顶标记（包 C）：沿用现有微博流处理——打标签不隐藏。
+    public let isAd: Bool
+    public let isPinned: Bool
 
     public init(
         id: String, owner: String, authorID: String, authorName: String,
         authorAvatarURL: URL?, authorVerified: Bool, date: Date?, text: String,
         sourceText: String?, region: String?, media: [WeiboMediaDTO],
         repostsCount: Int, commentsCount: Int, likesCount: Int, liked: Bool,
-        quoted: WeiboPostDTO?
+        quoted: WeiboPostDTO?, isAd: Bool = false, isPinned: Bool = false
     ) {
         self.id = id
         self.owner = owner
@@ -112,6 +115,8 @@ public final class WeiboPostDTO: Sendable, Identifiable {
         self.likesCount = likesCount
         self.liked = liked
         self.quoted = quoted
+        self.isAd = isAd
+        self.isPinned = isPinned
     }
 }
 
@@ -324,6 +329,32 @@ extension WeiboEntry {
         let graph = ensureGraph()
         if let uid = graph.session.state.uid {
             let page = try await graph.api.fetchHomeTimeline(uid: uid, maxId: cursor)
+            cacheAggregateStatuses(page.items)
+            return WeiboPostPage(
+                items: page.items.map { dto(of: $0, owner: "weibo:\(uid)") },
+                nextCursor: page.nextCursor, hasMore: page.nextCursor != nil)
+        }
+        guard cursor == nil else {
+            return WeiboPostPage(items: [], nextCursor: nil, hasMore: false)
+        }
+        try await graph.guestTimeline.refresh()
+        if graph.guestTimeline.state.list == nil {
+            try await graph.guestTimeline.refresh()
+        }
+        cacheAggregateStatuses(graph.guestTimeline.items)
+        return WeiboPostPage(
+            items: graph.guestTimeline.items.map { dto(of: $0, owner: "") },
+            nextCursor: nil, hasMore: false)
+    }
+
+    /// 首页推荐态一页（包 C 降级源）：hottimeline 热门/发现流，
+    /// 与关注流同域同形状；假游标截断在 API 层（游标为 1/不变/空
+    /// 即无更多），刷新换一批。游客沿用 guestTimeline 首屏——
+    /// m.weibo.cn containerid=102803 即同一热门内容，无分页。
+    public static func recommendPage(cursor: String?) async throws -> WeiboPostPage {
+        let graph = ensureGraph()
+        if let uid = graph.session.state.uid {
+            let page = try await graph.api.fetchHotTimeline(maxId: cursor)
             cacheAggregateStatuses(page.items)
             return WeiboPostPage(
                 items: page.items.map { dto(of: $0, owner: "weibo:\(uid)") },
@@ -673,7 +704,8 @@ extension WeiboEntry {
             commentsCount: status.commentsCount,
             likesCount: status.likesCount,
             liked: status.liked,
-            quoted: status.retweeted.map { dto(of: $0, owner: owner) })
+            quoted: status.retweeted.map { dto(of: $0, owner: owner) },
+            isAd: status.isAd, isPinned: status.pinned)
     }
 
     private static func mediaDTO(of pic: PicInfo) -> WeiboMediaDTO {

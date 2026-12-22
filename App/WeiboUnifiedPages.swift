@@ -18,6 +18,9 @@ final class WeiboUnifiedModel {
   /// 由壳层统一呈现（避免多页签根重复呈现）。
   var paths: [ShellTab: [UnifiedPost]] = [:]
   var scrollTokens: [ShellTab: Int] = [:]
+  /// 首页双态已访问集合（包 C）：首次切到才建实例，之后保活显隐
+  /// （与知乎/X 双态同构；包 B 微博单实例+标注的做法退役）。
+  var visitedHomeModes: Set<FeedMode> = [.recommend]
   var showingLogin = false
   var showingCompose = false
 
@@ -50,8 +53,8 @@ struct WeiboUnifiedTabView: View {
   let tab: ShellTab
   /// 当前平台+页签是否激活（隐藏变体不报详情状态）。
   var isActive = true
-  /// 首页双态（包 B）：关注 = friendstimeline 真流；推荐
-  /// hottimeline 包 C 才接，本包暂沿用关注流并页内标注。
+  /// 首页双态（包 B/C）：关注 = friendstimeline 真流；推荐 =
+  /// hottimeline 热门/发现降级流（页内标注来源）。
   var feedMode: FeedMode = .recommend
 
   var body: some View {
@@ -59,11 +62,26 @@ struct WeiboUnifiedTabView: View {
       Group {
         switch tab {
         case .home:
-          WeiboFeedListView(
-            scrollToken: model.scrollTokens[.home] ?? 0,
-            showsRecommendPlaceholder: feedMode == .recommend
-          ) { post in
-            model.paths[.home, default: []].append(post)
+          ZStack {
+            ForEach(FeedMode.allCases, id: \.self) { mode in
+              // 当前态恒建（在其他平台切的双态切过来也要有实例）。
+              if model.visitedHomeModes.contains(mode) || mode == feedMode {
+                WeiboFeedListView(
+                  mode: mode,
+                  scrollToken: model.scrollTokens[.home] ?? 0,
+                  isActive: mode == feedMode
+                ) { post in
+                  model.paths[.home, default: []].append(post)
+                }
+                .opacity(mode == feedMode ? 1 : 0)
+                .allowsHitTesting(mode == feedMode)
+                .accessibilityHidden(mode != feedMode)
+              }
+            }
+          }
+          .onAppear { model.visitedHomeModes.insert(feedMode) }
+          .onChange(of: feedMode) { _, mode in
+            model.visitedHomeModes.insert(mode)
           }
         case .following:
           WeiboNoticesView(onLogin: { model.showingLogin = true }) { post in
@@ -122,6 +140,9 @@ struct WeiboUnifiedTabView: View {
 @MainActor
 @Observable
 final class WeiboFeedModel {
+  /// 双态数据源（包 C）：推荐 = hottimeline 热门/发现降级流
+  /// （假游标截断、刷新换一批）；关注 = friendstimeline。
+  let mode: FeedMode
   private(set) var items: [UnifiedPost] = []
   private(set) var error: String?
   private(set) var isLoading = false
@@ -132,10 +153,23 @@ final class WeiboFeedModel {
   /// 正在展示启动缓存、尚未网络刷新：滑到底先 refresh 而非拿空 cursor 续拉。
   private var isShowingCache = false
 
+  init(mode: FeedMode) { self.mode = mode }
+
+  /// 双态各自缓存键；关注沿用旧键 weibo.home（双态前即关注流），
+  /// 推荐新键 weibo.recommend（旧缓存是关注流内容，不可冒充推荐）。
+  private var cacheName: String { mode == .recommend ? "weibo.recommend" : "weibo.home" }
+
+  private func fetchPage(cursor: String?) async throws -> UnifiedPage {
+    if mode == .recommend {
+      return try await adapter.recommendPage(cursor: cursor)
+    }
+    return try await adapter.homePage(cursor: cursor)
+  }
+
   func loadIfNeeded() async {
     guard !hasLoaded else { return }
     // 缓存优先（默认）：先展示上次顶部，不自动刷新；双击 tab/下拉/滑到底才刷。
-    if let cached = FeedCache.cachedIfCacheFirst("weibo.home") {
+    if let cached = FeedCache.cachedIfCacheFirst(cacheName) {
       items = cached
       hasLoaded = true
       isShowingCache = true
@@ -149,13 +183,13 @@ final class WeiboFeedModel {
     isLoading = true
     defer { isLoading = false; hasLoaded = true }
     do {
-      let page = try await adapter.homePage(cursor: nil)
+      let page = try await fetchPage(cursor: nil)
       items = page.items
       cursor = page.nextCursor
       hasMore = page.hasMore
       error = nil
       isShowingCache = false
-      FeedCache.save("weibo.home", items)
+      FeedCache.save(cacheName, items)
     } catch {
       self.error = error.localizedDescription
     }
@@ -168,7 +202,7 @@ final class WeiboFeedModel {
     isLoading = true
     defer { isLoading = false }
     do {
-      let page = try await adapter.homePage(cursor: cursor)
+      let page = try await fetchPage(cursor: cursor)
       var seen = Set(items.map(\.id.key))
       items += page.items.filter { seen.insert($0.id.key).inserted }
       cursor = page.nextCursor
@@ -182,21 +216,35 @@ final class WeiboFeedModel {
 }
 
 struct WeiboFeedListView: View {
+  let mode: FeedMode
   var scrollToken = 0
-  /// 推荐态占位标注（包 B）：内容暂为关注流，不冒充推荐。
-  var showsRecommendPlaceholder = false
+  /// 双态保活时只有当前可见实例响应双击刷新。
+  var isActive = true
   let onOpen: (UnifiedPost) -> Void
-  @State private var model = WeiboFeedModel()
+  @State private var model: WeiboFeedModel
+
+  init(
+    mode: FeedMode, scrollToken: Int = 0, isActive: Bool = true,
+    onOpen: @escaping (UnifiedPost) -> Void
+  ) {
+    self.mode = mode
+    self.scrollToken = scrollToken
+    self.isActive = isActive
+    self.onOpen = onOpen
+    _model = State(initialValue: WeiboFeedModel(mode: mode))
+  }
 
   var body: some View {
     ScrollViewReader { proxy in
       ScrollView {
         LazyVStack(spacing: 12) {
           Color.clear.frame(height: 0).id("weibo-feed-top")
-          if showsRecommendPlaceholder {
+          if mode == .recommend {
+            // 降级语义如实标注：推荐态实为热门/发现流，分页
+            // 不可靠时滑到底即止，下拉刷新换一批。
             HStack(spacing: 8) {
               Image(systemName: "info.circle")
-              Text("微博推荐待接入，暂显示关注流").font(.footnote)
+              Text("微博为热门/发现流").font(.footnote)
               Spacer()
             }
             .foregroundStyle(.secondary)
@@ -244,7 +292,8 @@ struct WeiboFeedListView: View {
       }
       .task { await model.loadIfNeeded() }
       .onChange(of: scrollToken) { _, _ in
-        // 双击首页 tab：滚顶 + 刷新（缓存优先时这也是手动刷新入口之一）。
+        // 双击首页 tab：滚顶 + 刷新（双态保活只有当前可见实例响应）。
+        guard isActive else { return }
         withAnimation { proxy.scrollTo("weibo-feed-top", anchor: .top) }
         Task {
           await model.refresh()

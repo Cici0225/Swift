@@ -230,6 +230,14 @@ public struct TiebaAggregatePage: Sendable {
     }
 }
 
+/// 壳层数据接口的如实报错（如关注吧动态未登录）：文案直接展示，
+/// 不冒充空数据。模块内部错误类型不外露，统一经此或原样抛出。
+public struct TiebaEntryError: LocalizedError, Sendable {
+    public let message: String
+    public var errorDescription: String? { message }
+    public init(message: String) { self.message = message }
+}
+
 // MARK: - 公开入口
 
 public enum TiebaEntry {
@@ -267,6 +275,15 @@ public enum TiebaEntry {
     public static func aggregatePage(cursor: String?) async throws -> TiebaAggregatePage {
         let runtime = await MainActor.run { TiebaRuntime.shared }
         return try await runtime.aggregatePage(cursor: cursor)
+    }
+
+    /// 关注的吧动态一页（包 C 降级源，用户拍板语义=关注的吧、
+    /// 不是关注的人，禁用 userlike）：关注吧列表逐吧聚合模拟，
+    /// 无真接口。cursor 为不透明批次编码（nil=刷新并轮换起始批），
+    /// 须登录，未登录抛错占位不冒充。聚合关注与贴吧独立页关注态共用。
+    public static func followingForumsPage(cursor: String?) async throws -> TiebaAggregatePage {
+        let runtime = await MainActor.run { TiebaRuntime.shared }
+        return try await runtime.followingForumsPage(cursor: cursor)
     }
 
     /// 帖子搜索一页（统一搜索混排用；cursor 为页码字符串）。
@@ -433,6 +450,10 @@ final class TiebaRuntime: ObservableObject {
     }
     private var pendingNotice: (String, String)?
 
+    /// 关注吧逐吧聚合的起始批轮换计数（包 C）：每次刷新
+    /// （cursor=nil）取当前值作起始批再递增，下拉刷新换一批吧打头，
+    /// 避免永远只看列表前几个吧。聚合关注与贴吧关注态共用此计数。
+    private var followingForumsRotation = 0
     private var cancellables: Set<AnyCancellable> = []
     private var accountLoadTask: Task<Void, Never>?
     private var accountTransitionTask: Task<Void, Never>?
@@ -714,6 +735,160 @@ final class TiebaRuntime: ObservableObject {
             nextCursor: hasMore ? String(page + 1) : nil,
             hasMore: hasMore
         )
+    }
+
+    /// 关注的吧逐吧聚合（包 C 降级，无真接口；调研
+    /// -推荐关注双流-2026-12-22 §4 的 qaqmin 已验证模式）：
+    /// getforumlist 全量关注吧 → 每页一批 5 个吧并发拉 frs/page
+    /// （sort_type=0 回复时间，category=.replyTime）→ 过滤置顶与
+    /// 本机屏蔽、按帖 id 去重、按 lastReplyAt 倒序混排。
+    /// cursor 编码 "v1:<起始批>:<批偏移>:<pn>"：批偏移轮完所有吧
+    /// 后 pn+1，上限 5 页；cursor=nil 为刷新，起始批轮换一位。
+    /// 代价如实：每页约 1+5 请求（关注吧列表每页重拉，保证批次
+    /// 与当前关注一致；关注 50 吧一轮 10 页才覆盖全部），跨批
+    /// 排序不严格 chronological（批内按最后回复倒序，批与批之间
+    /// 只是追加），批次顺序只能按接口返回序（列表无等级字段）。
+    /// 并发上限 5（即一批），单吧约 3 秒超时、失败静默跳过；
+    /// 整批全失败才抛错，不拿空页冒充没有动态。权重：frs 一页
+    /// 约 30 帖，5 吧直混会淹没聚合另外两源，故每吧过滤后至多
+    /// 取最新 10 帖、整页混排后至多 30 条（与微博 20/知乎 10
+    /// 同量级）；被截掉的旧帖在 pn 轮次里以更旧页形式再出现。
+    func followingForumsPage(cursor: String?) async throws -> TiebaAggregatePage {
+        await ensureAccountLoaded()
+        guard let account else {
+            throw TiebaEntryError(message: "请先登录贴吧")
+        }
+        let forums = try await environment.api.followedForums(account: account)
+        guard forums.isEmpty == false else {
+            return TiebaAggregatePage(items: [], nextCursor: nil, hasMore: false)
+        }
+        let batchSize = 5
+        let maxPage = 5
+        let batchCount = (forums.count + batchSize - 1) / batchSize
+
+        let startBatch: Int
+        let batchOffset: Int
+        let page: Int
+        if let cursor {
+            // 游标损坏/关注吧数变化导致越界时如实结束，不猜位置。
+            let parts = cursor.split(separator: ":").map(String.init)
+            guard parts.count == 4, parts[0] == "v1",
+                let start = Int(parts[1]), let offset = Int(parts[2]),
+                let pn = Int(parts[3]),
+                start >= 0, offset >= 0, offset < batchCount,
+                pn >= 1, pn <= maxPage
+            else {
+                return TiebaAggregatePage(items: [], nextCursor: nil, hasMore: false)
+            }
+            startBatch = start % batchCount
+            batchOffset = offset
+            page = pn
+        } else {
+            startBatch = followingForumsRotation % batchCount
+            followingForumsRotation += 1
+            batchOffset = 0
+            page = 1
+        }
+
+        let batchIndex = (startBatch + batchOffset) % batchCount
+        let batch = Array(
+            forums[(batchIndex * batchSize)..<min(forums.count, (batchIndex + 1) * batchSize)])
+        let api = environment.api
+        // 一批 5 个吧并发（上限即批大小），单吧 3 秒超时静默跳过。
+        var collected: [ThreadSummary] = []
+        var failures = 0
+        await withTaskGroup(of: [ThreadSummary]?.self) { group in
+            for forum in batch {
+                group.addTask {
+                    await Self.forumThreadsWithTimeout(
+                        api: api, account: account, forumName: forum.name, page: page)
+                }
+            }
+            for await threads in group {
+                if let threads {
+                    // 每吧至多最新 10 帖（frs 已按回复时间排序，
+                    // 先滤置顶/屏蔽再截，避免置顶占额）。
+                    collected += threads
+                        .filter { $0.isTop == false }
+                        .filter(TiebaContentFilter.shouldKeep(thread:))
+                        .prefix(10)
+                } else {
+                    failures += 1
+                }
+            }
+        }
+        if collected.isEmpty, failures == batch.count {
+            throw TiebaEntryError(message: "关注的吧动态加载失败，请稍后重试")
+        }
+
+        var seen = Set<Int64>()
+        let items = collected
+            .filter { seen.insert($0.id).inserted }
+            .sorted {
+                ($0.lastReplyAt ?? $0.createdAt ?? .distantPast)
+                    > ($1.lastReplyAt ?? $1.createdAt ?? .distantPast)
+            }
+            .prefix(30)
+            .map { thread in
+                TiebaAggregateItem(
+                    id: String(thread.id),
+                    authorName: thread.author.displayNameResolved,
+                    avatarURL: thread.author.portraitURL,
+                    date: thread.lastReplyAt ?? thread.createdAt,
+                    title: thread.title,
+                    text: thread.textPreview,
+                    imageURLs: thread.blocks.compactMap { block in
+                        if case let .image(image) = block {
+                            return image.originalURL ?? image.thumbnailURL
+                        }
+                        return nil
+                    },
+                    sourceLabel: "贴吧",
+                    forumName: thread.forumDisplayNameResolved,
+                    authorLevelName: thread.author.levelName,
+                    replyCount: thread.replyCount,
+                    viewCount: thread.viewCount,
+                    likeCount: thread.likeCount,
+                    isLiked: thread.isLiked,
+                    hasVideo: thread.hasVideo
+                )
+            }
+
+        // 下一页：先轮完所有吧（批偏移+1），再 pn+1，上限 maxPage。
+        let nextCursor: String?
+        if batchOffset + 1 < batchCount {
+            nextCursor = "v1:\(startBatch):\(batchOffset + 1):\(page)"
+        } else if page < maxPage {
+            nextCursor = "v1:\(startBatch):0:\(page + 1)"
+        } else {
+            nextCursor = nil
+        }
+        return TiebaAggregatePage(
+            items: items, nextCursor: nextCursor, hasMore: nextCursor != nil)
+    }
+
+    /// 单吧拉取竞速 3 秒超时：超时/失败返回 nil 由调用方静默跳过。
+    /// 超时后取消竞速组，底层请求随取消终止（URLSession 尊重取消）；
+    /// 即便个别请求未及时停，也不再占用本页等待。
+    private static func forumThreadsWithTimeout(
+        api: any TiebaAPIService, account: Account, forumName: String, page: Int
+    ) async -> [ThreadSummary]? {
+        await withTaskGroup(of: [ThreadSummary]?.self) { group in
+            group.addTask {
+                try? await api.forumThreads(
+                    account: account, forumName: forumName,
+                    page: page, category: .replyTime)
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(3))
+                return nil
+            }
+            // 先到者胜：请求先回用其结果（失败为 nil），
+            // 睡眠先到即超时（nil）。随后取消另一方。
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
     }
 
     func searchPage(keyword: String, cursor: String?) async throws -> TiebaAggregatePage {

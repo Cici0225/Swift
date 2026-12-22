@@ -172,7 +172,16 @@ final class ShellModel {
     // 搜索页自带搜索框，重选搜索页签不做壳层动作。
     if tab == .search { return }
     switch platform {
-    case .tieba: tiebaController.reselect()
+    case .tieba:
+      // 首页关注态是壳层统一流（逐吧聚合），双击走通知滚顶+刷新
+      // 轮换起始批；推荐态/其他页签仍走托管 VC reselect。
+      if tab == .home, feedMode == .following {
+        NotificationCenter.default.post(
+          name: .shellHomeReselectRefresh, object: nil,
+          userInfo: ["target": "tiebaFollowing"])
+      } else {
+        tiebaController.reselect()
+      }
     case .zhihu: zhihuController.reselect()
     case .weibo: weiboController.reselect()
     case .x: xModel.reselect(tab: tab)
@@ -690,27 +699,14 @@ struct ShellRootView: View {
         onDetailVisibilityChanged: { model.detailVisible[.x] = $0 })
     case .tieba:
       if tab == .home {
-        // 贴吧双态（包 B）：推荐 = 托管首页 personalized；
-        // 关注（关注的吧动态）逐吧聚合包 C，本包如实占位，
-        // 托管 VC 保活在占位之下，切回推荐滚动位置不丢。
-        ZStack {
-          HostedViewController(
-            viewController: model.rootViewController(
-              for: ShellContentKey(platform: platform, tab: tab)))
-            .opacity(model.feedMode == .recommend ? 1 : 0)
-            .allowsHitTesting(model.feedMode == .recommend)
-            .accessibilityHidden(model.feedMode != .recommend)
-          if model.feedMode == .following {
-            ContentUnavailableView {
-              Label("贴吧关注待接入", systemImage: "text.bubble")
-            } description: {
-              Text("关注的吧动态后续接入；当前可右滑回贴吧推荐，或在关注页看关注的吧列表。")
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.top, 52)
-            .background(Color(.systemBackground))
-          }
-        }
+        // 贴吧双态（包 B/C）：推荐 = 托管首页 personalized；
+        // 关注 = 关注的吧逐吧聚合统一卡片流（降级源）。
+        // 托管 VC 保活在下，切回推荐滚动位置不丢。
+        TiebaHomeDualView(
+          hostedViewController: model.rootViewController(
+            for: ShellContentKey(platform: platform, tab: tab)),
+          feedMode: model.feedMode,
+          onDetailVisibilityChanged: { model.detailVisible[.tieba] = $0 })
       } else {
         HostedViewController(
           viewController: model.rootViewController(
