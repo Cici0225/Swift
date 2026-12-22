@@ -37,3 +37,5 @@ GitHub Actions 每次 push/PR 在 macOS 镜像构建并产未签名 IPA artifact
 - AGENTS.md 项目宪法（分工、分支、确认关口、禁止事项）
 - docs/ARCHITECTURE.md / docs/DESIGN.md / docs/ROADMAP.md
 - docs/CLEANUP-2026-12-22.md 收尾清理分批清单
+
+重构阶段0（止血）已推送；run #53 因 macos-15 runner 排队超时被取消，本行用于重新触发构建。
