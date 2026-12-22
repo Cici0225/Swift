@@ -46,12 +46,6 @@ struct TiebaHomeDualView: View {
   }
 }
 
-private struct HostedTiebaViewController: UIViewControllerRepresentable {
-  let viewController: UIViewController
-  func makeUIViewController(context: Context) -> UIViewController { viewController }
-  func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}
-}
-
 // MARK: - 关注的吧动态（统一卡片流）
 
 @MainActor
