@@ -639,7 +639,8 @@ extension WeiboUnifiedAdapter {
   /// 微博 ajax/friendships/friends，page 递增（语义真机未验，
   /// 壳层去重+空页停兜底）。
   func followingUsersPage(cursor: String?) async throws -> UnifiedFollowingUsersPage {
-    guard WeiboEntry.isWeiboLoggedIn else {
+    // WeiboEntry 为 @MainActor，同步登录标志须回主线程读。
+    guard await MainActor.run(body: { WeiboEntry.isWeiboLoggedIn }) else {
       throw UnifiedFollowingError.notLoggedIn(.weibo)
     }
     let page = try await WeiboEntry.followingUsersPage(cursor: cursor)
@@ -711,7 +712,7 @@ extension XUnifiedAdapter {
   /// X GraphQL Following 新接口（queryId 自愈）；需梯子，
   /// 壳层懒加载点开才拉，失效只占位 X 区。
   func followingUsersPage(cursor: String?) async throws -> UnifiedFollowingUsersPage {
-    guard WeiboEntry.isXLoggedIn else {
+    guard await MainActor.run(body: { WeiboEntry.isXLoggedIn }) else {
       throw UnifiedFollowingError.notLoggedIn(.x)
     }
     let page = try await WeiboEntry.xFollowingUsersPage(cursor: cursor)
