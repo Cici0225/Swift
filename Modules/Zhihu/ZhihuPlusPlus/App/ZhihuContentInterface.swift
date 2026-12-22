@@ -294,8 +294,8 @@ extension ZhihuEntry {
     static func bodyText(fromHTML html: String) -> String {
         var text = html
         text = text.replacingOccurrences(
-            of: "<(script|style)[^>]*>.*?</\\1>", with: "",
-            options: [.regularExpression, .caseInsensitive, .dotMatchesLineSeparators])
+            of: "(?s)<(script|style)[^>]*>.*?</\\1>", with: "",
+            options: [.regularExpression, .caseInsensitive])
         text = text.replacingOccurrences(
             of: "<br\\s*/?>", with: "\n",
             options: [.regularExpression, .caseInsensitive])
