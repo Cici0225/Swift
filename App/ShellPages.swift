@@ -368,8 +368,8 @@ struct TiebaSearchView: View {
 
 // MARK: - 共用「我的」页
 //
-// 账号信息在上（微博/知乎/X/贴吧上下排列），贴吧关注的吧列表与一键签到在下；
-// 右上角齿轮进共用设置（各平台设置入口汇总）。
+// 账号信息（微博/知乎/X/贴吧上下排列）+ 右上角齿轮共用设置。
+// 贴吧关注的吧与一键签到已搬关注页（第 6 步，用户定）。
 
 struct ShellAccountRow: Identifiable {
   let platform: ShellPlatform
@@ -383,15 +383,9 @@ struct ShellAccountRow: Identifiable {
 struct MyPageView: View {
   /// 点账号行：未登录直达该平台登录网页，已登录进账号管理/资料页。
   let onOpenAccount: (ShellPlatform, Bool) -> Void
-  let onOpenForum: (TiebaForumSummary) -> Void
-  let onSignAll: () -> Void
 
   @State private var accounts: [ShellAccountRow] = []
-  @State private var forums: [TiebaForumSummary] = []
-  @State private var forumsError: String?
-  @State private var signText: String?
   @State private var showingSettings = false
-  @State private var signObserver: UUID?
 
   var body: some View {
     List {
@@ -428,57 +422,6 @@ struct MyPageView: View {
         }
       }
 
-      Section {
-        Button {
-          onSignAll()
-        } label: {
-          HStack(spacing: 12) {
-            Image(systemName: "checkmark.seal")
-              .frame(width: 32, height: 32)
-              .background(Color.blue.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
-              .foregroundStyle(.blue)
-            VStack(alignment: .leading, spacing: 2) {
-              Text("一键签到").foregroundStyle(.primary)
-              Text(signText ?? "签到全部关注的吧")
-                .font(.footnote).foregroundStyle(.secondary)
-            }
-            Spacer()
-            if TiebaEntry.isSigning { ProgressView() }
-          }
-        }
-        if let forumsError {
-          Text("关注的吧加载失败：\(forumsError)").font(.footnote).foregroundStyle(.secondary)
-        }
-        ForEach(forums) { forum in
-          Button { onOpenForum(forum) } label: {
-            HStack(spacing: 12) {
-              AsyncImage(url: forum.avatarURL) { image in
-                image.resizable().scaledToFill()
-              } placeholder: {
-                Image(systemName: "text.bubble")
-                  .frame(width: 36, height: 36)
-                  .background(Color.blue.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
-                  .foregroundStyle(.blue)
-              }
-              .frame(width: 36, height: 36)
-              .clipShape(RoundedRectangle(cornerRadius: 8))
-              VStack(alignment: .leading, spacing: 2) {
-                Text(forum.name.hasSuffix("吧") ? forum.name : forum.name + "吧")
-                  .foregroundStyle(.primary)
-                if !forum.levelName.isEmpty {
-                  Text(forum.levelName).font(.footnote).foregroundStyle(.secondary)
-                }
-              }
-              Spacer()
-              if forum.isSign {
-                Text("已签到").font(.caption).foregroundStyle(.secondary)
-              }
-            }
-          }
-        }
-      } header: {
-        Text("贴吧 · 关注的吧")
-      }
     }
     .safeAreaInset(edge: .top) {
       HStack {
@@ -494,7 +437,7 @@ struct MyPageView: View {
         .accessibilityLabel("设置")
       }
       .padding(.horizontal, 20)
-      .padding(.top, 52)
+      .padding(.top, 8)
       .background(Color(.systemBackground).opacity(0.85))
     }
     .sheet(isPresented: $showingSettings) {
@@ -507,16 +450,6 @@ struct MyPageView: View {
     }
     .task { await reload() }
     .refreshable { await reload() }
-    .onAppear {
-      signText = TiebaEntry.signProgressText()
-      signObserver = TiebaEntry.addSignProgressObserver { text in
-        signText = text
-      }
-    }
-    .onDisappear {
-      if let signObserver { TiebaEntry.removeSignProgressObserver(signObserver) }
-      signObserver = nil
-    }
   }
 
   private func reload() async {
@@ -534,12 +467,6 @@ struct MyPageView: View {
       ShellAccountRow(platform: .tieba, name: tieba.name, avatarURL: tieba.avatarURL,
                       isLoggedIn: tieba.isLoggedIn, detail: tieba.detail),
     ]
-    do {
-      forums = try await TiebaEntry.followedForums()
-      forumsError = nil
-    } catch {
-      forumsError = error.localizedDescription
-    }
   }
 }
 

@@ -460,6 +460,7 @@ struct WeiboSearchUnifiedView: View {
 // MARK: - 消息通知（四类）
 
 struct WeiboNoticesView: View {
+  var topPadding: CGFloat = 60
   let onLogin: () -> Void
   let onOpen: (UnifiedPost) -> Void
 
@@ -623,13 +624,14 @@ struct UnifiedWeiboDetailView: View {
   @State private var hotOrder = true
   @State private var expandedChildren: Set<String> = []
   @State private var playingVideo: URL?
+  @Environment(\.dismiss) private var dismiss
 
   private var shown: UnifiedPost { detail ?? post }
 
   var body: some View {
+    ScrollViewReader { proxy in
     ScrollView {
       LazyVStack(alignment: .leading, spacing: 14) {
-        detailHeader(shown)
         if !shown.body.isEmpty {
           Text(shown.body.plainText)
             .font(.body)
@@ -654,21 +656,31 @@ struct UnifiedWeiboDetailView: View {
           .padding(12)
           .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
         }
-        commentsSection
+        commentsSection.id("comments")
       }
       .padding(.horizontal, 16)
-      .padding(.top, 12)
+      .padding(.top, 64)
       .padding(.bottom, 40)
     }
     .background(Color(.systemBackground))
-    .navigationTitle("微博正文")
-    .navigationBarTitleDisplayMode(.inline)
-    .toolbar {
-      if let onClose {
-        ToolbarItem(placement: .topBarLeading) {
-          Button("关闭") { onClose() }
-        }
-      }
+    .toolbar(.hidden, for: .navigationBar)
+    .overlay(alignment: .top) {
+      UnifiedDetailTopBar(
+        author: shown.author, platformLabel: "微博",
+        rightTitle: shown.topics.first,
+        rightTopics: shown.topics,
+        onBack: { if let onClose { onClose() } else { dismiss() } },
+        onAuthor: { actionError = "微博用户主页接口尚未接入统一页" },
+        onRight: { openUnifiedSearch($0) })
+    }
+    .safeAreaInset(edge: .bottom) {
+      UnifiedDetailBottomBar(
+        commentCount: shown.counts.comments ?? comments.count,
+        likeCount: likeCount, liked: liked,
+        onComment: {},
+        onLike: { Task { await toggleLike() } },
+        onShowComments: { withAnimation { proxy.scrollTo("comments", anchor: .top) } })
+    }
     }
     .task { await load() }
     .alert("操作失败", isPresented: Binding(
@@ -823,17 +835,9 @@ struct UnifiedWeiboDetailView: View {
       if let value = post.counts.reposts {
         Label(UnifiedPostCard.format(value), systemImage: "arrow.2.squarepath")
       }
-      Label(
-        UnifiedPostCard.format(post.counts.comments ?? comments.count),
-        systemImage: "bubble.right")
-      Button {
-        Task { await toggleLike() }
-      } label: {
-        Label(
-          UnifiedPostCard.format(likeCount),
-          systemImage: liked ? "heart.fill" : "heart")
+      if let date = post.createdAt {
+        Text(date, style: .relative)
       }
-      .foregroundStyle(liked ? .red : .secondary)
       Spacer()
     }
     .font(.subheadline)

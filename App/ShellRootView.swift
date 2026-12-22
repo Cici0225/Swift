@@ -21,8 +21,8 @@ import ZhihuModule
 
 enum ShellTab: Int, CaseIterable {
   case home, following, mine, search
-  var title: String { ["首页", "消息", "我的", "搜索"][rawValue] }
-  var icon: String { ["house", "bell", "person", "magnifyingglass"][rawValue] }
+  var title: String { ["首页", "关注", "我的", "搜索"][rawValue] }
+  var icon: String { ["house", "heart", "person", "magnifyingglass"][rawValue] }
 }
 
 /// 一块可保活内容：某平台在某页签下的变体。
@@ -43,6 +43,13 @@ final class ShellModel {
   /// 微博通知未读总数（「消息」角标；贴吧/知乎无未读计数接口，
   /// 角标只反映微博真实计数，无数据不编造）。
   var weiboUnreadCount = 0
+  /// 聚合首页导航栈（详情 push/pop，不再全屏 cover）。
+  var aggregatePath: [UnifiedPost] = []
+  /// 统一搜索（searchable 挂 TabView，search role 圆钮点击 morph）。
+  var searchQuery = ""
+  var searchPresented = false
+  var searchScope: UnifiedSearchScope = .all
+  var searchSubmitToken = 0
   private(set) var createdContents: Set<ShellContentKey> = [
     ShellContentKey(platform: .aggregate, tab: .home)
   ]
@@ -90,8 +97,10 @@ final class ShellModel {
 
   /// 详情页时隐藏顶栏与底栏（共用页/聚合页本身无详情态）。
   var chromeHidden: Bool {
-    if tab == .mine, !platformOverride { return false }
-    if platform == .aggregate { return false }
+    // 顶栏聚合切换+右上 + 只在首页显示（用户 2026-12-22 定）；
+    // 关注/我的/搜索强制统合，无平台顶栏。
+    guard tab == .home else { return true }
+    if platform == .aggregate { return !aggregatePath.isEmpty }
     return detailVisible[platform] == true
   }
 
@@ -120,6 +129,10 @@ final class ShellModel {
   }
 
   private func reselectCurrentTab() {
+    if tab == .search {
+      searchPresented = true
+      return
+    }
     switch platform {
     case .tieba: tiebaController.reselect()
     case .zhihu: zhihuController.reselect()
@@ -142,8 +155,10 @@ final class ShellModel {
   /// 这里只同步 X 激活根与贴吧 handler 分发所需的 selected。
   func applySelection() {
     WeiboEntry.tabShell.activeTabName =
-      platform == .x ? weiboTabName : ""
-    guard tab != .mine || platformOverride else { return }
+      platform == .x && tab == .home ? weiboTabName : ""
+    // 关注/搜索强制统合，不再同步各模块内部页签（避免 X 未登录
+    // 把关注页拽去登录等旧逻辑）。
+    guard tab == .home || (tab == .mine && platformOverride) else { return }
     switch platform {
     case .aggregate:
       break
@@ -382,6 +397,31 @@ final class ShellModel {
     applySelection()
   }
 
+  func signAllTieba() { TiebaEntry.startSignAll() }
+
+  /// 关注页 push X 通知时激活 X 根（呈现门控）。
+  func activateXTab(_ tab: ShellTab) {
+    WeiboEntry.setFeed("x")
+    WeiboEntry.tabShell.activeTabName = tab == .following ? "notifications" : "home"
+    _ = WeiboEntry.selectTab(tab == .following ? "notifications" : "home")
+  }
+
+  /// 统一搜索里跳贴吧模块搜索页前，先把关键词塞给贴吧控制器。
+  func prepareTiebaSearch(keyword: String) {
+    _ = rootViewController(for: ShellContentKey(platform: .tieba, tab: .search))
+    tiebaController.openSearch(keyword: keyword)
+  }
+
+  /// 详情话题位等打开统一搜索：切搜索页签并呈现系统搜索框。
+  func openUnifiedSearch(query: String) {
+    searchQuery = query
+    tab = .search
+    platformOverride = false
+    markCreated()
+    searchPresented = true
+    searchSubmitToken += 1
+  }
+
   // MARK: 右上 + 发布（接各平台现有入口，不深做）
 
   func openCompose(_ target: ShellPlatform) {
@@ -406,7 +446,6 @@ final class ShellModel {
 
 struct ShellRootView: View {
   @State private var model = ShellModel()
-  @State private var presentedDetail: UnifiedPost?
   @State private var showingAddPlatform = false
   @State private var showingTiebaComposePicker = false
   @AppStorage("shell.themeMode") private var themeMode = "system"
@@ -416,7 +455,7 @@ struct ShellRootView: View {
       Tab("首页", systemImage: "house", value: ShellTab.home) {
         tabContent(.home)
       }
-      Tab("消息", systemImage: "bell", value: ShellTab.following) {
+      Tab("关注", systemImage: "heart", value: ShellTab.following) {
         tabContent(.following)
       }
       .badge(model.weiboUnreadCount)
@@ -428,6 +467,28 @@ struct ShellRootView: View {
       }
     }
     .tabBarMinimizeBehavior(.onScrollDown)
+    // 搜索圆钮无 lensing 是系统 Button appearance 预期行为（透镜轨道
+    // 只在主胶囊内）；原生解法是 searchable 挂 TabView + 点击圆钮
+    // morph 成搜索框弹键盘。筛选走系统 searchScopes（搜索框右侧
+    // 塞不进自定义按钮）。见底栏研究与第 6 步报告。
+    .searchable(
+      text: Binding(get: { model.searchQuery }, set: { model.searchQuery = $0 }),
+      isPresented: Binding(
+        get: { model.searchPresented }, set: { model.searchPresented = $0 }),
+      prompt: "搜索微博 / 贴吧 / 知乎")
+    .searchScopes(
+      Binding(get: { model.searchScope }, set: { model.searchScope = $0 })
+    ) {
+      ForEach(UnifiedSearchScope.allCases, id: \.self) { scope in
+        Text(scope.rawValue).tag(scope)
+      }
+    }
+    .tabViewSearchActivation(.searchTabSelection)
+    .onReceive(NotificationCenter.default.publisher(for: .shellOpenUnifiedSearch)) { note in
+      if let query = note.userInfo?["query"] as? String {
+        model.openUnifiedSearch(query: query)
+      }
+    }
     .overlay(alignment: .top) { topBar }
     .animation(.snappy(duration: 0.25), value: model.chromeHidden)
     .onChange(of: model.tiebaController.selected) { _, _ in
@@ -453,13 +514,6 @@ struct ShellRootView: View {
       CachedHostedViewController(make: { WeiboEntry.makeComposeViewController() })
         .ignoresSafeArea()
     }
-    .fullScreenCover(item: $presentedDetail, onDismiss: {
-      model.clearAggregateDetail()
-    }) { post in
-      AggregateDetailCover(post: post, model: model) {
-        presentedDetail = nil
-      }
-    }
   }
 
   /// 页签选择绑定：用户点选/拖选经 selectTab（含重选语义），
@@ -482,24 +536,39 @@ struct ShellRootView: View {
       set: { model.weiboModel.showingCompose = $0 })
   }
 
-  /// 一个页签的内容：各平台变体保活 ZStack，只显当前平台。
+  /// 一个页签的内容：首页各平台变体保活 ZStack 只显当前平台；
+  /// 关注/搜索强制统合（一套界面）；我的共用页（账号 override 除外）。
   @ViewBuilder
   private func tabContent(_ tab: ShellTab) -> some View {
-    ZStack {
-      ForEach(ShellPlatform.allCases, id: \.self) { platform in
-        let key = ShellContentKey(platform: platform, tab: tab)
-        if model.createdContents.contains(key) {
-          platformContent(platform, tab: tab)
-            .opacity(isVisible(platform, tab: tab) ? 1 : 0)
-            .allowsHitTesting(isVisible(platform, tab: tab))
-            .accessibilityHidden(!isVisible(platform, tab: tab))
-            .zIndex(isVisible(platform, tab: tab) ? 1 : 0)
+    Group {
+      switch tab {
+      case .following:
+        UnifiedFollowingView(model: model)
+      case .search:
+        UnifiedSearchView(model: model)
+      case .mine where !model.platformOverride:
+        MyPageView(
+          onOpenAccount: { target, isLoggedIn in
+            model.openAccount(target, isLoggedIn: isLoggedIn)
+          })
+      case .home, .mine:
+        ZStack {
+          ForEach(ShellPlatform.allCases, id: \.self) { platform in
+            let key = ShellContentKey(platform: platform, tab: tab)
+            if model.createdContents.contains(key) {
+              platformContent(platform, tab: tab)
+                .opacity(isVisible(platform, tab: tab) ? 1 : 0)
+                .allowsHitTesting(isVisible(platform, tab: tab))
+                .accessibilityHidden(!isVisible(platform, tab: tab))
+                .zIndex(isVisible(platform, tab: tab) ? 1 : 0)
+            }
+          }
         }
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .background(Color(.systemBackground))
-    .toolbar(model.chromeHidden ? .hidden : .visible, for: .tabBar)
+    .toolbar(model.chromeHidden && tab == .home ? .hidden : .visible, for: .tabBar)
   }
 
   private func isVisible(_ platform: ShellPlatform, tab: ShellTab) -> Bool {
@@ -516,7 +585,20 @@ struct ShellRootView: View {
     case .aggregate:
       switch tab {
       case .home:
-        AggregateFeedView { post in presentedDetail = post }
+        NavigationStack(path: Binding(
+          get: { model.aggregatePath }, set: { model.aggregatePath = $0 })
+        ) {
+          AggregateFeedView { post in model.aggregatePath.append(post) }
+            .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(for: UnifiedPost.self) { post in
+              UnifiedDetailDestination(
+                post: post,
+                onOpenRelated: { model.aggregatePath.append($0) },
+                onClose: {
+                  if !model.aggregatePath.isEmpty { model.aggregatePath.removeLast() }
+                })
+            }
+        }
       case .following:
         AggregateFollowingView { target in model.openAggregateFollowing(target) }
       case .search:
@@ -528,9 +610,7 @@ struct ShellRootView: View {
         MyPageView(
           onOpenAccount: { target, isLoggedIn in
             model.openAccount(target, isLoggedIn: isLoggedIn)
-          },
-          onOpenForum: { forum in model.openForum(forum) },
-          onSignAll: { TiebaEntry.startSignAll() })
+          })
       }
     case .zhihu:
       ZhihuUnifiedTabView(
@@ -668,43 +748,6 @@ private struct HostedViewController: UIViewControllerRepresentable {
   }
 
   func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}
-}
-
-/// 聚合详情全屏宿主：VC 只创建一次，视图重渲染不重置详情导航栈。
-private struct AggregateDetailCover: View {
-  let post: UnifiedPost
-  let model: ShellModel
-  let onClose: @MainActor () -> Void
-  @State private var controller: UIViewController?
-  @State private var failed = false
-
-  var body: some View {
-    Group {
-      if post.id.platform == .zhihu {
-        ZhihuAggregateDetailCover(post: post, onClose: onClose)
-      } else if post.id.platform == .weibo {
-        WeiboAggregateDetailCover(post: post, onClose: onClose)
-      } else if let controller {
-        HostedShellViewController(viewController: controller)
-          .ignoresSafeArea(.container, edges: .bottom)
-          .edgeSwipeBack { onClose() }
-      } else if failed {
-        ContentUnavailableView(
-          "无法打开详情", systemImage: "exclamationmark.triangle",
-          description: Text("该条目来源账号不可用"))
-          .overlay(alignment: .topLeading) {
-            Button("关闭") { onClose() }.padding()
-          }
-      } else {
-        ProgressView()
-      }
-    }
-    .onAppear {
-      guard post.id.platform == .tieba, controller == nil, !failed else { return }
-      controller = model.makeAggregateDetailViewController(post, onClose: onClose)
-      failed = controller == nil
-    }
-  }
 }
 
 // MARK: - 右上 + 的两个页面

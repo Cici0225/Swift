@@ -472,14 +472,15 @@ struct UnifiedZhihuDetailView: View {
   @State private var replyTarget: UnifiedComment?
   @State private var showingComposer = false
   @State private var expandedChildren: Set<String> = []
+  @Environment(\.dismiss) private var dismiss
 
   private var fontSize: Double { ZhihuEntry.settingsSnapshot().fontSize }
 
   var body: some View {
+    ScrollViewReader { proxy in
     ScrollView {
       LazyVStack(alignment: .leading, spacing: 14) {
         if let detail {
-          detailHeader(detail)
           if let title = detail.title, !title.isEmpty {
             Text(title).font(.title3.weight(.bold))
           }
@@ -506,7 +507,7 @@ struct UnifiedZhihuDetailView: View {
                 .buttonStyle(.plain)
             }
           }
-          commentsSection
+          commentsSection.id("comments")
         } else if let loadError {
           ContentUnavailableView {
             Label("加载失败", systemImage: "exclamationmark.triangle")
@@ -523,23 +524,29 @@ struct UnifiedZhihuDetailView: View {
         }
       }
       .padding(.horizontal, 16)
-      .padding(.top, 12)
+      .padding(.top, 64)
       .padding(.bottom, 40)
     }
     .background(Color(.systemBackground))
-    .navigationTitle(post.kindLabel ?? "知乎")
-    .navigationBarTitleDisplayMode(.inline)
-    .toolbar {
-      if let onClose {
-        ToolbarItem(placement: .topBarLeading) {
-          Button("关闭") { onClose() }
-        }
-      }
-      if let shareURL = raw?.shareURL {
-        ToolbarItem(placement: .topBarTrailing) {
-          ShareLink(item: shareURL)
-        }
-      }
+    .toolbar(.hidden, for: .navigationBar)
+    .overlay(alignment: .top) {
+      UnifiedDetailTopBar(
+        author: (detail ?? post).author, platformLabel: "知乎",
+        rightTitle: (detail ?? post).topics.first ?? (detail ?? post).title ?? post.kindLabel,
+        rightTopics: (detail ?? post).topics,
+        onBack: { if let onClose { onClose() } else { dismiss() } },
+        onAuthor: { actionError = "知乎用户主页接口尚未接入统一页" },
+        onRight: { openUnifiedSearch($0) })
+    }
+    .safeAreaInset(edge: .bottom) {
+      UnifiedDetailBottomBar(
+        commentCount: detail?.counts.comments ?? comments.count,
+        likeCount: voteupCount, liked: voteState == 1,
+        commentEnabled: raw?.isLoggedIn == true,
+        onComment: { replyTarget = nil; showingComposer = true },
+        onLike: { Task { await setVote(voteState == 1 ? 0 : 1) } },
+        onShowComments: { withAnimation { proxy.scrollTo("comments", anchor: .top) } })
+    }
     }
     .task { await load() }
     .alert("操作失败", isPresented: Binding(
@@ -637,18 +644,8 @@ struct UnifiedZhihuDetailView: View {
       if let followers = detail.counts.followers {
         Label(UnifiedPostCard.format(followers), systemImage: "person.2")
       }
-      Label(
-        UnifiedPostCard.format(detail.counts.comments ?? comments.count),
-        systemImage: "bubble.right")
       Spacer()
-      if raw?.isLoggedIn == true {
-        Button {
-          replyTarget = nil
-          showingComposer = true
-        } label: {
-          Label("写评论", systemImage: "square.and.pencil")
-        }
-      }
+      Text("评论按热度").font(.caption)
     }
     .font(.subheadline)
     .foregroundStyle(.secondary)
