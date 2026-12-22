@@ -70,11 +70,7 @@ struct AccountView: View {
                 } label: {
                     Label("屏蔽设置", systemImage: "hand.raised")
                 }
-                Button {
-                    router.open(.settings)
-                } label: {
-                    Label("设置", systemImage: "gearshape")
-                }
+                // 设置已统一到壳层统一设置页，模块设置入口退出用户路径。
             }
 
             if account.isLoggedIn {

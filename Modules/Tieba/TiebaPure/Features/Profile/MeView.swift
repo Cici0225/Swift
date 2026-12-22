@@ -139,17 +139,7 @@ struct MeView: View {
                 }
 
                 Section("应用") {
-                    Button {
-                        navigationPath.append(.settings)
-                    } label: {
-                        Label("设置", systemImage: "gearshape")
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityHint("调整显示模式和其他应用设置")
-                    .accessibilityIdentifier("app-settings-entry")
-
+                    // 设置已统一到壳层统一设置页，模块设置入口退出用户路径。
                     Button {
                         navigationPath.append(.about)
                     } label: {
