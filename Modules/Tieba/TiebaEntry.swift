@@ -1175,20 +1175,6 @@ extension TiebaEntry {
         return UIHostingController(rootView: root)
     }
 
-    /// 统一设置页「贴吧更多设置」宿主。
-    @MainActor
-    public static func makeSettingsViewController(
-        onClose: @escaping @MainActor () -> Void
-    ) -> UIViewController {
-        let runtime = TiebaRuntime.shared
-        let root = TiebaRouteRootView(
-            route: .settings,
-            runtime: runtime,
-            readingPreferencesStore: runtime.readingPreferencesStore,
-            onClose: onClose)
-        return UIHostingController(rootView: root)
-    }
-
     /// 显示模式（system/light/dark），壳层统一主题同步用。
     @MainActor
     public static var appearanceRawValue: String {
@@ -1211,4 +1197,226 @@ extension TiebaEntry {
         TiebaRuntime.shared.environment.forumSignSettingsStore
             .setAutomaticSignEnabled(enabled)
     }
+
+    // MARK: 统一设置页（设置完全统一：原生子页读写同一批 store）
+
+    @MainActor
+    public static func settingsSnapshot() -> TiebaSettingsSnapshot {
+        let runtime = TiebaRuntime.shared
+        let submission = runtime.environment.contentSubmissionSettingsStore
+        let reading = runtime.readingPreferencesStore.preferences
+        let fontStore = runtime.readerFontStore
+        var fontChoices = ReaderFontFamily.builtInChoices.map {
+            TiebaFontChoice(id: $0.rawValue, title: $0.title)
+        }
+        fontChoices += fontStore.entries.compactMap { font in
+            font.family.map { TiebaFontChoice(id: $0.rawValue, title: font.displayName) }
+        }
+        return TiebaSettingsSnapshot(
+            newThreadsEnabled: submission.newThreadsEnabled,
+            repliesEnabled: submission.repliesEnabled,
+            likesEnabled: submission.likesEnabled,
+            automaticSignEnabled:
+                runtime.environment.forumSignSettingsStore.automaticSignEnabled,
+            readingFontFamily: reading.fontFamily.rawValue,
+            readingFontSize: reading.fontSize.rawValue,
+            readingLineSpacing: reading.lineSpacing.rawValue,
+            readingReplySort: reading.defaultReplySort.rawValue,
+            readingMediaLoading: reading.mediaLoading.rawValue,
+            fontChoices: fontChoices,
+            importedFonts: fontStore.entries.map {
+                TiebaImportedFontSummary(
+                    id: $0.postScriptName, displayName: $0.displayName,
+                    postScriptName: $0.postScriptName)
+            },
+            fontStoreReady: fontStore.isReady,
+            blocklist: BlocklistStore.shared.entries.map {
+                TiebaBlocklistEntrySummary(
+                    id: $0.id, kind: $0.kind.rawValue, value: $0.value,
+                    userID: $0.userID)
+            },
+            savedThreadCount: SavedThreadStore.shared.entries.count)
+    }
+
+    /// 只写非 nil 项，全部落回原 store / 原存储键；原始值与模块枚举一致，
+    /// 无法识别的原始值忽略。
+    @MainActor
+    public static func updateSettings(
+        newThreadsEnabled: Bool? = nil, repliesEnabled: Bool? = nil,
+        likesEnabled: Bool? = nil, automaticSignEnabled: Bool? = nil,
+        readingFontFamily: String? = nil, readingFontSize: String? = nil,
+        readingLineSpacing: String? = nil, readingReplySort: Int? = nil,
+        readingMediaLoading: String? = nil
+    ) {
+        let runtime = TiebaRuntime.shared
+        let submission = runtime.environment.contentSubmissionSettingsStore
+        if let newThreadsEnabled { submission.setNewThreadsEnabled(newThreadsEnabled) }
+        if let repliesEnabled { submission.setRepliesEnabled(repliesEnabled) }
+        if let likesEnabled { submission.setLikesEnabled(likesEnabled) }
+        if let automaticSignEnabled {
+            runtime.environment.forumSignSettingsStore
+                .setAutomaticSignEnabled(automaticSignEnabled)
+        }
+        let readingStore = runtime.readingPreferencesStore
+        if let readingFontFamily,
+           let family = ReaderFontFamily(rawValue: readingFontFamily) {
+            readingStore.select(fontFamily: family)
+        }
+        if let readingFontSize, let size = ReaderFontSize(rawValue: readingFontSize) {
+            readingStore.select(fontSize: size)
+        }
+        if let readingLineSpacing,
+           let spacing = ReaderLineSpacing(rawValue: readingLineSpacing) {
+            readingStore.select(lineSpacing: spacing)
+        }
+        if let readingReplySort, let sort = ThreadReplySort(rawValue: readingReplySort) {
+            readingStore.select(defaultReplySort: sort)
+        }
+        if let readingMediaLoading,
+           let policy = ReaderMediaLoadingPolicy(rawValue: readingMediaLoading) {
+            readingStore.select(mediaLoading: policy)
+        }
+    }
+
+    @MainActor
+    public static func resetReadingPreferences() {
+        TiebaRuntime.shared.readingPreferencesStore.reset()
+    }
+
+    /// 导入阅读字体并选中（与模块阅读设置页同一路径：TTF/OTF、
+    /// 单个不超过 20 MB、最多 20 个，校验在 ReaderFontStore 内）。
+    @MainActor
+    public static func importReaderFont(from url: URL) async throws {
+        let runtime = TiebaRuntime.shared
+        let imported = try await runtime.readerFontStore.importFont(from: url)
+        guard let family = imported.family else {
+            throw ReaderFontStoreError.invalidFont
+        }
+        runtime.readingPreferencesStore.select(fontFamily: family)
+    }
+
+    /// 删除已导入字体；正被选中的话阅读字体恢复系统默认（同模块页）。
+    @MainActor
+    public static func removeImportedReaderFont(postScriptName: String) throws {
+        let runtime = TiebaRuntime.shared
+        guard let font = runtime.readerFontStore.entries.first(
+            where: { $0.postScriptName == postScriptName }) else { return }
+        let wasSelected = runtime.readingPreferencesStore.preferences.fontFamily
+            == font.family
+        try runtime.readerFontStore.remove(font)
+        if wasSelected {
+            runtime.readingPreferencesStore.select(fontFamily: .system)
+        }
+    }
+
+    /// kind: "keyword" / "user" / "forum"；规范化与上限在 BlocklistStore 内。
+    @MainActor
+    public static func addBlocklistEntry(kind: String, value: String) {
+        let store = BlocklistStore.shared
+        switch kind {
+        case "keyword": store.addKeyword(value)
+        case "user": store.addUser(id: nil, displayName: value)
+        case "forum": store.addForum(named: value)
+        default: break
+        }
+    }
+
+    @MainActor
+    public static func removeBlocklistEntries(ids: [String]) {
+        BlocklistStore.shared.remove(ids: Set(ids))
+    }
+
+    @MainActor
+    public static func clearBlocklist(kind: String) {
+        guard let kind = BlocklistEntryKind(rawValue: kind) else { return }
+        BlocklistStore.shared.clear(kind: kind)
+    }
+
+    /// 本地保存的帖子摘要（统一设置页简单版列表用；离线快照详情阅读、
+    /// 备份导入导出与检查新回复依赖模块内快照模型，未对外暴露）。
+    @MainActor
+    public static func savedThreads() -> [TiebaSavedThreadSummary] {
+        SavedThreadStore.shared.entries.map { snapshot in
+            TiebaSavedThreadSummary(
+                id: snapshot.id,
+                title: snapshot.thread.title,
+                forumName: snapshot.forum.displayName,
+                authorName: snapshot.thread.author.displayNameResolved,
+                savedAt: snapshot.savedAt,
+                replyCount: snapshot.thread.replyCount,
+                newReplyCount: snapshot.newReplyCount)
+        }
+    }
+
+    @MainActor
+    public static func savedThreadsStorageByteCount() async -> Int64 {
+        let mediaStore = SavedThreadStore.shared.mediaStore
+        return await Task.detached(priority: .utility) {
+            mediaStore.storageByteCount()
+        }.value
+    }
+
+    @MainActor
+    public static func removeSavedThread(id: Int64) async throws {
+        try await SavedThreadStore.shared.removeWithoutBlocking(threadID: id)
+    }
+
+    @MainActor
+    public static func clearSavedThreads() async throws {
+        try await SavedThreadStore.shared.clearWithoutBlocking()
+    }
+
+    /// 退出贴吧登录（清除本机保存的百度登录状态，与模块设置页同一路径）。
+    @MainActor
+    public static func logout() async throws {
+        try await TiebaRuntime.shared.environment.logoutCoordinator.logOut()
+    }
+}
+
+/// 壳层统一设置页读写的贴吧设置快照（原始值与模块内部枚举一致）。
+public struct TiebaSettingsSnapshot: Sendable {
+    public var newThreadsEnabled: Bool
+    public var repliesEnabled: Bool
+    public var likesEnabled: Bool
+    public var automaticSignEnabled: Bool
+    public var readingFontFamily: String
+    public var readingFontSize: String
+    public var readingLineSpacing: String
+    public var readingReplySort: Int
+    public var readingMediaLoading: String
+    public var fontChoices: [TiebaFontChoice]
+    public var importedFonts: [TiebaImportedFontSummary]
+    public var fontStoreReady: Bool
+    public var blocklist: [TiebaBlocklistEntrySummary]
+    public var savedThreadCount: Int
+}
+
+public struct TiebaFontChoice: Identifiable, Sendable {
+    /// ReaderFontFamily 原始值（内置名或 "imported:<PostScript 名>"）。
+    public let id: String
+    public let title: String
+}
+
+public struct TiebaImportedFontSummary: Identifiable, Sendable {
+    public let id: String
+    public let displayName: String
+    public let postScriptName: String
+}
+
+public struct TiebaBlocklistEntrySummary: Identifiable, Sendable {
+    public let id: String
+    /// "keyword" / "user" / "forum"。
+    public let kind: String
+    public let value: String
+    public let userID: Int64?
+}
+
+public struct TiebaSavedThreadSummary: Identifiable, Sendable {
+    public let id: Int64
+    public let title: String
+    public let forumName: String
+    public let authorName: String
+    public let savedAt: Date
+    public let replyCount: Int
+    public let newReplyCount: Int
 }

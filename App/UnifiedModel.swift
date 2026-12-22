@@ -263,4 +263,13 @@ enum UnifiedSettings {
   static var showSensitiveMedia: Bool {
     UserDefaults.standard.bool(forKey: showSensitiveMediaKey)
   }
+
+  /// 统一搜索是否包含 X（搜索页「包含 X（需梯子）」开关控制）。
+  /// 默认关：键不存在时 bool(forKey:) 为 false，scopes 不含 X、
+  /// 混排不请求 X 搜索、落地不请求 X 趋势，避免无梯子拖慢；
+  /// 用户手动开启后 @AppStorage 记忆，开启才发 X 请求。
+  static let searchIncludeXKey = "shell.searchIncludeX"
+  static var searchIncludeX: Bool {
+    UserDefaults.standard.bool(forKey: searchIncludeXKey)
+  }
 }

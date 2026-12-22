@@ -1,12 +1,15 @@
 # Swift
 
 贴吧 + 知乎 + 微博/X 三合一 iOS 客户端。自用侧载，不上架 App Store。
-最低系统 iOS 26，主题跟随系统；聚合流混排微博、贴吧、知乎（不含 X）。
-全 SwiftUI：顶栏五项平台菜单（聚合/微博/贴吧/知乎/X），底栏全平台统一
-（首页/关注/我的/搜索）。
+最低系统 iOS 26，主题跟随系统。全 SwiftUI 统一架构：微博/知乎/X 已拆到
+只剩登录与内容接口，首页/搜索/详情由壳层统一模型与统一卡片实现；
+贴吧以 TiebaPure 为基底托管。聚合流混排微博、贴吧、知乎（不含 X，
+X 需梯子，只保留独立入口，统一搜索里可选开启）。
+底栏为系统原生 TabView：首页/关注/我的三连体胶囊 + 搜索独立圆钮，
+向下滚动自动收缩（tabBarMinimizeBehavior），透镜与收缩全由系统提供。
 
-图标：原版雨燕轮廓三色渐变（蓝翼→珊瑚身→青尾，纯白底），
-iOS 26 Icon Composer 格式见 `App/AppIcon.icon`（描摹定稿图的 SVG 矢量近似版）。
+图标：纯白底黑色液态玻璃雨燕（占宽约 72% 居中），iOS 26 Icon Composer
+格式见 `App/AppIcon.icon`（描摹定稿图的 SVG 矢量近似版）。
 
 ## 来源与许可证
 本仓库由三个开源项目合并而成，整体按 **AGPL-3.0** 分发（见 LICENSE）：
@@ -17,6 +20,7 @@ iOS 26 Icon Composer 格式见 `App/AppIcon.icon`（描摹定稿图的 SVG 矢�
 各原项目版权与许可声明保留在原处。导入基线提交见 docs/ARCHITECTURE.md。
 2026-12-21 换基底：贴吧由 TiebaLite（UIKit/Bazel）换为 TiebaPure（SwiftUI），
 构建改 XcodeGen，失去灵动岛 Live Activity，贴吧需重新登录。
+旧树清理分批清单见 docs/CLEANUP-2026-12-22.md。
 
 ## 构建
 GitHub Actions 每次 push/PR 在 macOS 镜像构建并产未签名 IPA artifact
@@ -27,3 +31,4 @@ GitHub Actions 每次 push/PR 在 macOS 镜像构建并产未签名 IPA artifact
 ## 文档
 - AGENTS.md 项目宪法（分工、分支、确认关口、禁止事项）
 - docs/ARCHITECTURE.md / docs/DESIGN.md / docs/ROADMAP.md
+- docs/CLEANUP-2026-12-22.md 收尾清理分批清单

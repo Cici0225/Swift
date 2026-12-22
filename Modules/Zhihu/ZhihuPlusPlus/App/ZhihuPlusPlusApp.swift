@@ -155,6 +155,14 @@ public struct ZhihuSettingsSnapshot: Sendable {
     public var showFilteredPlaceholder: Bool
     public var fontSize: Double
     public var blockedKeywordCount: Int
+    public var blockedKeywords: [String]
+    public var blockedUsers: [ZhihuBlockedUserSummary]
+}
+
+/// 统一设置页屏蔽子页用的一条知乎屏蔽用户（添加仍走信息流长按屏蔽作者）。
+public struct ZhihuBlockedUserSummary: Identifiable, Sendable {
+    public let id: String
+    public let name: String
 }
 
 extension ZhihuEntry {
@@ -181,12 +189,17 @@ extension ZhihuEntry {
             blockPaidContent: settings.blockPaidContent,
             showFilteredPlaceholder: settings.showFilteredPlaceholder,
             fontSize: settings.fontSize,
-            blockedKeywordCount: settings.blockedKeywords.count)
+            blockedKeywordCount: settings.blockedKeywords.count,
+            blockedKeywords: settings.blockedKeywords,
+            blockedUsers: settings.blockedUsers.map {
+                ZhihuBlockedUserSummary(id: $0.id, name: $0.name)
+            })
     }
 
     public static func updateSettings(
         qualityFilter: Bool? = nil, blockPaidContent: Bool? = nil,
-        showFilteredPlaceholder: Bool? = nil, fontSize: Double? = nil
+        showFilteredPlaceholder: Bool? = nil, fontSize: Double? = nil,
+        blockedKeywords: [String]? = nil, removeBlockedUserIDs: [String]? = nil
     ) {
         let settings = AppSettings.shared
         if let qualityFilter { settings.qualityFilter = qualityFilter }
@@ -195,18 +208,18 @@ extension ZhihuEntry {
             settings.showFilteredPlaceholder = showFilteredPlaceholder
         }
         if let fontSize { settings.fontSize = fontSize }
-    }
-
-    /// 统一设置页「知乎更多设置」宿主。
-    public static func makeSettingsViewController(
-        onClose: @escaping @MainActor () -> Void
-    ) -> UIViewController {
-        let router = Router()
-        externalRouter = router
-        let root = ExternalDetailHost(route: .settings, router: router, onClose: onClose)
-            .environment(AccountStore.shared)
-            .environment(AppSettings.shared)
-        return UIHostingController(rootView: root)
+        if let blockedKeywords {
+            // 与模块屏蔽页 addKeyword 同一语义：去空白、去空、去重保序，
+            // 写回同一存储键 blockedKeywords。
+            var seen = Set<String>()
+            settings.blockedKeywords = blockedKeywords
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty && seen.insert($0).inserted }
+        }
+        if let removeBlockedUserIDs, !removeBlockedUserIDs.isEmpty {
+            let removing = Set(removeBlockedUserIDs)
+            settings.blockedUsers.removeAll { removing.contains($0.id) }
+        }
     }
 
     /// 最近一次聚合加载失败是否带风控验证地址（40352）。
@@ -222,41 +235,6 @@ extension ZhihuEntry {
         return UIHostingController(rootView: VerificationView(url: url))
     }
 }
-
-private struct ExternalDetailHost: View {
-    let route: Route
-    @Bindable var router: Router
-    let onClose: @MainActor () -> Void
-
-    var body: some View {
-        NavigationStack(path: $router.path) {
-            RouteView(route: route)
-                .keyboardAvoidance()
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("关闭") { onClose() }
-                    }
-                }
-                .navigationDestination(for: Route.self) { route in
-                    RouteView(route: route).keyboardAvoidance()
-                }
-        }
-        .environment(router)
-        .sheet(item: Binding(
-            get: { router.safariURL.map(IdentifiableURL.init) },
-            set: { router.safariURL = $0?.url }
-        )) { item in
-            SafariView(url: item.url).ignoresSafeArea()
-        }
-        .sheet(item: Binding(
-            get: { router.verificationURL.map(IdentifiableURL.init) },
-            set: { router.verificationURL = $0?.url }
-        )) { item in
-            VerificationView(url: item.url)
-        }
-    }
-}
-
 
 private struct AccountHost: View {
     @Bindable var router: Router

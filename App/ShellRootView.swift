@@ -417,6 +417,10 @@ struct ShellRootView: View {
   @State private var showingAddPlatform = false
   @State private var showingTiebaComposePicker = false
   @AppStorage("shell.themeMode") private var themeMode = "system"
+  /// 统一搜索包含 X 开关（与搜索页 Toggle 同键）：默认关，
+  /// 关时 searchScopes 不含 X；手动开启并记忆后才出现 X。
+  @AppStorage(UnifiedSettings.searchIncludeXKey)
+  private var searchIncludeX = false
 
   var body: some View {
     TabView(selection: tabSelection) {
@@ -443,11 +447,20 @@ struct ShellRootView: View {
       text: Binding(get: { model.searchQuery }, set: { model.searchQuery = $0 }),
       isPresented: Binding(
         get: { model.searchPresented }, set: { model.searchPresented = $0 }),
-      prompt: "搜索微博 / 贴吧 / 知乎 / X")
+      prompt: searchIncludeX ? "搜索微博 / 贴吧 / 知乎 / X" : "搜索微博 / 贴吧 / 知乎")
     .searchScopes(
-      Binding(get: { model.searchScope }, set: { model.searchScope = $0 })
+      Binding(
+        get: { model.searchScope },
+        set: { scope in
+          // 选 X scope 视为手动开启 X 并记忆（正常路径下 X scope
+          // 出现前开关已开，此处兜底保证联动自洽）。
+          if scope == .x { searchIncludeX = true }
+          model.searchScope = scope
+        })
     ) {
-      ForEach(UnifiedSearchScope.allCases, id: \.self) { scope in
+      ForEach(
+        UnifiedSearchScope.availableScopes(includeX: searchIncludeX), id: \.self
+      ) { scope in
         Text(scope.rawValue).tag(scope)
       }
     }
@@ -459,6 +472,13 @@ struct ShellRootView: View {
     }
     .overlay(alignment: .top) { topBar }
     .animation(.snappy(duration: 0.25), value: model.chromeHidden)
+    .onChange(of: searchIncludeX) { _, enabled in
+      // 关掉 X 时 scopes 里 X 消失：当前筛选若停在 X，复位「全部」，
+      // 避免 searchScope 指向不存在的 scope。
+      if !enabled, model.searchScope == .x {
+        model.searchScope = .all
+      }
+    }
     .onChange(of: model.tiebaController.selected) { _, _ in
       model.syncFromTiebaSelection()
     }

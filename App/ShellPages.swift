@@ -8,6 +8,7 @@
 // 聚合搜索点贴吧热词走 TiebaEntry.openSearch(keyword:)。
 import SwiftUI
 import TiebaModule
+import UniformTypeIdentifiers
 import UIKit
 import WeiboModule
 import ZhihuModule
@@ -472,9 +473,10 @@ struct MyPageView: View {
 
 // MARK: - 统一设置（一套新应用设置，不是四套）
 //
-// 外观/账号/内容/图片等共用项直接在本页控制并同步到各模块；
-// 平台特有项收进对应分区，低频项经「更多设置」在本页导航栈内打开
-// 模块设置页（仍是同一套设置界面，不再跳四个应用各自的设置）。
+// 三家模块设置页的全部设置项已搬进本页及原生子页，读写经各 Entry 的
+// settingsSnapshot/updateSettings 落回原 store / 原存储键，不再宿主
+// 模块设置页。搬不了的（依赖模块导航/快照模型的部分）在对应分区
+// footer 如实标注，不留跳转入口。
 
 struct UnifiedSettingsView: View {
   let accounts: [ShellAccountRow]
@@ -486,8 +488,19 @@ struct UnifiedSettingsView: View {
   private var showSensitiveMedia = false
   @State private var weibo = WeiboEntry.settingsSnapshot()
   @State private var zhihu = ZhihuEntry.settingsSnapshot()
-  @State private var tiebaAutoSign = TiebaEntry.automaticSignEnabled
+  @State private var tieba = TiebaEntry.settingsSnapshot()
   @State private var confirmingClearCache = false
+  @State private var confirmingTiebaLogout = false
+  @State private var tiebaLoggedOut = false
+  @State private var tiebaLogoutError: String?
+  @State private var signText = TiebaEntry.signProgressText()
+  @State private var isSigning = TiebaEntry.isSigning
+  @State private var signObserverID: UUID?
+
+  private var tiebaLoggedIn: Bool {
+    !tiebaLoggedOut
+      && (accounts.first { $0.platform == .tieba }?.isLoggedIn ?? false)
+  }
 
   var body: some View {
     NavigationStack {
@@ -514,7 +527,7 @@ struct UnifiedSettingsView: View {
           }
         }
 
-        Section("账号") {
+        Section {
           ForEach(accounts) { account in
             Button { onOpenAccount(account.platform, account.isLoggedIn) } label: {
               HStack(spacing: 12) {
@@ -532,6 +545,15 @@ struct UnifiedSettingsView: View {
               }
             }
           }
+          NavigationLink {
+            WeiboAccountsSettingsView()
+          } label: {
+            Label("微博 / X 账号管理", systemImage: "person.2")
+          }
+        } header: {
+          Text("账号")
+        } footer: {
+          Text("点账号行进入对应平台的「我的」/账号面（登录、资料、收藏、历史）；微博 / X 多账号的切换、添加与移除在上面的账号管理子页。")
         }
 
         Section("图片") {
@@ -550,41 +572,105 @@ struct UnifiedSettingsView: View {
             .badge(Text(weibo.imageCacheUsageText))
         }
 
-        Section("内容过滤") {
+        Section {
           Toggle("显示被标记为敏感内容的媒体", isOn: $showSensitiveMedia)
           Toggle("知乎质量过滤", isOn: zhihuBoolBinding(\.qualityFilter))
           Toggle("屏蔽知乎盐选付费内容", isOn: zhihuBoolBinding(\.blockPaidContent))
           Toggle("显示被屏蔽内容占位", isOn: zhihuBoolBinding(\.showFilteredPlaceholder))
-          LabeledContent("微博 / X 过滤关键词", value: "\(weibo.filterKeywordCount) 个")
-          LabeledContent("知乎屏蔽词", value: "\(zhihu.blockedKeywordCount) 个")
-        }
-
-        Section("贴吧") {
-          Toggle("每日自动签到", isOn: $tiebaAutoSign)
-            .onChange(of: tiebaAutoSign) { _, enabled in
-              TiebaEntry.setAutomaticSignEnabled(enabled)
+          NavigationLink {
+            KeywordListEditorView(
+              title: "微博 / X 内容过滤",
+              prompt: "添加过滤关键词",
+              emptyText: "暂无过滤关键词",
+              footer: "命中正文、作者、引用或回复预览时折叠整条内容，不区分大小写。最多 100 个，每个最多 200 字。规则仅保存在本机，作用于微博与 X 帖子、评论；不改变平台账号设置，也不影响网页内容。",
+              maxCount: 100, maxLength: 200,
+              keywords: weibo.filterKeywords
+            ) { updated in
+              WeiboEntry.updateSettings(filterKeywords: updated)
+              weibo = WeiboEntry.settingsSnapshot()
             }
+          } label: {
+            HStack {
+              Text("微博 / X 过滤关键词")
+              Spacer()
+              Text("\(weibo.filterKeywords.count) 个").foregroundStyle(.secondary)
+            }
+          }
+          NavigationLink {
+            ZhihuBlocklistSettingsView(zhihu: $zhihu)
+          } label: {
+            HStack {
+              Text("知乎屏蔽设置")
+              Spacer()
+              Text("\(zhihu.blockedKeywords.count) 个屏蔽词 · \(zhihu.blockedUsers.count) 个用户")
+                .foregroundStyle(.secondary)
+            }
+          }
+          NavigationLink {
+            TiebaBlocklistSettingsView(tieba: $tieba)
+          } label: {
+            HStack {
+              Text("贴吧屏蔽设置")
+              Spacer()
+              Text("\(tieba.blocklist.count) 条").foregroundStyle(.secondary)
+            }
+          }
+        } header: {
+          Text("内容过滤")
+        } footer: {
+          Text("质量过滤会隐藏知乎首页中低赞且未关注作者的回答、文章，以及回答数和关注数都很少的问题。")
         }
 
-        Section("更多设置") {
-          NavigationLink("微博 / X 更多设置") {
-            CachedHostedViewController(make: { WeiboEntry.makeSettingsViewController() })
-              .ignoresSafeArea(.container, edges: .bottom)
-              .navigationTitle("微博 / X 设置")
-              .navigationBarTitleDisplayMode(.inline)
+        Section {
+          NavigationLink {
+            TiebaReadingSettingsView(tieba: $tieba)
+          } label: {
+            Label("贴吧阅读设置", systemImage: "textformat.size")
           }
-          NavigationLink("贴吧更多设置") {
-            CachedHostedViewController(make: { TiebaEntry.makeSettingsViewController(onClose: {}) })
-              .ignoresSafeArea(.container, edges: .bottom)
-              .navigationTitle("贴吧设置")
-              .navigationBarTitleDisplayMode(.inline)
+          NavigationLink {
+            TiebaSavedThreadsSettingsView {
+              tieba = TiebaEntry.settingsSnapshot()
+            }
+          } label: {
+            HStack {
+              Label("贴吧本地保存的帖子", systemImage: "internaldrive")
+              Spacer()
+              Text("\(tieba.savedThreadCount) 个").foregroundStyle(.secondary)
+            }
           }
-          NavigationLink("知乎更多设置") {
-            CachedHostedViewController(make: { ZhihuEntry.makeSettingsViewController(onClose: {}) })
-              .ignoresSafeArea(.container, edges: .bottom)
-              .navigationTitle("知乎设置")
-              .navigationBarTitleDisplayMode(.inline)
+          Toggle("允许发帖", isOn: tiebaBoolBinding(\.newThreadsEnabled) {
+            TiebaEntry.updateSettings(newThreadsEnabled: $0)
+          })
+          Toggle("允许回帖", isOn: tiebaBoolBinding(\.repliesEnabled) {
+            TiebaEntry.updateSettings(repliesEnabled: $0)
+          })
+          Toggle("允许点赞", isOn: tiebaBoolBinding(\.likesEnabled) {
+            TiebaEntry.updateSettings(likesEnabled: $0)
+          })
+          Toggle("每日自动签到", isOn: tiebaBoolBinding(\.automaticSignEnabled) {
+            TiebaEntry.updateSettings(automaticSignEnabled: $0)
+          })
+          Button {
+            TiebaEntry.startSignAll()
+            isSigning = true
+            signText = "正在签到…"
+          } label: {
+            HStack {
+              Label("立即签到", systemImage: "hand.tap")
+              Spacer()
+              if isSigning { ProgressView().controlSize(.small) }
+            }
           }
+          .disabled(isSigning || !tiebaLoggedIn)
+          if tiebaLoggedIn {
+            Button("退出贴吧登录", role: .destructive) {
+              confirmingTiebaLogout = true
+            }
+          }
+        } header: {
+          Text("贴吧")
+        } footer: {
+          Text(signFooterText)
         }
 
         Section("关于") {
@@ -592,9 +678,42 @@ struct UnifiedSettingsView: View {
             "Swift 版本",
             value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
               as? String ?? "-")
-          Text("贴吧 + 知乎 + 微博/X 三合一，自用侧载。整体 AGPL-3.0，各平台模块保留原项目版权与许可证。")
+          NavigationLink("微博 / X 隐私政策") {
+            ModuleAboutTextView(
+              title: "隐私政策", text: WeiboEntry.aboutTexts().privacyPolicy,
+              onlineURL: URL(string: "https://github.com/leonfox28/tidemeld/blob/main/docs/PRIVACY.md"))
+          }
+          NavigationLink("微博 / X 使用条款") {
+            ModuleAboutTextView(
+              title: "使用条款", text: WeiboEntry.aboutTexts().terms,
+              onlineURL: nil)
+          }
+          NavigationLink("微博 / X 开源许可（GPL-3.0）") {
+            ModuleAboutTextView(
+              title: "开源许可", text: WeiboEntry.aboutTexts().license,
+              onlineURL: nil, monospaced: true)
+          }
+          Link("叠澜 Tidemeld 项目主页",
+               destination: URL(string: "https://github.com/leonfox28/tidemeld")!)
+          Link("叠澜问题反馈",
+               destination: URL(string: "https://github.com/leonfox28/tidemeld/issues")!)
+          Link("叠澜使用帮助与支持",
+               destination: URL(string: "https://github.com/leonfox28/tidemeld/blob/main/docs/SUPPORT.md")!)
+          Link("Zhihu++ 开源项目",
+               destination: URL(string: "https://github.com/zly2006/zhihu-plus-plus")!)
+          Text("贴吧 + 知乎 + 微博/X 三合一，自用侧载。整体 AGPL-3.0，各平台模块保留原项目版权与许可证。叠澜是非官方客户端，与微博、X 及其运营方没有任何关联；使用非官方客户端可能导致账号被风控或受到限制，风险由使用者自行承担。Zhihu++ 是开源社区开发的第三方知乎客户端，不由知乎官方开发或运营。")
             .font(.footnote).foregroundStyle(.secondary)
         }
+
+        #if DEBUG
+        Section {
+          LabeledContent("微博 / X 开发者诊断", value: "未搬")
+        } header: {
+          Text("开发者")
+        } footer: {
+          Text("模块设置页的开发者诊断（接口核对、模拟登录过期、按路径打开页面）依赖模块内部导航与调试探针，且只在 DEBUG 构建出现，未搬进统一设置。")
+        }
+        #endif
       }
       .navigationTitle("设置")
       .navigationBarTitleDisplayMode(.inline)
@@ -613,6 +732,29 @@ struct UnifiedSettingsView: View {
       } message: {
         Text("已下载的微博 / X 图片会被删除，之后浏览时重新下载。")
       }
+      .confirmationDialog("退出贴吧登录？", isPresented: $confirmingTiebaLogout, titleVisibility: .visible) {
+        Button("退出登录", role: .destructive) {
+          Task {
+            do {
+              try await TiebaEntry.logout()
+              tiebaLoggedOut = true
+            } catch {
+              tiebaLogoutError = error.localizedDescription
+            }
+          }
+        }
+        Button("取消", role: .cancel) {}
+      } message: {
+        Text("这会清除本机保存的百度登录状态。")
+      }
+      .alert("退出贴吧失败", isPresented: Binding(
+        get: { tiebaLogoutError != nil },
+        set: { if !$0 { tiebaLogoutError = nil } }
+      )) {
+        Button("好", role: .cancel) {}
+      } message: {
+        Text(tiebaLogoutError ?? "")
+      }
       .onChange(of: themeMode) { _, mode in
         WeiboEntry.updateSettings(themeMode: mode)
         TiebaEntry.setAppearance(rawValue: mode)
@@ -620,9 +762,37 @@ struct UnifiedSettingsView: View {
       .onAppear {
         weibo = WeiboEntry.settingsSnapshot()
         zhihu = ZhihuEntry.settingsSnapshot()
-        tiebaAutoSign = TiebaEntry.automaticSignEnabled
+        tieba = TiebaEntry.settingsSnapshot()
+        signText = TiebaEntry.signProgressText()
+        isSigning = TiebaEntry.isSigning
+        if signObserverID == nil {
+          signObserverID = TiebaEntry.addSignProgressObserver { text in
+            signText = text
+            isSigning = TiebaEntry.isSigning
+          }
+        }
+      }
+      .onDisappear {
+        if let signObserverID {
+          TiebaEntry.removeSignProgressObserver(signObserverID)
+          self.signObserverID = nil
+        }
       }
     }
+  }
+
+  private var signFooterText: String {
+    var lines = [
+      "发帖和回帖使用非官方实验接口。开启并使用后，可能触发贴吧风控，造成内容被隐藏或删除、账号功能受限；极端情况下账号可能被冻结。关闭点赞后仍会显示点赞数量；设置和屏蔽规则仅保存在本机。",
+    ]
+    if let signText {
+      lines.append(signText)
+    } else if tiebaLoggedIn {
+      lines.append("签到会按关注列表逐个请求，需要几秒到几十秒；同一天只会自动执行一次。")
+    } else {
+      lines.append("登录贴吧后可签到。")
+    }
+    return lines.joined(separator: "\n")
   }
 
   // MARK: 绑定（改动即同步模块）
@@ -675,6 +845,783 @@ struct UnifiedSettingsView: View {
         zhihu.fontSize = value
         ZhihuEntry.updateSettings(fontSize: value)
       })
+  }
+
+  private func tiebaBoolBinding(
+    _ key: WritableKeyPath<TiebaSettingsSnapshot, Bool>,
+    update: @escaping (Bool) -> Void
+  ) -> Binding<Bool> {
+    Binding(
+      get: { tieba[keyPath: key] },
+      set: { value in
+        tieba[keyPath: key] = value
+        update(value)
+      })
+  }
+}
+
+// MARK: - 统一设置子页：关键词列表（微博 / X 过滤词）
+
+struct KeywordListEditorView: View {
+  let title: String
+  let prompt: String
+  let emptyText: String
+  let footer: String
+  var maxCount: Int? = nil
+  var maxLength: Int? = nil
+  @State private var keywords: [String]
+  let onChange: ([String]) -> Void
+  @State private var input = ""
+
+  init(
+    title: String, prompt: String, emptyText: String, footer: String,
+    maxCount: Int? = nil, maxLength: Int? = nil,
+    keywords: [String], onChange: @escaping ([String]) -> Void
+  ) {
+    self.title = title
+    self.prompt = prompt
+    self.emptyText = emptyText
+    self.footer = footer
+    self.maxCount = maxCount
+    self.maxLength = maxLength
+    _keywords = State(initialValue: keywords)
+    self.onChange = onChange
+  }
+
+  var body: some View {
+    List {
+      Section {
+        HStack(spacing: 8) {
+          TextField(prompt, text: $input)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .onSubmit(add)
+          Button("添加", action: add)
+            .disabled(trimmedInput.isEmpty || isFull)
+        }
+        if keywords.isEmpty {
+          Text(emptyText).foregroundStyle(.secondary)
+        } else {
+          ForEach(keywords, id: \.self) { keyword in
+            Text(keyword)
+          }
+          .onDelete { offsets in
+            keywords.remove(atOffsets: offsets)
+            onChange(keywords)
+          }
+        }
+      } footer: {
+        Text(footer)
+      }
+    }
+    .navigationTitle(title)
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbar { EditButton() }
+  }
+
+  private var trimmedInput: String {
+    var value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let maxLength { value = String(value.prefix(maxLength)) }
+    return value
+  }
+
+  private var isFull: Bool {
+    if let maxCount { return keywords.count >= maxCount }
+    return false
+  }
+
+  private func add() {
+    let value = trimmedInput
+    guard !value.isEmpty, !isFull else { return }
+    // 与模块规范化一致地去重（不区分大小写），避免界面与存储不一致。
+    guard !keywords.contains(where: {
+      $0.lowercased() == value.lowercased()
+    }) else {
+      input = ""
+      return
+    }
+    keywords.append(value)
+    input = ""
+    onChange(keywords)
+  }
+}
+
+// MARK: - 统一设置子页：知乎屏蔽
+
+struct ZhihuBlocklistSettingsView: View {
+  @Binding var zhihu: ZhihuSettingsSnapshot
+  @State private var input = ""
+
+  var body: some View {
+    List {
+      Section {
+        HStack(spacing: 8) {
+          TextField("添加屏蔽词", text: $input)
+            .onSubmit(add)
+          Button("添加", action: add)
+            .disabled(input.trimmingCharacters(in: .whitespaces).isEmpty)
+        }
+        if zhihu.blockedKeywords.isEmpty {
+          Text("暂无屏蔽词").foregroundStyle(.secondary)
+        } else {
+          ForEach(zhihu.blockedKeywords, id: \.self) { keyword in
+            Text(keyword)
+          }
+          .onDelete { offsets in
+            var updated = zhihu.blockedKeywords
+            updated.remove(atOffsets: offsets)
+            ZhihuEntry.updateSettings(blockedKeywords: updated)
+            zhihu = ZhihuEntry.settingsSnapshot()
+          }
+        }
+      } header: {
+        Text("屏蔽词")
+      } footer: {
+        Text("标题或摘要包含屏蔽词的内容将不会出现在信息流中。")
+      }
+
+      Section {
+        if zhihu.blockedUsers.isEmpty {
+          Text("长按信息流中的内容可以屏蔽作者").foregroundStyle(.secondary)
+        } else {
+          ForEach(zhihu.blockedUsers) { user in
+            Text(user.name)
+          }
+          .onDelete { offsets in
+            let ids = offsets.map { zhihu.blockedUsers[$0].id }
+            ZhihuEntry.updateSettings(removeBlockedUserIDs: ids)
+            zhihu = ZhihuEntry.settingsSnapshot()
+          }
+        }
+      } header: {
+        Text("屏蔽用户")
+      } footer: {
+        Text("屏蔽用户只能在信息流中长按内容添加，这里可以移除。")
+      }
+    }
+    .navigationTitle("知乎屏蔽设置")
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbar { EditButton() }
+  }
+
+  private func add() {
+    let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !value.isEmpty else { return }
+    ZhihuEntry.updateSettings(blockedKeywords: zhihu.blockedKeywords + [value])
+    zhihu = ZhihuEntry.settingsSnapshot()
+    input = ""
+  }
+}
+
+// MARK: - 统一设置子页：贴吧屏蔽
+
+struct TiebaBlocklistSettingsView: View {
+  @Binding var tieba: TiebaSettingsSnapshot
+  @State private var inputs: [String: String] = [:]
+  @State private var clearKind: String?
+
+  private let kinds: [(kind: String, header: String, footer: String, prompt: String, empty: String)] = [
+    ("keyword", "关键词", "标题或内容包含关键词的帖子和楼层会被隐藏，不区分大小写。", "添加关键词", "暂无屏蔽关键词"),
+    ("user", "用户", "可直接输入用户名；在用户主页中屏蔽可精确匹配账号。", "添加用户名", "暂无屏蔽用户"),
+    ("forum", "吧", "填写吧名，无需带“吧”字后缀。", "添加吧名", "暂无屏蔽的吧"),
+  ]
+
+  var body: some View {
+    List {
+      ForEach(kinds, id: \.kind) { section in
+        blockSection(section)
+      }
+    }
+    .navigationTitle("贴吧屏蔽设置")
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbar { EditButton() }
+    .confirmationDialog(
+      "清空\(header(for: clearKind))屏蔽？",
+      isPresented: Binding(
+        get: { clearKind != nil },
+        set: { if !$0 { clearKind = nil } }),
+      titleVisibility: .visible
+    ) {
+      Button("清空", role: .destructive) {
+        if let clearKind {
+          TiebaEntry.clearBlocklist(kind: clearKind)
+          tieba = TiebaEntry.settingsSnapshot()
+        }
+        clearKind = nil
+      }
+      Button("取消", role: .cancel) { clearKind = nil }
+    } message: {
+      Text("此操作只会删除本机保存的屏蔽规则。")
+    }
+  }
+
+  @ViewBuilder
+  private func blockSection(
+    _ section: (kind: String, header: String, footer: String, prompt: String, empty: String)
+  ) -> some View {
+    let entries = tieba.blocklist.filter { $0.kind == section.kind }
+    Section {
+      HStack(spacing: 8) {
+        TextField(section.prompt, text: inputBinding(section.kind))
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .onSubmit { add(section.kind) }
+        Button("添加") { add(section.kind) }
+          .disabled(trimmed(section.kind).isEmpty)
+      }
+      if entries.isEmpty {
+        Text(section.empty).foregroundStyle(.secondary)
+      } else {
+        ForEach(entries) { entry in
+          HStack {
+            Text(entry.value)
+            if entry.kind == "user", let userID = entry.userID {
+              Spacer()
+              Text("UID \(userID)").font(.footnote).foregroundStyle(.secondary)
+            }
+          }
+        }
+        .onDelete { offsets in
+          TiebaEntry.removeBlocklistEntries(ids: offsets.map { entries[$0].id })
+          tieba = TiebaEntry.settingsSnapshot()
+        }
+        Button("清空", role: .destructive) { clearKind = section.kind }
+      }
+    } header: {
+      Text(section.header)
+    } footer: {
+      Text(section.footer)
+    }
+  }
+
+  private func header(for kind: String?) -> String {
+    kinds.first { $0.kind == kind }?.header ?? ""
+  }
+
+  private func inputBinding(_ kind: String) -> Binding<String> {
+    Binding(get: { inputs[kind] ?? "" }, set: { inputs[kind] = $0 })
+  }
+
+  private func trimmed(_ kind: String) -> String {
+    (inputs[kind] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  private func add(_ kind: String) {
+    let value = trimmed(kind)
+    guard !value.isEmpty else { return }
+    TiebaEntry.addBlocklistEntry(kind: kind, value: value)
+    tieba = TiebaEntry.settingsSnapshot()
+    inputs[kind] = ""
+  }
+}
+
+// MARK: - 统一设置子页：贴吧阅读设置
+
+struct TiebaReadingSettingsView: View {
+  @Binding var tieba: TiebaSettingsSnapshot
+  @State private var showsFontImporter = false
+  @State private var isImportingFont = false
+  @State private var pendingFontDeletion: TiebaImportedFontSummary?
+  @State private var fontError: String?
+
+  var body: some View {
+    Form {
+      Section {
+        Picker("字体", selection: stringBinding(\.readingFontFamily) {
+          TiebaEntry.updateSettings(readingFontFamily: $0)
+        }) {
+          ForEach(tieba.fontChoices) { choice in
+            Text(choice.title).tag(choice.id)
+          }
+        }
+        .pickerStyle(.menu)
+
+        Button {
+          showsFontImporter = true
+        } label: {
+          if isImportingFont {
+            HStack {
+              ProgressView().controlSize(.small)
+              Text("正在导入")
+            }
+          } else {
+            Label("导入字体", systemImage: "doc.badge.plus")
+          }
+        }
+        .disabled(isImportingFont || !tieba.fontStoreReady)
+
+        ForEach(tieba.importedFonts) { font in
+          HStack {
+            VStack(alignment: .leading, spacing: 2) {
+              Text(font.displayName).lineLimit(1)
+              Text(font.postScriptName)
+                .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            Button(role: .destructive) {
+              pendingFontDeletion = font
+            } label: {
+              Image(systemName: "trash")
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("删除字体\(font.displayName)")
+          }
+        }
+      } header: {
+        Text("字体")
+      } footer: {
+        Text("内置圆体、衬线和等宽只改变有对应字形的西文；更换中文字体请导入包含中文字形的 TTF 或 OTF。单个文件不超过 20 MB，最多导入 20 个，字体只保存在本机应用私有目录。")
+      }
+
+      Section {
+        Picker("字号", selection: stringBinding(\.readingFontSize) {
+          TiebaEntry.updateSettings(readingFontSize: $0)
+        }) {
+          Text("小").tag("small")
+          Text("标准").tag("standard")
+          Text("大").tag("large")
+          Text("特大").tag("extraLarge")
+        }
+        .pickerStyle(.segmented)
+
+        Picker("正文间距", selection: stringBinding(\.readingLineSpacing) {
+          TiebaEntry.updateSettings(readingLineSpacing: $0)
+        }) {
+          Text("紧凑").tag("compact")
+          Text("标准").tag("standard")
+          Text("宽松").tag("relaxed")
+        }
+        .pickerStyle(.segmented)
+
+        Text("阅读设置会应用到主贴、楼层回复和楼中楼正文。")
+          .font(.system(size: previewFontSize))
+          .lineSpacing(previewLineSpacing)
+          .padding(.vertical, 4)
+      } header: {
+        Text("正文")
+      } footer: {
+        Text("系统大字体仍会继续生效；首页和吧页的帖子摘要保持紧凑显示。")
+      }
+
+      Section {
+        Picker("帖子回复默认排序", selection: replySortBinding) {
+          Text("热门").tag(2)
+          Text("正序").tag(0)
+          Text("倒序").tag(1)
+        }
+        .pickerStyle(.segmented)
+      } header: {
+        Text("回复")
+      } footer: {
+        Text("只影响新打开的帖子；恢复上次阅读位置时会使用正序定位。")
+      }
+
+      Section {
+        Picker("媒体加载", selection: stringBinding(\.readingMediaLoading) {
+          TiebaEntry.updateSettings(readingMediaLoading: $0)
+        }) {
+          VStack(alignment: .leading, spacing: 2) {
+            Text("自动加载")
+            Text("自动加载媒体，失败时尝试备用地址")
+              .font(.footnote).foregroundStyle(.secondary)
+          }
+          .tag("automatic")
+          VStack(alignment: .leading, spacing: 2) {
+            Text("节省流量")
+            Text("自动加载预览，不额外请求备用原图")
+              .font(.footnote).foregroundStyle(.secondary)
+          }
+          .tag("dataSaving")
+          VStack(alignment: .leading, spacing: 2) {
+            Text("手动加载")
+            Text("仅在点击后加载媒体")
+              .font(.footnote).foregroundStyle(.secondary)
+          }
+          .tag("manual")
+        }
+        .pickerStyle(.inline)
+      } header: {
+        Text("图片与视频")
+      } footer: {
+        Text("此设置只影响帖子媒体和视频封面，不影响头像、贴吧图标或表情。")
+      }
+
+      Section {
+        Button("恢复默认设置", role: .destructive) {
+          TiebaEntry.resetReadingPreferences()
+          tieba = TiebaEntry.settingsSnapshot()
+        }
+        .disabled(isDefaultReading)
+      }
+    }
+    .navigationTitle("贴吧阅读设置")
+    .navigationBarTitleDisplayMode(.inline)
+    .onAppear { tieba = TiebaEntry.settingsSnapshot() }
+    .fileImporter(
+      isPresented: $showsFontImporter,
+      allowedContentTypes: [UTType(filenameExtension: "ttf"), UTType(filenameExtension: "otf")]
+        .compactMap { $0 },
+      allowsMultipleSelection: false
+    ) { result in
+      handleFontImport(result)
+    }
+    .confirmationDialog(
+      "删除这个字体？",
+      isPresented: Binding(
+        get: { pendingFontDeletion != nil },
+        set: { if !$0 { pendingFontDeletion = nil } }),
+      titleVisibility: .visible
+    ) {
+      if let pendingFontDeletion {
+        Button("删除字体", role: .destructive) {
+          do {
+            try TiebaEntry.removeImportedReaderFont(
+              postScriptName: pendingFontDeletion.postScriptName)
+            tieba = TiebaEntry.settingsSnapshot()
+          } catch {
+            fontError = error.localizedDescription
+          }
+          self.pendingFontDeletion = nil
+        }
+      }
+      Button("取消", role: .cancel) { pendingFontDeletion = nil }
+    } message: {
+      Text("删除后使用这个字体的阅读设置会恢复为系统默认。")
+    }
+    .alert("字体操作失败", isPresented: Binding(
+      get: { fontError != nil },
+      set: { if !$0 { fontError = nil } }
+    )) {
+      Button("好", role: .cancel) {}
+    } message: {
+      Text(fontError ?? "")
+    }
+  }
+
+  private var isDefaultReading: Bool {
+    tieba.readingFontFamily == "system" && tieba.readingFontSize == "standard"
+      && tieba.readingLineSpacing == "standard" && tieba.readingReplySort == 2
+      && tieba.readingMediaLoading == "automatic"
+  }
+
+  private var previewFontSize: CGFloat {
+    switch tieba.readingFontSize {
+    case "small": return 17 * 0.90
+    case "large": return 17 * 1.12
+    case "extraLarge": return 17 * 1.25
+    default: return 17
+    }
+  }
+
+  private var previewLineSpacing: CGFloat {
+    switch tieba.readingLineSpacing {
+    case "compact": return 3
+    case "relaxed": return 6
+    default: return 4
+    }
+  }
+
+  private func stringBinding(
+    _ key: WritableKeyPath<TiebaSettingsSnapshot, String>,
+    update: @escaping (String) -> Void
+  ) -> Binding<String> {
+    Binding(
+      get: { tieba[keyPath: key] },
+      set: { value in
+        tieba[keyPath: key] = value
+        update(value)
+      })
+  }
+
+  private var replySortBinding: Binding<Int> {
+    Binding(
+      get: { tieba.readingReplySort },
+      set: { value in
+        tieba.readingReplySort = value
+        TiebaEntry.updateSettings(readingReplySort: value)
+      })
+  }
+
+  private func handleFontImport(_ result: Result<[URL], Error>) {
+    do {
+      guard let url = try result.get().first, !isImportingFont else { return }
+      isImportingFont = true
+      Task {
+        do {
+          try await TiebaEntry.importReaderFont(from: url)
+          tieba = TiebaEntry.settingsSnapshot()
+        } catch {
+          fontError = error.localizedDescription
+        }
+        isImportingFont = false
+      }
+    } catch {
+      fontError = error.localizedDescription
+    }
+  }
+}
+
+// MARK: - 统一设置子页：贴吧本地保存的帖子（简单版）
+
+struct TiebaSavedThreadsSettingsView: View {
+  let onChanged: () -> Void
+  @State private var entries = TiebaEntry.savedThreads()
+  @State private var searchText = ""
+  @State private var storageText: String?
+  @State private var confirmingClear = false
+  @State private var errorMessage: String?
+
+  private var visibleEntries: [TiebaSavedThreadSummary] {
+    let keyword = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !keyword.isEmpty else { return entries }
+    return entries.filter {
+      $0.title.localizedCaseInsensitiveContains(keyword)
+        || $0.authorName.localizedCaseInsensitiveContains(keyword)
+        || $0.forumName.localizedCaseInsensitiveContains(keyword)
+    }
+  }
+
+  var body: some View {
+    List {
+      Section {
+        if entries.isEmpty {
+          Text("还没有本地保存。在帖子页右上角的更多菜单中选择“保存到本地”。")
+            .foregroundStyle(.secondary)
+        } else if visibleEntries.isEmpty {
+          Text("没有匹配的帖子，换个标题、作者或贴吧名称搜索。")
+            .foregroundStyle(.secondary)
+        } else {
+          ForEach(visibleEntries) { entry in
+            VStack(alignment: .leading, spacing: 3) {
+              Text(entry.title).lineLimit(2)
+              Text("\(entry.forumName) · \(entry.authorName) · \(entry.replyCount) 回复")
+                .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+              HStack(spacing: 8) {
+                Text(entry.savedAt, format: .dateTime.year().month().day())
+                if entry.newReplyCount > 0 {
+                  Text("+\(entry.newReplyCount) 新回复")
+                    .foregroundStyle(.orange)
+                }
+              }
+              .font(.footnote).foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 2)
+            .swipeActions(edge: .trailing) {
+              Button("删除", role: .destructive) { remove(entry) }
+            }
+          }
+        }
+        if !entries.isEmpty {
+          Button("清空全部", role: .destructive) { confirmingClear = true }
+        }
+      } footer: {
+        Text(footerText)
+      }
+    }
+    .navigationTitle("本地保存的帖子")
+    .navigationBarTitleDisplayMode(.inline)
+    .searchable(text: $searchText, prompt: "搜索标题、作者或贴吧")
+    .toolbar { EditButton() }
+    .task { await refreshStorage() }
+    .confirmationDialog("清空全部本地保存？", isPresented: $confirmingClear, titleVisibility: .visible) {
+      Button("清空全部", role: .destructive) {
+        Task {
+          do {
+            try await TiebaEntry.clearSavedThreads()
+            reload()
+          } catch {
+            errorMessage = error.localizedDescription
+          }
+        }
+      }
+      Button("取消", role: .cancel) {}
+    } message: {
+      Text("帖子快照和离线媒体都会从这台设备删除。")
+    }
+    .alert("操作失败", isPresented: Binding(
+      get: { errorMessage != nil },
+      set: { if !$0 { errorMessage = nil } }
+    )) {
+      Button("好", role: .cancel) {}
+    } message: {
+      Text(errorMessage ?? "")
+    }
+  }
+
+  private var footerText: String {
+    var lines: [String] = []
+    if let storageText {
+      lines.append("共占用 \(storageText)，最多保存 100 个帖子。")
+    }
+    lines.append("这里可查看、搜索、删除和清空本地保存；离线快照详情阅读、备份导入导出、检查新回复依赖贴吧模块内的快照模型与离线媒体存储，未搬进统一设置。")
+    return lines.joined(separator: "\n")
+  }
+
+  private func remove(_ entry: TiebaSavedThreadSummary) {
+    Task {
+      do {
+        try await TiebaEntry.removeSavedThread(id: entry.id)
+        reload()
+      } catch {
+        errorMessage = error.localizedDescription
+      }
+    }
+  }
+
+  private func reload() {
+    entries = TiebaEntry.savedThreads()
+    onChanged()
+    Task { await refreshStorage() }
+  }
+
+  private func refreshStorage() async {
+    let bytes = await TiebaEntry.savedThreadsStorageByteCount()
+    storageText = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+  }
+}
+
+// MARK: - 统一设置子页：微博 / X 账号管理
+
+struct WeiboAccountsSettingsView: View {
+  @State private var accounts = WeiboEntry.managedAccounts()
+  @State private var removing: WeiboManagedAccount?
+  @State private var errorMessage: String?
+  @State private var loginFeed: String?
+  @State private var showingLogin = false
+
+  var body: some View {
+    List {
+      Section {
+        Text("此处管理微博和 X 的内容来源账号，不会创建独立账号。已连接账号的信息流会一起显示；移除仅清除本机登录状态。")
+          .font(.footnote).foregroundStyle(.secondary)
+      }
+      ForEach([("weibo", "微博"), ("x", "X")], id: \.0) { platform, label in
+        Section(label) {
+          ForEach(accounts.filter { $0.platform == platform }) { account in
+            VStack(alignment: .leading, spacing: 6) {
+              Text(account.name).font(.headline)
+              Text(statusText(account))
+                .font(.footnote).foregroundStyle(.secondary)
+              HStack(spacing: 16) {
+                if account.expired {
+                  Button("重新登录") { login(platform) }
+                } else if platform == "weibo", !account.isCurrentWeibo {
+                  Button("使用") {
+                    _ = WeiboEntry.useWeiboAccount(id: account.id)
+                    accounts = WeiboEntry.managedAccounts()
+                  }
+                }
+                Spacer()
+                Button("移除", role: .destructive) { removing = account }
+              }
+              .buttonStyle(.borderless)
+            }
+            .padding(.vertical, 4)
+          }
+          Button("添加\(label)账号", systemImage: "plus") { login(platform) }
+        }
+      }
+      Section {
+        Text("账号主页入口依赖微博模块内部导航，未搬进统一设置；在对应平台的「我的」页进入。")
+          .font(.footnote).foregroundStyle(.secondary)
+      }
+    }
+    .navigationTitle("微博 / X 账号管理")
+    .navigationBarTitleDisplayMode(.inline)
+    .onAppear { accounts = WeiboEntry.managedAccounts() }
+    .sheet(isPresented: $showingLogin, onDismiss: {
+      accounts = WeiboEntry.managedAccounts()
+    }) {
+      CachedHostedViewController(make: {
+        WeiboEntry.makeLoginViewController(feed: loginFeed ?? "weibo")
+      })
+      .ignoresSafeArea()
+    }
+    .confirmationDialog(
+      "移除账号",
+      isPresented: Binding(
+        get: { removing != nil },
+        set: { if !$0 { removing = nil } }),
+      titleVisibility: .visible,
+      presenting: removing
+    ) { account in
+      Button("移除 \(account.name)", role: .destructive) {
+        removing = nil
+        Task {
+          do {
+            try await WeiboEntry.removeAccount(id: account.id)
+            accounts = WeiboEntry.managedAccounts()
+          } catch {
+            errorMessage = error.localizedDescription
+          }
+        }
+      }
+      Button("取消", role: .cancel) { removing = nil }
+    } message: { account in
+      Text("移除 \(account.platformLabel) · \(account.name)？其他账号保持登录。")
+    }
+    .alert("操作失败", isPresented: Binding(
+      get: { errorMessage != nil },
+      set: { if !$0 { errorMessage = nil } }
+    )) {
+      Button("好", role: .cancel) {}
+    } message: {
+      Text(errorMessage ?? "")
+    }
+  }
+
+  private func statusText(_ account: WeiboManagedAccount) -> String {
+    if account.expired { return "登录已过期" }
+    if account.isCurrentWeibo { return "已登录 · 微博功能当前账号" }
+    return "已登录"
+  }
+
+  private func login(_ platform: String) {
+    loginFeed = platform
+    showingLogin = true
+  }
+}
+
+// MARK: - 统一设置子页：模块关于文本（隐私 / 条款 / 许可）
+
+struct ModuleAboutTextView: View {
+  let title: String
+  let text: String?
+  let onlineURL: URL?
+  var monospaced = false
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 14) {
+        if let text {
+          ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, paragraph in
+            if paragraph.hasPrefix("# ") {
+              Text(String(paragraph.dropFirst(2))).font(.title2.bold())
+            } else if paragraph.hasPrefix("## ") {
+              Text(String(paragraph.dropFirst(3))).font(.headline).padding(.top, 8)
+            } else {
+              Text(paragraph)
+                .font(monospaced ? .caption.monospaced() : .body)
+                .textSelection(.enabled)
+            }
+          }
+        } else {
+          Text("暂时无法读取随包文本。").foregroundStyle(.secondary)
+        }
+        if let onlineURL {
+          Link("查看在线版本", destination: onlineURL)
+        }
+      }
+      .frame(maxWidth: 640, alignment: .leading)
+      .padding(16)
+      .frame(maxWidth: .infinity)
+    }
+    .navigationTitle(title)
+    .navigationBarTitleDisplayMode(.inline)
+  }
+
+  private var paragraphs: [String] {
+    (text ?? "").components(separatedBy: "\n\n").filter { !$0.isEmpty }
   }
 }
 

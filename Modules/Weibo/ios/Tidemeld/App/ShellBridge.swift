@@ -342,7 +342,30 @@ public struct WeiboSettingsSnapshot: Sendable {
     public var autoplayLivePhotos: Bool
     public var imageCacheLimitMB: Int
     public var filterKeywordCount: Int
+    /// 内容过滤关键词（已按模块规则规范化：去重、截断、最多 100 个）。
+    public var filterKeywords: [String]
     public var imageCacheUsageText: String
+}
+
+/// 统一设置页「微博 / X 账号管理」子页用的一条已连接账号。
+public struct WeiboManagedAccount: Identifiable, Sendable {
+    /// 模块账号键（"weibo:<uid>" / "x:<uid>"），use/remove 的入参。
+    public let id: String
+    /// "weibo" / "x"。
+    public let platform: String
+    public let platformLabel: String
+    public let name: String
+    public let expired: Bool
+    /// 是否为微博功能当前账号（仅微博账号可能为 true）。
+    public let isCurrentWeibo: Bool
+}
+
+/// 微博模块随包分发的关于文本（隐私政策 / 使用条款 / 开源许可全文），
+/// 统一设置页原生子页渲染用；读不到时为 nil。
+public struct WeiboAboutTexts: Sendable {
+    public let privacyPolicy: String?
+    public let terms: String?
+    public let license: String?
 }
 
 extension WeiboEntry {
@@ -389,13 +412,14 @@ extension WeiboEntry {
             autoplayLivePhotos: settings.autoplayLivePhotos,
             imageCacheLimitMB: settings.imageCacheLimitMB,
             filterKeywordCount: ContentFilter.keywords(settings.filterKeywords).count,
+            filterKeywords: ContentFilter.keywords(settings.filterKeywords),
             imageCacheUsageText: formatBytes(Int64(graph.images.diskUsage)))
     }
 
     public static func updateSettings(
         themeMode: String? = nil, textSize: String? = nil,
         imageQuality: String? = nil, autoplayLivePhotos: Bool? = nil,
-        imageCacheLimitMB: Int? = nil
+        imageCacheLimitMB: Int? = nil, filterKeywords: [String]? = nil
     ) {
         ensureGraph().settings.update { settings in
             if let themeMode, let value = ThemeMode(rawValue: themeMode) {
@@ -409,6 +433,13 @@ extension WeiboEntry {
             }
             if let autoplayLivePhotos { settings.autoplayLivePhotos = autoplayLivePhotos }
             if let imageCacheLimitMB { settings.imageCacheLimitMB = imageCacheLimitMB }
+            if let filterKeywords {
+                // 与模块内容过滤编辑页同一规范化（每行一个、去重、
+                // 每个最多 200 字、最多 100 个），写回同一存储键。
+                settings.filterKeywords = ContentFilter
+                    .keywords(filterKeywords.joined(separator: "\n"))
+                    .joined(separator: "\n")
+            }
         }
     }
 
@@ -416,14 +447,44 @@ extension WeiboEntry {
         await ensureGraph().images.clear()
     }
 
-    /// 统一设置页「微博/X 更多设置」：模块设置页独立宿主（自带导航栈，
-    /// 内部 NavigationLink 走 Route 目的地）。
-    public static func makeSettingsViewController() -> UIViewController {
+    // MARK: 统一设置页账号管理与关于（设置完全统一后不再宿主模块设置页）
+
+    /// 已连接的微博 / X 账号（统一设置页原生账号管理子页用）。
+    public static func managedAccounts() -> [WeiboManagedAccount] {
         let graph = ensureGraph()
-        graph.router.externalPath = []
-        let view = ExternalSettingsHost()
-            .environment(graph)
-        return UIHostingController(rootView: view)
+        return graph.accounts.accounts.map { account in
+            WeiboManagedAccount(
+                id: account.id,
+                platform: account.platform.rawValue,
+                platformLabel: account.platform.label,
+                name: account.name,
+                expired: account.expired,
+                isCurrentWeibo: account.platform == .weibo
+                    && graph.session.state.uid == account.session.account.uid)
+        }
+    }
+
+    /// 把某个微博账号设为微博功能当前账号；账号不存在/已过期返回 false。
+    @discardableResult
+    public static func useWeiboAccount(id: String) -> Bool {
+        ensureGraph().accounts.useWeibo(id)
+    }
+
+    /// 移除账号（只清本机登录状态，与模块账号管理页同一路径）。
+    public static func removeAccount(id: String) async throws {
+        try await ensureGraph().accounts.remove(id)
+    }
+
+    /// 关于文本全文（与模块关于页读同一批随包资源）。
+    public static func aboutTexts() -> WeiboAboutTexts {
+        func text(_ resource: String, _ ext: String?) -> String? {
+            Bundle.main.url(forResource: resource, withExtension: ext)
+                .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
+        }
+        return WeiboAboutTexts(
+            privacyPolicy: text("PRIVACY", "md"),
+            terms: text("TERMS", "md"),
+            license: text("LICENSE", nil))
     }
 }
 
@@ -463,27 +524,3 @@ private struct ExternalDetailHost: View {
     }
 }
 
-private struct ExternalSettingsHost: View {
-    @Environment(AppGraph.self) private var graph
-    @Namespace private var media
-    @State private var imageSources = ImageTransitionSources()
-
-    var body: some View {
-        NavigationStack(path: graph.router.externalPathBinding) {
-            SettingsPage()
-                .navigationTitle("微博 / X 设置")
-                .navigationBarTitleDisplayMode(.inline)
-                .navigationDestination(for: Route.self) { route in
-                    RouteView(route: route)
-                }
-        }
-        .overlay { ToastHost() }
-        .modifier(Presentations(media: media))
-        .environment(graph.toasts)
-        .environment(\.mediaNamespace, media)
-        .environment(\.imageTransitionSources, imageSources)
-        .tint(AppTheme.accent)
-        .preferredColorScheme(graph.settings.settings.themeMode.colorScheme)
-        .onDisappear { WeiboEntry.clearExternalDetail() }
-    }
-}
