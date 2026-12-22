@@ -629,6 +629,109 @@ extension TiebaUnifiedAdapter {
   }
 }
 
+// MARK: - 关注用户列表（包 E 聚合页）
+//
+// 四平台我关注的用户，各自独立分页/失败（壳层分区隔离）；
+// 未登录统一抛 UnifiedFollowingError.notLoggedIn 分区占位，
+// 不冒充空列表。只读列表，不做批量取关（写操作不在本包）。
+
+extension WeiboUnifiedAdapter {
+  /// 微博 ajax/friendships/friends，page 递增（语义真机未验，
+  /// 壳层去重+空页停兜底）。
+  func followingUsersPage(cursor: String?) async throws -> UnifiedFollowingUsersPage {
+    guard WeiboEntry.isWeiboLoggedIn else {
+      throw UnifiedFollowingError.notLoggedIn(.weibo)
+    }
+    let page = try await WeiboEntry.followingUsersPage(cursor: cursor)
+    return UnifiedFollowingUsersPage(
+      users: page.items.map { dto in
+        UnifiedFollowingUser(
+          platform: .weibo, authorID: dto.id, name: dto.name,
+          subtitle: dto.description ?? dto.verifiedReason,
+          avatarURL: dto.avatarURL, isVerified: dto.verified,
+          route: UnifiedAuthorRoute(
+            platform: .weibo, authorID: dto.id, screenName: dto.name,
+            name: dto.name, avatarURL: dto.avatarURL))
+      },
+      nextCursor: page.nextCursor, hasMore: page.hasMore,
+      totalCount: page.totalCount)
+  }
+}
+
+extension ZhihuUnifiedAdapter {
+  /// 知乎 members/{token}/followees，paging.next 分页。
+  func followingUsersPage(cursor: String?) async throws -> UnifiedFollowingUsersPage {
+    let summary = await ZhihuEntry.accountSummary()
+    guard summary.isLoggedIn else {
+      throw UnifiedFollowingError.notLoggedIn(.zhihu)
+    }
+    let page = try await ZhihuEntry.followingUsersPage(cursor: cursor)
+    return UnifiedFollowingUsersPage(
+      users: page.people.map { person in
+        let key = person.profileKey ?? person.id
+        return UnifiedFollowingUser(
+          platform: .zhihu, authorID: key, name: person.name,
+          subtitle: person.headline.isEmpty ? nil : person.headline,
+          avatarURL: person.avatarURL,
+          route: UnifiedAuthorRoute(
+            platform: .zhihu, authorID: key, name: person.name,
+            handle: person.headline.isEmpty ? nil : person.headline,
+            avatarURL: person.avatarURL))
+      },
+      nextCursor: page.nextCursor, hasMore: page.hasMore,
+      totalCount: page.totalCount)
+  }
+}
+
+extension TiebaUnifiedAdapter {
+  /// 贴吧 followList 现成接口经 TiebaEntry 暴露，pn 页码分页。
+  func followingUsersPage(cursor: String?) async throws -> UnifiedFollowingUsersPage {
+    let summary = await TiebaEntry.accountSummary()
+    guard summary.isLoggedIn else {
+      throw UnifiedFollowingError.notLoggedIn(.tieba)
+    }
+    let page = try await TiebaEntry.followedUsersPage(cursor: cursor)
+    return UnifiedFollowingUsersPage(
+      users: page.users.map { dto in
+        UnifiedFollowingUser(
+          platform: .tieba, authorID: dto.id, name: dto.displayName,
+          subtitle: dto.name.isEmpty || dto.name == dto.displayName
+            ? nil : dto.name,
+          avatarURL: dto.avatarURL,
+          route: UnifiedAuthorRoute(
+            platform: .tieba, authorID: dto.id, name: dto.displayName,
+            avatarURL: dto.avatarURL, portrait: dto.portrait))
+      },
+      nextCursor: page.nextCursor, hasMore: page.hasMore,
+      totalCount: page.totalCount)
+  }
+}
+
+extension XUnifiedAdapter {
+  /// X GraphQL Following 新接口（queryId 自愈）；需梯子，
+  /// 壳层懒加载点开才拉，失效只占位 X 区。
+  func followingUsersPage(cursor: String?) async throws -> UnifiedFollowingUsersPage {
+    guard WeiboEntry.isXLoggedIn else {
+      throw UnifiedFollowingError.notLoggedIn(.x)
+    }
+    let page = try await WeiboEntry.xFollowingUsersPage(cursor: cursor)
+    return UnifiedFollowingUsersPage(
+      users: page.items.map { dto in
+        UnifiedFollowingUser(
+          platform: .x, authorID: dto.id, name: dto.name,
+          subtitle: dto.description.map { "@\(dto.handle) · \($0)" }
+            ?? "@\(dto.handle)",
+          avatarURL: dto.avatarURL, isVerified: dto.verified,
+          route: UnifiedAuthorRoute(
+            platform: .x, authorID: dto.id, screenName: dto.handle,
+            name: dto.name, handle: "@\(dto.handle)",
+            avatarURL: dto.avatarURL, owner: page.owner))
+      },
+      nextCursor: page.nextCursor, hasMore: page.hasMore,
+      totalCount: nil)
+  }
+}
+
 // MARK: - 本地收藏夹（微博 / X 无收藏真接口）
 
 /// 微博模块/API 无 favorites create/destroy、X 无 bookmark 接口

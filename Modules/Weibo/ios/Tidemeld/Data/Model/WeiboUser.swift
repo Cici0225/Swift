@@ -60,7 +60,17 @@ struct UserProfile: Sendable, Hashable {
 
     /// Reads the `data` object of `profile/info`.
     static func from(_ json: JSON?) -> UserProfile? {
-        guard let map = json?["user"], map.isObject, let user = WeiboUser.from(map) else { return nil }
+        guard let map = json?["user"] else { return nil }
+        var profile = from(userObject: map)
+        profile?.blocking = json?["block"]?.bool == true
+        return profile
+    }
+
+    /// Reads one user object of the shape `profile/info` embeds as
+    /// `data.user` and `friendships/friends` lists in `users[]`
+    /// (包 E 关注用户列表复用同一解析，不另写一套字段猜测）。
+    static func from(userObject map: JSON) -> UserProfile? {
+        guard map.isObject, let user = WeiboUser.from(map) else { return nil }
         func trimmed(_ value: JSON?) -> String? {
             let text = value?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
             return text?.isEmpty == false ? text : nil
@@ -77,7 +87,6 @@ struct UserProfile: Sendable, Hashable {
             friendsCount: map["friends_count"]?.int,
             statusesCount: map["statuses_count"]?.int,
             following: map["following"]?.bool == true,
-            followsMe: map["follow_me"]?.bool == true,
-            blocking: json?["block"]?.bool == true)
+            followsMe: map["follow_me"]?.bool == true)
     }
 }

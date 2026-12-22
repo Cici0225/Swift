@@ -319,6 +319,47 @@ protocol UnifiedPlatformAdapter: Sendable {
   func page(cursor: String?) async throws -> UnifiedPage
 }
 
+// MARK: - 关注用户（包 E 聚合页）
+
+/// 我关注的一个用户（四平台统一行形态）：头像/昵称/副标题/
+/// 认证，点行经 route 进包 D 统一用户页。subtitle 为 handle
+/// 或简介/headline（平台有什么显什么，无则 nil 不占位）。
+struct UnifiedFollowingUser: Identifiable, Hashable, Sendable {
+  let platform: UnifiedPlatform
+  /// 平台作者 id（微博 uid / 知乎 profileKey / 贴吧 uid / X id）。
+  let authorID: String
+  var name: String
+  var subtitle: String? = nil
+  var avatarURL: URL? = nil
+  var isVerified: Bool = false
+  /// 统一用户页路由（包 D 骨架，含贴吧 portrait / X owner）。
+  var route: UnifiedAuthorRoute
+
+  var id: String { "\(platform.rawValue):\(authorID)" }
+}
+
+/// 关注用户一页：cursor 不透明（微博/贴吧页码、知乎 paging.next、
+/// X Bottom cursor），totalCount 拿不到为 nil（X 恒 nil，
+/// 只显已加载数，不编造总数）。
+struct UnifiedFollowingUsersPage: Sendable {
+  var users: [UnifiedFollowingUser]
+  var nextCursor: String?
+  var hasMore: Bool
+  var totalCount: Int? = nil
+}
+
+/// 未登录与加载失败分开：分区占位提示登录，不冒充空列表，
+/// 也不与网络/接口错误混为一谈。
+enum UnifiedFollowingError: Error, LocalizedError {
+  case notLoggedIn(UnifiedPlatform)
+  var errorDescription: String? {
+    switch self {
+    case .notLoggedIn(let platform):
+      return "未登录\(platform.rawValue)，登录后可看关注用户"
+    }
+  }
+}
+
 // MARK: - 统一设置（模型层开关）
 
 enum UnifiedSettings {

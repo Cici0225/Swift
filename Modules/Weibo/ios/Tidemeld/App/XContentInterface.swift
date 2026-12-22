@@ -159,6 +159,23 @@ public struct XAuthorDTO: Sendable, Identifiable {
     }
 }
 
+/// 我关注的用户一页（包 E 关注用户聚合页）。Following 响应不带
+/// 关注总数，totalCount 恒 nil（壳层只显已加载数，不编造）；
+/// owner 为来源 X 账号 id（行点击进统一用户页路由用）。
+public struct XFollowingUsersPage: Sendable {
+    public let items: [XAuthorDTO]
+    public let nextCursor: String?
+    public let hasMore: Bool
+    public let owner: String
+
+    public init(items: [XAuthorDTO], nextCursor: String?, hasMore: Bool, owner: String) {
+        self.items = items
+        self.nextCursor = nextCursor
+        self.hasMore = hasMore
+        self.owner = owner
+    }
+}
+
 // MARK: - 内容接口
 
 extension WeiboEntry {
@@ -372,6 +389,24 @@ extension WeiboEntry {
                     }
                 })
             return (result.following, result.requested)
+        }
+    }
+
+    /// 我关注的用户一页（包 E）：GraphQL Following 新接口，
+    /// queryId 走包 B 自愈机制；未登录抛错由壳层分区占位。
+    /// X 需梯子，壳层懒加载（点开才拉），失效只占位本区。
+    public static func xFollowingUsersPage(cursor: String?)
+        async throws -> XFollowingUsersPage
+    {
+        try await xRead { account, api in
+            let page = try await api.following(
+                account.session, cursor: cursor, onCookies: xCookies(account))
+            return XFollowingUsersPage(
+                items: page.items.map {
+                    dto(of: $0, ownUID: account.session.account.uid)
+                },
+                nextCursor: page.nextCursor, hasMore: page.nextCursor != nil,
+                owner: account.id)
         }
     }
 

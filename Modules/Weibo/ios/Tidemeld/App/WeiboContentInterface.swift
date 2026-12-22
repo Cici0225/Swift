@@ -320,6 +320,25 @@ public struct WeiboAuthorPageDTO: Sendable {
     }
 }
 
+/// 我关注的用户一页（包 E 关注用户聚合页；cursor 为页码字符串，
+/// totalCount 为服务端 total_number，拿不到为 nil 不编造）。
+public struct WeiboFollowingUsersPage: Sendable {
+    public let items: [WeiboAuthorDTO]
+    public let nextCursor: String?
+    public let hasMore: Bool
+    public let totalCount: Int?
+
+    public init(
+        items: [WeiboAuthorDTO], nextCursor: String?, hasMore: Bool,
+        totalCount: Int?
+    ) {
+        self.items = items
+        self.nextCursor = nextCursor
+        self.hasMore = hasMore
+        self.totalCount = totalCount
+    }
+}
+
 // MARK: - 内容接口
 
 extension WeiboEntry {
@@ -599,6 +618,25 @@ extension WeiboEntry {
             uid: target, following: following,
             isCurrent: { await MainActor.run { ensureGraph().session.state.uid == ownUID } })
         return result.following
+    }
+
+    /// 我关注的用户一页（包 E）：ajax/friendships/friends，
+    /// page 递增分页（语义真机未验，见 WeiboAPI.fetchFollowing
+    /// 注释）；未登录抛错由壳层分区占位提示登录，不冒充空列表。
+    /// 只读列表，不做批量取关等写操作。
+    public static func followingUsersPage(cursor: String?)
+        async throws -> WeiboFollowingUsersPage
+    {
+        let graph = ensureGraph()
+        guard let uid = graph.session.state.uid else {
+            throw WeiboError.api("请先登录微博")
+        }
+        let pageNumber = max(1, Int(cursor ?? "1") ?? 1)
+        let page = try await graph.api.fetchFollowing(uid: uid, page: pageNumber)
+        return WeiboFollowingUsersPage(
+            items: page.items.map(dto(of:)),
+            nextCursor: page.nextCursor, hasMore: page.nextCursor != nil,
+            totalCount: page.total)
     }
 
     // 接口实况（第二包 C 组核查）：模块/API 内无微博收藏

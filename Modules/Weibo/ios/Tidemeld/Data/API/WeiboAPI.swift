@@ -257,6 +257,30 @@ final class WeiboAPI: Sendable {
         return profile
     }
 
+    /// Page [page] (from 1) of the users [uid] follows （包 E 关注用户
+    /// 聚合页；调研-关注用户与关注按钮-微博知乎-2026-12-22 §2 实证
+    /// 端点，f2/药方/WeiboSpider 同通道）。不带 relate 即关注列表，
+    /// `users[]` 与 profile/info 的 user 对象同形状，复用
+    /// `UserProfile.from(userObject:)`。分页语义真机未验：page 递增
+    /// 翻页，`next_cursor` 为 0/缺失或本页为空即到底（next_cursor
+    /// 是偏移量语义，不写死页大小）；壳层另做去重与空页停，
+    /// 防服务端重复回同一页时无限续拉。`total_number` 为关注总数。
+    func fetchFollowing(uid: String, page: Int = 1) async throws -> Paged<UserProfile> {
+        let json = try await getJSON(
+            "\(Self.web)/ajax/friendships/friends",
+            [("page", max(1, page)), ("uid", uid)])
+        let users = (json["users"]?.objects ?? []).compactMap {
+            UserProfile.from(userObject: $0)
+        }
+        let nextCursor = json["next_cursor"]?.int ?? 0
+        let hasMore = !users.isEmpty && nextCursor > 0
+        devLog("following p\(page): \(users.count), more=\(hasMore)")
+        return Paged(
+            items: users,
+            nextCursor: hasMore ? "\(max(1, page) + 1)" : nil,
+            total: json["total_number"]?.int.map { Int(clamping: $0) })
+    }
+
     /// Page [page] (from 1) of the statuses of user [uid], newest first after
     /// any pinned ones.
     func fetchUserStatuses(uid: String, page: Int = 1) async throws -> Paged<Status> {

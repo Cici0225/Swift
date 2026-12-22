@@ -178,6 +178,26 @@ public struct TiebaAuthorPageDTO: Sendable {
     public let hasMore: Bool
 }
 
+/// 我关注的用户摘要（包 E 关注用户聚合页）：模块内 followList
+/// 现成接口的壳层投影。portrait 是统一用户页关注/取关的必填
+/// 标识，一并暴露；name 为贴吧用户名、displayName 为昵称。
+public struct TiebaFollowedUserDTO: Sendable, Identifiable {
+    public let id: String
+    public let name: String
+    public let displayName: String
+    public let portrait: String
+    public let avatarURL: URL?
+}
+
+/// 我关注的用户一页（cursor 为页码字符串，totalCount 为
+/// total_follow_num）。
+public struct TiebaFollowedUsersPageDTO: Sendable {
+    public let users: [TiebaFollowedUserDTO]
+    public let nextCursor: String?
+    public let hasMore: Bool
+    public let totalCount: Int?
+}
+
 /// 关注的吧摘要。注意：TiebaPure 现有关注列表接口只返回 id/吧名/头像，
 /// 无等级与今日签到状态，`levelName` 恒为 ""、`isSign` 恒为 false（近似项）。
 public struct TiebaForumSummary: Identifiable, Sendable {
@@ -362,6 +382,18 @@ public enum TiebaEntry {
         let runtime = await MainActor.run { TiebaRuntime.shared }
         try await runtime.setFollowing(
             userID: userID, portrait: portrait, name: name, following: following)
+    }
+
+    /// 我关注的用户一页（包 E 关注用户聚合页）：模块内
+    /// userRelationships(.following) 即 /c/u/follow/followList
+    /// 现成接口，此前只缺暴露；cursor 为页码字符串。未登录
+    /// 抛错由壳层分区占位提示登录，不冒充空列表。只读列表，
+    /// 不做批量取关。
+    public static func followedUsersPage(cursor: String?)
+        async throws -> TiebaFollowedUsersPageDTO
+    {
+        let runtime = await MainActor.run { TiebaRuntime.shared }
+        return try await runtime.followedUsersPage(cursor: cursor)
     }
 
     /// 登录宿主（包 D 添加账号：直达模块现有百度网页登录，
@@ -847,6 +879,32 @@ final class TiebaRuntime: ObservableObject {
             displayName: name ?? "", portrait: portrait)
         try await environment.api.setUserFollowed(
             account: account, user: user, followed: following)
+    }
+
+    /// 我关注的用户一页（包 E）：followList 现成接口暴露，
+    /// pn 页码分页、has_more 判尾、total_follow_num 计数。
+    func followedUsersPage(cursor: String?) async throws -> TiebaFollowedUsersPageDTO {
+        await ensureAccountLoaded()
+        guard let account else {
+            throw TiebaEntryError(message: "请先登录贴吧")
+        }
+        let pageNumber = max(1, cursor.flatMap(Int.init) ?? 1)
+        let page = try await environment.api.followedUsers(
+            account: account, page: pageNumber)
+        let users = page.users.map { user in
+            TiebaFollowedUserDTO(
+                id: String(user.id),
+                name: user.name,
+                displayName: user.displayNameResolved,
+                portrait: user.portrait,
+                avatarURL: user.portraitURL)
+        }
+        let hasMore = page.hasMore && !users.isEmpty
+        return TiebaFollowedUsersPageDTO(
+            users: users,
+            nextCursor: hasMore ? String(pageNumber + 1) : nil,
+            hasMore: hasMore,
+            totalCount: page.totalCount > 0 ? page.totalCount : nil)
     }
 
     func followedForums() async throws -> [TiebaForumSummary] {

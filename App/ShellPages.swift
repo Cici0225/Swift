@@ -458,7 +458,7 @@ struct TiebaSearchView: View {
 // MARK: - 共用「我的」页
 //
 // 顶栏三段式（包 D）：左粗体「我的」/ 中搜索设置项（输入过滤
-// 设置项）/ 右「关注用户」入口（聚合页包 E 接真，本包占位页）。
+// 设置项）/ 右「关注用户」入口（包 E 四平台关注列表聚合页）。
 // 账号区（微博/贴吧/知乎/X 顺序，用户 2026-12-22 17:26 定）
 // 在上：点账号进各自统一用户页（本人主页），左滑删除移除该
 // 账号登录态（二次确认），昵称下不冗余显示平台名（右侧徽标
@@ -563,7 +563,7 @@ struct MyPageView: View {
         UnifiedAuthorDestinationView(route: route)
       }
       .navigationDestination(isPresented: $showingFollowingUsers) {
-        FollowingUsersPlaceholderView()
+        FollowingUsersView()
       }
     }
     .confirmationDialog(

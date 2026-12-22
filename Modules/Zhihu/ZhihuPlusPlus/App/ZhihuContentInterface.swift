@@ -305,6 +305,43 @@ extension ZhihuEntry {
         try await ZhihuAPI.followMember(key, follow: following)
     }
 
+    /// 我关注的用户一页（包 E）：GET /api/v4/members/{token}/
+    /// followees（调研-关注用户与关注按钮-微博知乎-2026-12-22 §3
+    /// 实证端点与 include），paging.next 分页、is_end 停，
+    /// 与 authorContentPage 同一不透明 cursor 模式；签名/xsrf
+    /// 由 ZhihuClient 自动处理。未登录抛 401 由壳层分区占位
+    /// 提示登录，不冒充空列表。只读列表，不做批量取关。
+    public static func followingUsersPage(cursor: String?)
+        async throws -> ZhihuFollowingUsersPage
+    {
+        await primeIfNeeded()
+        guard AccountStore.shared.isLoggedIn,
+            let token = AccountStore.shared.profile?.urlToken, !token.isEmpty
+        else {
+            throw ZhihuError(message: "请先登录知乎", statusCode: 401)
+        }
+        let url = cursor
+            ?? "https://www.zhihu.com/api/v4/members/\(ZhihuClient.percentEncode(token))/followees?offset=0&limit=20"
+        let json = try await ZhihuClient.shared.json(
+            .get, url,
+            include: "data[*].answer_count,articles_count,gender,follower_count,is_followed,is_following,badge[?(type=best_answerer)].topics")
+        let people = json["data"].array.compactMap { member -> ZhihuPersonSummary? in
+            guard let author = Author(json: member), !author.id.isEmpty,
+                author.id != "0"
+            else { return nil }
+            return ZhihuPersonSummary(
+                id: author.id, name: author.name, headline: author.headline,
+                avatarURL: author.avatarURL, profileKey: author.profileKey)
+        }
+        let next = json["paging"]["next"].nonEmptyString
+        let isEnd = json["paging"]["is_end"].bool ?? (next == nil)
+        return ZhihuFollowingUsersPage(
+            people: people,
+            nextCursor: isEnd ? nil : next,
+            hasMore: !isEnd && next != nil && !people.isEmpty,
+            totalCount: json["paging"]["totals"].int)
+    }
+
     /// 作者回答/文章分页。cursor 为上一页 paging.next（不透明），
     /// nil 取第一页；解析与原生 PeopleView 同一 include/FeedParser。
     public static func authorContentPage(

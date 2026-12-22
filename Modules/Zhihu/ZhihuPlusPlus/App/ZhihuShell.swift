@@ -255,6 +255,15 @@ public struct ZhihuAuthorContentPage: Sendable {
     public let hasMore: Bool
 }
 
+/// 我关注的用户一页（包 E 关注用户聚合页；cursor 为 paging.next
+/// 不透明地址，totalCount 为 paging.totals，拿不到为 nil）。
+public struct ZhihuFollowingUsersPage: Sendable {
+    public let people: [ZhihuPersonSummary]
+    public let nextCursor: String?
+    public let hasMore: Bool
+    public let totalCount: Int?
+}
+
 /// 收藏夹 DTO（统一详情收藏面板用）。
 public struct ZhihuFavoriteFolder: Identifiable, Sendable, Hashable {
     public let id: String

@@ -122,18 +122,3 @@ struct ShellTopBarSearchField: View {
     }
   }
 }
-
-/// 「关注用户」聚合页占位（包 D 只留入口，包 E 接四平台
-/// 关注列表真接口）。如实标注，不编造数据。
-struct FollowingUsersPlaceholderView: View {
-  var body: some View {
-    ContentUnavailableView(
-      "关注用户即将接入",
-      systemImage: "person.2",
-      description: Text(
-        "微博 / 贴吧 / 知乎 / X 关注的人将在此聚合显示，下一包接入。"))
-      .navigationTitle("关注用户")
-      .navigationBarTitleDisplayMode(.inline)
-      .toolbar(.hidden, for: .tabBar)
-  }
-}

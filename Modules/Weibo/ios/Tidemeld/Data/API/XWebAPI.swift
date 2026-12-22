@@ -469,6 +469,32 @@ final class XWebAPI: Sendable {
         }
     }
 
+    /// 我关注的用户一页（包 E 新接口）：GraphQL Following 是唯一
+    /// 通道（REST friends/list 已退役，无兜底）。queryId/features
+    /// 种子值录自 fa0311/twitter-openapi placeholder.json
+    /// （2026-12-22，与包 B HomeTimeline 同源同法，见 x-web.json
+    /// Following 条目）；variables 同录制形态（userId/count 20/
+    /// includePromotedContent false/withGrokTranslatedBio），
+    /// 分页带 cursor。queryId 轮换失效（404/422）走 query()
+    /// 自愈拉 placeholder 更新重试一次；仍失效如实抛错，壳层
+    /// 分区占位，不拖累其他平台。只读列表，不做批量取关。
+    func following(
+        _ stored: StoredSession, cursor: String?,
+        onCookies: (@Sendable (Cookies) async -> Void)? = nil
+    ) async throws -> Paged<XUserProfile> {
+        try await withSession(stored, onCookies: onCookies) { cookies in
+            var variables: [String: JSON] = [
+                "userId": .string(stored.account.uid), "count": .int(20),
+                "includePromotedContent": .bool(false),
+                "withGrokTranslatedBio": .bool(true),
+            ]
+            if let cursor { variables["cursor"] = .string(cursor) }
+            return try parseXFollowing(
+                await query("Following", variables: .object(variables), cookies: &cookies),
+                previousCursor: cursor)
+        }
+    }
+
     func conversation(
         _ stored: StoredSession, id: String, cursor: String?,
         onCookies: (@Sendable (Cookies) async -> Void)? = nil
