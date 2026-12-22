@@ -233,23 +233,26 @@ struct ZhihuFeedListView: View {
             .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
           }
           ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
-            Group {
-              if surface == .hot {
-                HStack(alignment: .top, spacing: 10) {
-                  Text("\(index + 1)")
-                    .font(.title3.weight(.bold))
-                    .foregroundStyle(index < 3 ? .orange : .secondary)
-                    .frame(width: 28)
-                  UnifiedPostCard(post: item, onOpen: { onOpen(item) })
-                }
-              } else {
+            if surface == .hot {
+              HStack(alignment: .top, spacing: 10) {
+                Text("\(index + 1)")
+                  .font(.title3.weight(.bold))
+                  .foregroundStyle(index < 3 ? .orange : .secondary)
+                  .frame(width: 28)
                 UnifiedPostCard(post: item, onOpen: { onOpen(item) })
+                  .onAppear {
+                    if item.id.key == model.items.last?.id.key {
+                      Task { await model.loadMore() }
+                    }
+                  }
               }
-            }
-            .onAppear {
-              if item.id.key == model.items.last?.id.key {
-                Task { await model.loadMore() }
-              }
+            } else {
+              UnifiedPostCard(post: item, onOpen: { onOpen(item) })
+                .onAppear {
+                  if item.id.key == model.items.last?.id.key {
+                    Task { await model.loadMore() }
+                  }
+                }
             }
           }
           if model.isLoading {
