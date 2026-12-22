@@ -891,12 +891,9 @@ struct UnifiedCommentRow: View {
       .clipShape(RoundedRectangle(cornerRadius: 10))
     }
     HStack(spacing: 16) {
-      if raw?.isLoggedIn == true {
-        Button("回复") {
-          replyTarget = comment
-          showingComposer = true
-        }
-        .font(.caption)
+      if isLoggedIn {
+        Button("回复") { onReply(comment) }
+          .font(.caption)
       }
       if !isChild, comment.childCount > comment.children.count,
         !expanded
