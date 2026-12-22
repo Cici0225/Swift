@@ -597,7 +597,7 @@ struct WeiboNoticesView: View {
       loadedKinds.insert(currentKind)
       error = nil
     } catch {
-      error = error.localizedDescription
+      self.error = error.localizedDescription
       hasMore = false
     }
   }
