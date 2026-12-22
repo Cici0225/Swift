@@ -23,7 +23,7 @@ struct ThreadDetailView: View {
     private let openSearchInParent: ((SearchScope) -> Void)?
     private let openUserInParent: ((UserSummary) -> Void)?
     private let openForumInParent: ((Forum) -> Void)?
-    /// 统一详情 chrome（第二包 C 组）：左胶囊返回+楼主、右胶囊进吧、
+    /// 统一详情 chrome（第二包 C 组）：系统返回+楼主胶囊、右胶囊进吧+更多圆钮、
     /// 底部固定评论+点赞+收藏+看评论，与微博/知乎/X 同形态。
     /// 默认开启（首页 push 进详情也统一）；onClose 为聚合/模态宿主的
     /// 关闭回调，nil 时走系统 dismiss/pop。initial* 为宿主已知的
@@ -186,11 +186,6 @@ struct ThreadDetailView: View {
                 }
             }
             .overlay(alignment: .top) {
-                if unifiedChrome {
-                    unifiedTopBar
-                }
-            }
-            .overlay(alignment: .top) {
                 if showsRestoredReadingBanner {
                     RestoredReadingBanner(
                         floor: restoredReadingFloor,
@@ -202,11 +197,21 @@ struct ThreadDetailView: View {
                     .zIndex(3)
                 }
             }
-            .navigationTitle(threadNavigationTitle)
+            // 包 A：统一 chrome 不再藏导航栏。iOS 26 藏栏会杀掉
+            // 左边缘与内容区两个系统 interactive pop 手势且无
+            // 公开 API 恢复；改栏可见、背景隐藏、标题为空，作者/
+            // 进吧/更多胶囊作 toolbar items，返回用系统 back
+            // button（聚合宿主根详情无栈可 pop 时补自绘关闭钮，
+            // 见 unifiedToolbar）。非统一形态保持原导航栏。
+            .navigationTitle(unifiedChrome ? "" : threadNavigationTitle)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar(unifiedChrome ? .hidden : .automatic, for: .navigationBar)
+            .toolbar(unifiedChrome ? .visible : .automatic, for: .navigationBar)
+            .toolbarBackground(
+                unifiedChrome ? .hidden : .automatic, for: .navigationBar)
             .toolbar {
-                if unifiedChrome == false {
+                if unifiedChrome {
+                    unifiedToolbar
+                } else {
                     navigationToolbar
                 }
             }
@@ -572,9 +577,6 @@ struct ThreadDetailView: View {
     private var loadedPostContent: some View {
         refreshablePostScrollView {
             LazyVStack(spacing: 0) {
-                if unifiedChrome {
-                    Color.clear.frame(height: 56)
-                }
                 mainPostContent
                 replySection
                 Color.clear
@@ -774,7 +776,7 @@ struct ThreadDetailView: View {
         ToolbarItemGroup(placement: .topBarTrailing) {
             favoriteToolbarButton
             searchToolbarButton
-            moreToolbarMenu
+            moreToolbarMenu()
         }
     }
 
@@ -803,107 +805,124 @@ struct ThreadDetailView: View {
         mainPost?.author ?? threadPage?.thread.author
     }
 
-    private var unifiedTopBar: some View {
-        HStack(alignment: .top, spacing: 10) {
-            HStack(spacing: 8) {
+    /// 统一 chrome 顶栏（toolbar items 形态，包 A）：系统 back
+    /// button 保 pop 手势；onClose 非 nil 的聚合宿主根详情无栈
+    /// 可 pop，补自绘关闭钮（外层边缘手势在壳层目的地独占）。
+    @ToolbarContentBuilder
+    private var unifiedToolbar: some ToolbarContent {
+        if onClose != nil {
+            ToolbarItem(placement: .topBarLeading) {
                 Button {
-                    if let onClose {
-                        onClose()
-                    } else {
-                        dismiss()
-                    }
+                    onClose?()
                 } label: {
                     Image(systemName: "chevron.left")
                         .font(.body.weight(.semibold))
-                        .frame(width: 28, height: 36)
+                        .foregroundStyle(.primary)
+                        .frame(width: 40, height: 40)
+                        .glassEffect(.regular.interactive(), in: Circle())
+                        .contentShape(Circle())
                 }
                 .accessibilityLabel("返回")
-                Button {
-                    if let author = unifiedAuthor {
-                        openUser(author)
-                    }
-                } label: {
-                    HStack(spacing: 8) {
-                        AsyncImage(
-                            url: unifiedAuthor?.portraitURL ?? initialAuthorAvatarURL
-                        ) { image in
-                            image.resizable().scaledToFill()
-                        } placeholder: {
-                            Image(systemName: "person.crop.circle.fill")
-                                .foregroundStyle(.secondary)
-                        }
-                        .frame(width: 30, height: 30)
-                        .clipShape(Circle())
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(
-                                unifiedAuthor?.displayNameResolved
-                                    ?? initialAuthorName ?? "贴吧"
-                            )
-                            .font(.subheadline.weight(.semibold))
+            }
+            .sharedBackgroundVisibility(.hidden)
+        }
+        ToolbarItem(placement: .topBarLeading) {
+            unifiedAuthorCapsule
+        }
+        .sharedBackgroundVisibility(.hidden)
+        ToolbarItem(placement: .topBarTrailing) {
+            unifiedForumCapsule
+        }
+        .sharedBackgroundVisibility(.hidden)
+        ToolbarItem(placement: .topBarTrailing) {
+            // 原导航栏更多菜单收进右上圆钮，不因统一 chrome 丢功能。
+            moreToolbarMenu(unified: true)
+        }
+        .sharedBackgroundVisibility(.hidden)
+    }
+
+    private var unifiedAuthorCapsule: some View {
+        Button {
+            if let author = unifiedAuthor {
+                openUser(author)
+            }
+        } label: {
+            HStack(spacing: 8) {
+                AsyncImage(
+                    url: unifiedAuthor?.portraitURL ?? initialAuthorAvatarURL
+                ) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    Image(systemName: "person.crop.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .frame(width: 28, height: 28)
+                .clipShape(Circle())
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(
+                        unifiedAuthor?.displayNameResolved
+                            ?? initialAuthorName ?? "贴吧"
+                    )
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                    if let levelName = unifiedAuthor?.levelName,
+                       levelName.isEmpty == false {
+                        Text(levelName)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                             .lineLimit(1)
-                            if let levelName = unifiedAuthor?.levelName,
-                               levelName.isEmpty == false {
-                                Text(levelName)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
                     }
                 }
-                .disabled(unifiedAuthor == nil)
-                .accessibilityLabel(
-                    "\(unifiedAuthor?.displayNameResolved ?? initialAuthorName ?? "楼主")主页"
-                )
             }
             .foregroundStyle(.primary)
             .padding(.leading, 6)
             .padding(.trailing, 14)
-            .frame(height: 44)
+            .frame(height: 40)
+            .frame(maxWidth: 170, alignment: .leading)
             .glassEffect(.regular.interactive(), in: .capsule)
+            .contentShape(Capsule())
+        }
+        .disabled(unifiedAuthor == nil)
+        .accessibilityLabel(
+            "\(unifiedAuthor?.displayNameResolved ?? initialAuthorName ?? "楼主")主页"
+        )
+    }
 
-            Spacer(minLength: 0)
-
-            if let forum = threadPage?.forum {
-                Button {
-                    openForum(forum)
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "text.bubble")
-                            .font(.caption.weight(.bold))
-                        Text(forum.displayName)
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, 14)
-                    .frame(height: 44)
-                    .glassEffect(.regular.interactive(), in: .capsule)
-                }
-                .accessibilityLabel("进入\(forum.displayName)")
-            } else if let initialForumName, initialForumName.isEmpty == false {
+    @ViewBuilder
+    private var unifiedForumCapsule: some View {
+        if let forum = threadPage?.forum {
+            Button {
+                openForum(forum)
+            } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "text.bubble")
                         .font(.caption.weight(.bold))
-                    Text(initialForumName)
+                    Text(forum.displayName)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
                 }
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 14)
-                .frame(height: 44)
-                .glassEffect(.regular, in: .capsule)
-            }
-
-            // 原导航栏的更多菜单（刷新/本地保存/复制/分享/删帖/搜本吧）
-            // 收进右上圆钮，不因统一 chrome 丢失功能。
-            moreToolbarMenu
                 .foregroundStyle(.primary)
-                .frame(width: 44, height: 44)
-                .glassEffect(.regular.interactive(), in: Capsule())
+                .padding(.horizontal, 14)
+                .frame(height: 40)
+                .frame(maxWidth: 130)
+                .glassEffect(.regular.interactive(), in: .capsule)
+                .contentShape(Capsule())
+            }
+            .accessibilityLabel("进入\(forum.displayName)")
+        } else if let initialForumName, initialForumName.isEmpty == false {
+            HStack(spacing: 4) {
+                Image(systemName: "text.bubble")
+                    .font(.caption.weight(.bold))
+                Text(initialForumName)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 14)
+            .frame(height: 40)
+            .frame(maxWidth: 130)
+            .glassEffect(.regular, in: .capsule)
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
     }
 
     private var unifiedBottomBar: some View {
@@ -1011,8 +1030,45 @@ struct ThreadDetailView: View {
         .accessibilityLabel("搜索本吧")
     }
 
-    private var moreToolbarMenu: some View {
+    /// 更多菜单。unified 形态（包 A 修三点无反应）：旧写法把
+    /// frame+glassEffect 套在 Menu 外层、label 只有小尺寸
+    /// ellipsis 图标，圆钮玻璃区不承触摸、点中三点外即落空，
+    /// interactive glass 还可能吞掉 Menu 的点按。改 glass 与
+    /// 40pt 命中框进 label 并 contentShape 圈定整圆，与壳层
+    /// 详情右胶囊同形态。非统一形态在系统导航栏里保持原样。
+    @ViewBuilder
+    private func moreToolbarMenu(unified: Bool = false) -> some View {
         Menu {
+            moreMenuContent
+        } label: {
+            if unified {
+                Group {
+                    if isDeletingOwnThread || isSavingLocally {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "ellipsis")
+                            .font(.body.weight(.semibold))
+                    }
+                }
+                .foregroundStyle(.primary)
+                .frame(width: 40, height: 40)
+                .glassEffect(.regular.interactive(), in: Circle())
+                .contentShape(Circle())
+            } else if isDeletingOwnThread || isSavingLocally {
+                ProgressView().controlSize(.small)
+            } else {
+                Image(systemName: "ellipsis")
+            }
+        }
+        .disabled(isDeletingOwnThread)
+        .accessibilityLabel(
+            isDeletingOwnThread ? "正在删除帖子" : (isSavingLocally ? "正在保存帖子" : "更多")
+        )
+    }
+
+    @ViewBuilder
+    private var moreMenuContent: some View {
+        Group {
             Button(action: openThreadSearch) {
                 Label("搜索本吧", systemImage: "magnifyingglass")
             }
@@ -1054,18 +1110,7 @@ struct ThreadDetailView: View {
                 Label("删除结果待确认", systemImage: "questionmark.circle")
                     .foregroundStyle(.secondary)
             }
-        } label: {
-            if isDeletingOwnThread || isSavingLocally {
-                ProgressView()
-                    .controlSize(.small)
-            } else {
-                Image(systemName: "ellipsis")
-            }
         }
-        .disabled(isDeletingOwnThread)
-        .accessibilityLabel(
-            isDeletingOwnThread ? "正在删除帖子" : (isSavingLocally ? "正在保存帖子" : "更多")
-        )
     }
 
     private func openThreadSearch() {

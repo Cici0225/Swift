@@ -14,9 +14,12 @@ import ZhihuModule
 // MARK: - 统一详情目的地（push 右向左进 / pop 左向右退）
 
 /// 聚合/搜索/关注点开详情统一走导航栈 push，不再全屏 cover 上浮。
-/// 贴吧详情仍是模块宿主 VC（其内导航栈保留），外层 push/pop 语义统一，
-/// 返回用系统 interactive pop（自定义边缘手势与系统 pop 双打会透叠，
-/// 只保留给 fullScreenCover 场景）。
+/// 微博/知乎/X 详情不藏导航栏，返回用系统 interactive pop
+/// （藏栏会杀掉系统 pop 手势，见 UnifiedDetailChrome）。
+/// 贴吧详情是模块宿主 VC 自带内层导航栈（进吧/作者/搜索在内层
+/// push），外层壳栈若再显示导航栏会与内层 chrome 双行叠加，
+/// 故贴吧目的地外层藏栏、内层保留关闭钮，左边缘返回用自定义
+/// 手势独占（外层藏栏时系统 pop 已失效，不会双打透叠）。
 struct UnifiedDetailDestination: View {
   let post: UnifiedPost
   let onOpenRelated: (UnifiedPost) -> Void
@@ -39,6 +42,8 @@ struct UnifiedDetailDestination: View {
               forumName: post.source?.name)
           })
           .ignoresSafeArea(.container, edges: .bottom)
+          .toolbar(.hidden, for: .navigationBar)
+          .edgeSwipeBack { onClose() }
         } else {
           ContentUnavailableView("无法打开详情", systemImage: "exclamationmark.triangle")
         }

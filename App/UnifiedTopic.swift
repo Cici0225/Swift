@@ -303,46 +303,30 @@ struct UnifiedTopicView: View {
     }
   }
 
+  /// 页头精简（包 A，用户 2026-12-22 定）：删页内重复大标题与
+  /// 混排/本地保存说明文案，只留顶部居中话题名（导航栏标题）
+  /// + 关注话题按钮，内容直接开始。X scope 仍不放关注按钮
+  /// （本地关注列表点进的是综合话题页，见文件头说明）。
+  @ViewBuilder
   private var header: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      Text(route.name.isEmpty ? "话题" : "#\(route.name)")
-        .font(.title2.weight(.bold))
-        .lineLimit(2)
-      Text(
-        route.scope == .combined
-          ? "微博 · 贴吧 · 知乎混排（不含 X）"
-          : "仅 X 内容（需梯子）")
-        .font(.footnote)
-        .foregroundStyle(.secondary)
-      if route.scope == .combined, !route.name.isEmpty {
-        HStack(spacing: 10) {
-          Button {
-            isFollowing = LocalTopicStore.toggle(route.name)
-          } label: {
-            Label(
-              isFollowing ? "已关注" : "关注话题",
-              systemImage: isFollowing ? "checkmark" : "plus")
-              .font(.subheadline.weight(.semibold))
-              .foregroundStyle(isFollowing ? Color.accentColor : Color.primary)
-              .padding(.horizontal, 14)
-              .frame(height: 38)
-              .glassEffect(.regular.interactive(), in: .capsule)
-          }
-          .accessibilityLabel(isFollowing ? "取消本地关注话题" : "本地关注话题")
-          Text("仅保存在本机，不同步原平台")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-        }
-      } else if route.scope == .x {
-        // X scope 隐藏关注按钮：本地关注列表点进的是综合话题页，
-        // 在此存关注会让用户误以为关注的是 X 话题。
-        Text("本地关注请从综合话题页添加")
-          .font(.caption)
-          .foregroundStyle(.secondary)
+    if route.scope == .combined, !route.name.isEmpty {
+      Button {
+        isFollowing = LocalTopicStore.toggle(route.name)
+      } label: {
+        Label(
+          isFollowing ? "已关注" : "关注话题",
+          systemImage: isFollowing ? "checkmark" : "plus")
+          .font(.subheadline.weight(.semibold))
+          .foregroundStyle(isFollowing ? Color.accentColor : Color.primary)
+          .padding(.horizontal, 14)
+          .frame(height: 38)
+          .glassEffect(.regular.interactive(), in: .capsule)
+          .contentShape(Capsule())
       }
+      .accessibilityLabel(isFollowing ? "取消本地关注话题" : "本地关注话题")
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.vertical, 4)
     }
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .padding(.vertical, 4)
   }
 
   private func errorBanner(_ platform: UnifiedPlatform) -> some View {

@@ -238,6 +238,9 @@ struct XFeedListView: View {
 struct UnifiedXDetailView: View {
   let post: UnifiedPost
   var onClose: (() -> Void)?
+  /// 全屏 cover 根详情无栈可 pop 时补自绘关闭钮；push 详情
+  /// 用系统 back button 保 pop 手势（见 UnifiedDetailChrome）。
+  var showsCustomBack = false
   let onOpenRelated: (UnifiedPost) -> Void
 
   @State private var detail: UnifiedPost?
@@ -342,26 +345,24 @@ struct UnifiedXDetailView: View {
           repliesSection.id("replies")
         }
         .padding(.horizontal, 16)
-        .padding(.top, 64)
+        .padding(.top, 12)
         .padding(.bottom, 40)
       }
       .background(Color(.systemBackground))
-      .toolbar(.hidden, for: .navigationBar)
-      .overlay(alignment: .top) {
-        UnifiedDetailTopBar(
-          author: shown.author, platformLabel: "X",
-          rightTitle: shown.topics.first,
-          rightTopics: shown.topics,
-          onBack: { if let onClose { onClose() } else { dismiss() } },
-          onAuthor: {
-            if shown.author.id.isEmpty {
-              actionError = "作者主页接口缺少作者 id"
-            } else {
-              authorRoute = UnifiedAuthorRoute(post: shown)
-            }
-          },
-          onRight: { topicRoute = UnifiedTopicRoute(name: $0, scope: .x) })
-      }
+      .unifiedDetailTopBar(
+        author: shown.author, platformLabel: "X",
+        rightTitle: shown.topics.first,
+        rightTopics: shown.topics,
+        showsCustomBack: showsCustomBack,
+        onBack: { if let onClose { onClose() } else { dismiss() } },
+        onAuthor: {
+          if shown.author.id.isEmpty {
+            actionError = "作者主页接口缺少作者 id"
+          } else {
+            authorRoute = UnifiedAuthorRoute(post: shown)
+          }
+        },
+        onRight: { topicRoute = UnifiedTopicRoute(name: $0, scope: .x) })
       .safeAreaInset(edge: .bottom) {
         VStack(spacing: 2) {
           UnifiedDetailBottomBar(

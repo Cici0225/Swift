@@ -441,6 +441,11 @@ final class ShellModel {
 struct ShellRootView: View {
   @State private var model = ShellModel()
   @State private var showingAddPlatform = false
+  /// 底栏展开覆盖（包 A）：系统 .onScrollDown 反向滚动不展开，
+  /// 探针检测到反向滚动满阈值时置 true 切 .never 展开底栏，
+  /// 下滚/回顶/切平台页签时复位切回 .onScrollDown 武装收缩。
+  /// 见 TabBarMinimizeProbe 根因说明。
+  @State private var tabBarExpandedOverride = false
   @State private var showingTiebaComposePicker = false
   @AppStorage("shell.themeMode") private var themeMode = "system"
 
@@ -460,7 +465,7 @@ struct ShellRootView: View {
         tabContent(.search)
       }
     }
-    .tabBarMinimizeBehavior(.onScrollDown)
+    .tabBarMinimizeBehavior(tabBarExpandedOverride ? .never : .onScrollDown)
     // 搜索圆钮无 lensing 是系统 Button appearance 预期行为（透镜轨道
     // 只在主胶囊内）。搜索框改由搜索页自带，不再挂 TabView 的
     // searchable/searchScopes/tabViewSearchActivation：系统 morph
@@ -473,6 +478,8 @@ struct ShellRootView: View {
     }
     .overlay(alignment: .top) { topBar }
     .animation(.snappy(duration: 0.25), value: model.chromeHidden)
+    .onChange(of: model.tab) { _, _ in tabBarExpandedOverride = false }
+    .onChange(of: model.platform) { _, _ in tabBarExpandedOverride = false }
     .onChange(of: model.tiebaController.selected) { _, _ in
       model.syncFromTiebaSelection()
     }
@@ -569,6 +576,12 @@ struct ShellRootView: View {
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .background(Color(.systemBackground))
+    .background {
+      TabBarMinimizeProbe(
+        isActive: model.tab == tab,
+        identity: "\(tab.rawValue)-\(model.platform.rawValue)-\(model.platformOverride)",
+        expandedOverride: $tabBarExpandedOverride)
+    }
     // 底栏显隐按页签自身状态声明（见 ShellModel.tabBarHidden）：
     // 非选中页签恒 .visible，绝不让首页的隐藏声明泄漏到其他页签；
     // 各页签详情 destination 自带 .hidden，pop 后靠这里的 .visible 复现。

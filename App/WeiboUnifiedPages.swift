@@ -630,6 +630,9 @@ struct WeiboNoticesView: View {
 struct UnifiedWeiboDetailView: View {
   let post: UnifiedPost
   var onClose: (() -> Void)?
+  /// 全屏 cover 根详情无栈可 pop 时补自绘关闭钮；push 详情
+  /// 用系统 back button 保 pop 手势（见 UnifiedDetailChrome）。
+  var showsCustomBack = false
   let onOpenRelated: (UnifiedPost) -> Void
 
   @State private var detail: UnifiedPost?
@@ -693,20 +696,18 @@ struct UnifiedWeiboDetailView: View {
         commentsSection.id("comments")
       }
       .padding(.horizontal, 16)
-      .padding(.top, 64)
+      .padding(.top, 12)
       .padding(.bottom, 40)
     }
     .background(Color(.systemBackground))
-    .toolbar(.hidden, for: .navigationBar)
-    .overlay(alignment: .top) {
-      UnifiedDetailTopBar(
-        author: shown.author, platformLabel: "微博",
-        rightTitle: shown.topics.first,
-        rightTopics: shown.topics,
-        onBack: { if let onClose { onClose() } else { dismiss() } },
-        onAuthor: { authorRoute = UnifiedAuthorRoute(post: shown) },
-        onRight: { topicRoute = UnifiedTopicRoute(name: $0, scope: .combined) })
-    }
+    .unifiedDetailTopBar(
+      author: shown.author, platformLabel: "微博",
+      rightTitle: shown.topics.first,
+      rightTopics: shown.topics,
+      showsCustomBack: showsCustomBack,
+      onBack: { if let onClose { onClose() } else { dismiss() } },
+      onAuthor: { authorRoute = UnifiedAuthorRoute(post: shown) },
+      onRight: { topicRoute = UnifiedTopicRoute(name: $0, scope: .combined) })
     .safeAreaInset(edge: .bottom) {
       VStack(spacing: 2) {
         UnifiedDetailBottomBar(
@@ -1143,7 +1144,7 @@ struct WeiboAggregateDetailCover: View {
 
   var body: some View {
     NavigationStack(path: $path) {
-      UnifiedWeiboDetailView(post: post, onClose: onClose) { related in
+      UnifiedWeiboDetailView(post: post, onClose: onClose, showsCustomBack: true) { related in
         path.append(related)
       }
       .edgeSwipeBack(enabled: path.isEmpty) { onClose() }
@@ -1168,11 +1169,12 @@ struct WeiboAggregateDetailCover: View {
 // 现改 @GestureState：手势结束/取消/视图消失时系统自动复位到
 // 初值，offset 不可能残留；enabled 中途关闭也在 updating 里清零。
 //
-// 使用边界：只应用于无系统返回手势的呈现（fullScreenCover）。
-// 已 push 在 NavigationStack 上的详情页不要再叠本手势——系统
-// interactive pop 与本手势同时跟手会双重位移透叠，且互相取消
-// 正是上述残留的来源；push 详情应只用系统 pop（导航栏隐藏不
-// 影响 interactive pop，只有 navigationBarBackButtonHidden 会）。
+// 使用边界：只应用于无系统返回手势的呈现——fullScreenCover 根
+// 详情，以及聚合贴吧详情（外层藏栏 + 内层自带栈，系统 pop 已
+// 失效）。微博/知乎/X push 详情不藏导航栏、只用系统 pop，
+// 不要再叠本手势：两者同时跟手会双重位移透叠。注意 iOS 26
+// 藏导航栏本身就会杀掉系统 pop（旧注释「藏栏不影响」已证伪，
+// 见 UnifiedDetailChrome 包 A 说明）。
 
 struct EdgeSwipeBackModifier: ViewModifier {
   var enabled = true

@@ -483,6 +483,9 @@ struct ZhihuSearchUnifiedView: View {
 struct UnifiedZhihuDetailView: View {
   let post: UnifiedPost
   var onClose: (() -> Void)?
+  /// 全屏 cover 根详情无栈可 pop 时补自绘关闭钮；push 详情
+  /// 用系统 back button 保 pop 手势（见 UnifiedDetailChrome）。
+  var showsCustomBack = false
   let onOpenRelated: (UnifiedPost) -> Void
 
   @State private var detail: UnifiedPost?
@@ -576,18 +579,17 @@ struct UnifiedZhihuDetailView: View {
         }
       }
       .padding(.horizontal, 16)
-      .padding(.top, 64)
+      .padding(.top, 12)
       .padding(.bottom, 40)
     }
     .background(Color(.systemBackground))
-    .toolbar(.hidden, for: .navigationBar)
-    .overlay(alignment: .top) {
-      UnifiedDetailTopBar(
-        author: (detail ?? post).author, platformLabel: "知乎",
-        rightTitle: rightCapsuleTitle,
-        rightTopics: raw?.topics ?? [],
-        onBack: { if let onClose { onClose() } else { dismiss() } },
-        onAuthor: { openAuthor() },
+    .unifiedDetailTopBar(
+      author: (detail ?? post).author, platformLabel: "知乎",
+      rightTitle: rightCapsuleTitle,
+      rightTopics: raw?.topics ?? [],
+      showsCustomBack: showsCustomBack,
+      onBack: { if let onClose { onClose() } else { dismiss() } },
+      onAuthor: { openAuthor() },
         onRight: { name in
           if raw?.topics.contains(name) == true {
             topicRoute = UnifiedTopicRoute(name: name, scope: .combined)
@@ -600,7 +602,6 @@ struct UnifiedZhihuDetailView: View {
               body: RichText(plain: "")))
           }
         })
-    }
     .safeAreaInset(edge: .bottom) {
       UnifiedDetailBottomBar(
         commentCount: detail?.counts.comments ?? comments.count,
@@ -935,7 +936,7 @@ struct ZhihuAggregateDetailCover: View {
 
   var body: some View {
     NavigationStack(path: $path) {
-      UnifiedZhihuDetailView(post: post, onClose: onClose) { related in
+      UnifiedZhihuDetailView(post: post, onClose: onClose, showsCustomBack: true) { related in
         path.append(related)
       }
       .edgeSwipeBack(enabled: path.isEmpty) { onClose() }
