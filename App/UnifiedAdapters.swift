@@ -64,6 +64,14 @@ struct TiebaUnifiedAdapter: UnifiedPlatformAdapter {
       nextCursor: page.nextCursor, hasMore: page.hasMore)
   }
 
+  /// 贴吧搜索进统一混排（第 7 步补齐：TiebaAPI.searchThreads 包装）。
+  func searchPage(query: String, cursor: String?) async throws -> UnifiedPage {
+    let page = try await TiebaEntry.searchPage(keyword: query, cursor: cursor)
+    return UnifiedPage(
+      items: page.items.map(Self.post(from:)),
+      nextCursor: page.nextCursor, hasMore: page.hasMore)
+  }
+
   static func post(from item: TiebaAggregateItem) -> UnifiedPost {
     UnifiedPost(
       id: UnifiedPostID(platform: .tieba, rawID: item.id),
@@ -110,12 +118,87 @@ struct ZhihuUnifiedAdapter: UnifiedPlatformAdapter {
   }
 }
 
-/// X 预留：拆 X 时实现（timeline → UnifiedPost，敏感标记映射
-/// isSensitive）；聚合流不含 X，本适配器暂不参与混排。
+/// X 适配（统一架构第 7 步）：时间线/搜索/详情回复串/作者帖子。
+/// 聚合流不含 X（需梯子），本适配器不参与混排，只供 X 独立页与
+/// 统一搜索 scopes 的 X 筛选位。
 struct XUnifiedAdapter: UnifiedPlatformAdapter {
   let platform: UnifiedPlatform = .x
   func page(cursor: String?) async throws -> UnifiedPage {
-    throw UnifiedAdapterError.notYetIntegrated(.x)
+    let page = try await WeiboEntry.xHomePage(cursor: cursor)
+    return UnifiedPage(
+      items: page.items.map(Self.post(from:)),
+      nextCursor: page.nextCursor, hasMore: page.hasMore)
+  }
+
+  func searchPage(query: String, cursor: String?) async throws -> UnifiedPage {
+    let page = try await WeiboEntry.xSearchPage(query: query, cursor: cursor)
+    return UnifiedPage(
+      items: page.items.map(Self.post(from:)),
+      nextCursor: page.nextCursor, hasMore: page.hasMore)
+  }
+
+  func detail(id: String, owner: String) async throws
+    -> (post: UnifiedPost?, ancestors: [UnifiedPost], replies: [UnifiedPost],
+        nextCursor: String?, hasMore: Bool)
+  {
+    let page = try await WeiboEntry.xDetail(id: id, owner: owner)
+    return (
+      page.post.map(Self.post(from:)),
+      page.ancestors.map(Self.post(from:)),
+      page.replies.map(Self.post(from:)),
+      page.nextCursor, page.hasMore)
+  }
+
+  func repliesPage(id: String, owner: String, cursor: String?) async throws -> UnifiedPage {
+    let page = try await WeiboEntry.xRepliesPage(id: id, owner: owner, cursor: cursor)
+    return UnifiedPage(
+      items: page.items.map(Self.post(from:)),
+      nextCursor: page.nextCursor, hasMore: page.hasMore)
+  }
+
+  func authorPostsPage(authorID: String, owner: String, cursor: String?) async throws
+    -> UnifiedPage
+  {
+    let page = try await WeiboEntry.xAuthorPostsPage(
+      authorID: authorID, owner: owner, cursor: cursor)
+    return UnifiedPage(
+      items: page.items.map(Self.post(from:)),
+      nextCursor: page.nextCursor, hasMore: page.hasMore)
+  }
+
+  static func post(from dto: XPostDTO) -> UnifiedPost {
+    var post = UnifiedPost(
+      id: UnifiedPostID(platform: .x, rawID: dto.id),
+      routeOwner: dto.owner,
+      author: UnifiedAuthor(
+        id: dto.authorID, name: dto.authorName,
+        handle: "@\(dto.handle)",
+        avatarURL: dto.authorAvatarURL),
+      createdAt: dto.date,
+      body: RichText(parsing: dto.text),
+      media: dto.media.map { media in
+        UnifiedMedia(
+          kind: media.kind == .video ? .video : .image,
+          url: media.url, thumbnailURL: media.thumbnailURL,
+          width: media.width, height: media.height,
+          isSensitive: media.isSensitive,
+          durationSeconds: media.durationSeconds)
+      },
+      counts: UnifiedCounts(
+        comments: dto.repliesCount, reposts: dto.repostsCount,
+        likes: dto.likesCount),
+      viewerState: UnifiedViewerState(
+        isLiked: dto.liked, isReposted: dto.reposted),
+      kindLabel: dto.isPinned ? "置顶" : nil,
+      actionText: dto.repostedByName.map { "\($0) 转发了" })
+    if let quoted = dto.quoted {
+      post.quoted = UnifiedPostBox(Self.post(from: quoted))
+    }
+    if let repostedBy = dto.repostedByName {
+      post.repostContext = UnifiedRepostContext(
+        author: UnifiedAuthor(name: repostedBy))
+    }
+    return post
   }
 }
 
@@ -159,8 +242,10 @@ extension ZhihuUnifiedAdapter {
       counts: UnifiedCounts(
         comments: item.commentCount, upvotes: item.voteupCount,
         answers: item.answerCount > 0 ? item.answerCount : nil,
-        followers: item.followerCount > 0 ? item.followerCount : nil),
-      viewerState: UnifiedViewerState(vote: item.voteState),
+        followers: item.followerCount > 0 ? item.followerCount : nil,
+        favorites: item.favoriteCount > 0 ? item.favoriteCount : nil),
+      viewerState: UnifiedViewerState(
+        vote: item.voteState, isCollected: item.isFavorited),
       kindLabel: item.kindLabel)
     post.seq = 0
     return (post, item.relatedItems.map(Self.post(from:)), item)

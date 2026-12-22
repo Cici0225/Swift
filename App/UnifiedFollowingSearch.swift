@@ -33,9 +33,7 @@ struct UnifiedDetailDestination: View {
           ContentUnavailableView("无法打开详情", systemImage: "exclamationmark.triangle")
         }
       case .x:
-        ContentUnavailableView(
-          "X 详情尚未拆入统一页", systemImage: "xmark",
-          description: Text("下一步拆 X 时接入统一详情。"))
+        UnifiedXDetailView(post: post, onClose: onClose, onOpenRelated: onOpenRelated)
       }
     }
     .toolbar(.hidden, for: .tabBar)
@@ -53,7 +51,6 @@ struct UnifiedFollowingView: View {
   @State private var signText: String?
   @State private var showingPrivateMessages = false
   @State private var showingTiebaMessages = false
-  @State private var showingXNotices = false
 
   var body: some View {
     NavigationStack(path: $path) {
@@ -115,7 +112,7 @@ struct UnifiedFollowingView: View {
         Section("关注的话题") {
           topicPlaceholder(.zhihu, note: "知乎关注话题暂无内容接口")
           topicPlaceholder(.weibo, note: "微博关注话题/超话暂无内容接口")
-          topicPlaceholder(.x, note: "X 关注话题待拆 X 时接入")
+          topicPlaceholder(.x, note: "X 关注话题暂无内容接口")
         }
 
         Section("通知") {
@@ -138,8 +135,14 @@ struct UnifiedFollowingView: View {
               Text("知乎暂无通知接口").font(.footnote).foregroundStyle(.secondary)
             }
           }
-          Button { showingXNotices = true } label: {
-            noticeRow(.x, subtitle: "X 通知（模块页）")
+          // X 无真通知接口（x-web.json 无通知 operation）：如实占位。
+          // 第 6 步此处 push 的其实是微博通知页（错接），第 7 步根除。
+          HStack(spacing: 12) {
+            platformIcon(.x)
+            VStack(alignment: .leading, spacing: 2) {
+              Text("X")
+              Text("X 暂无通知接口").font(.footnote).foregroundStyle(.secondary)
+            }
           }
         }
       }
@@ -169,15 +172,6 @@ struct UnifiedFollowingView: View {
           .ignoresSafeArea(.container, edges: .bottom)
           .navigationTitle("贴吧消息")
           .navigationBarTitleDisplayMode(.inline)
-      }
-      .navigationDestination(isPresented: $showingXNotices) {
-        HostedViewControllerBridge(
-          viewController: model.rootViewController(
-            for: ShellContentKey(platform: .x, tab: .following)))
-          .ignoresSafeArea(.container, edges: .bottom)
-          .navigationTitle("X 通知")
-          .navigationBarTitleDisplayMode(.inline)
-          .onAppear { model.activateXTab(.following) }
       }
     }
     .sheet(isPresented: $showingPrivateMessages) {
@@ -254,7 +248,7 @@ private struct PrivateMessagesSheet: View {
         }
         placeholder("微博私信", note: "微博私信暂无内容接口")
         placeholder("知乎私信", note: "知乎私信暂无内容接口")
-        placeholder("X 私信", note: "X 私信待拆 X 时接入")
+        placeholder("X 私信", note: "X 私信暂无内容接口")
       }
       .navigationTitle("私信")
       .navigationBarTitleDisplayMode(.inline)
@@ -317,6 +311,8 @@ struct UnifiedSearchView: View {
   @State private var weiboHot: [String] = []
   @State private var tiebaHot: [String] = []
   @State private var zhihuHot: [String] = []
+  @State private var xHot: [String] = []
+  @State private var xHotLoaded = false
   @State private var showingTiebaSearch = false
   @State private var landingSegment = 0
 
@@ -365,9 +361,12 @@ struct UnifiedSearchView: View {
       async let weibo = try? WeiboEntry.hotSearchWords()
       async let tieba = try? TiebaEntry.hotThreadTitles()
       async let zhihu = try? ZhihuEntry.hotSearchWords()
+      async let x = try? WeiboEntry.xTrendWords()
       weiboHot = await weibo ?? []
       tiebaHot = await tieba ?? []
       zhihuHot = await zhihu ?? []
+      xHot = await x ?? []
+      xHotLoaded = true
     }
   }
 
@@ -386,6 +385,9 @@ struct UnifiedSearchView: View {
             hotSection("微博热搜", words: weiboHot)
             hotSection("知乎热搜", words: zhihuHot)
             hotSection("贴吧热门", words: tiebaHot)
+            hotSection(
+              "X 趋势", words: xHot,
+              emptyNote: xHotLoaded ? "X 趋势暂不可用（需登录/梯子）" : "加载中…")
           }
           .padding(.horizontal, 16)
           .padding(.vertical, 12)
@@ -400,11 +402,13 @@ struct UnifiedSearchView: View {
   }
 
   @ViewBuilder
-  private func hotSection(_ title: String, words: [String]) -> some View {
+  private func hotSection(
+    _ title: String, words: [String], emptyNote: String = "加载中…"
+  ) -> some View {
     VStack(alignment: .leading, spacing: 8) {
       Text(title).font(.headline)
       if words.isEmpty {
-        Text("加载中…").font(.footnote).foregroundStyle(.secondary)
+        Text(emptyNote).font(.footnote).foregroundStyle(.secondary)
       }
       ForEach(Array(words.prefix(10).enumerated()), id: \.offset) { index, word in
         Button {
@@ -444,17 +448,11 @@ struct UnifiedSearchView: View {
           .padding(12)
           .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
         }
-        if model.searchScope == .x {
-          ContentUnavailableView(
-            "X 搜索尚未拆入统一页", systemImage: "xmark",
-            description: Text("下一步拆 X 时接入；其余平台结果在「全部」里。"))
-            .padding(.top, 40)
-        }
         ForEach(visibleResults) { item in
           Button { path.append(item) } label: { UnifiedPostCard(post: item) }
             .buttonStyle(.plain)
         }
-        if !searching, visibleResults.isEmpty, model.searchScope != .x {
+        if !searching, visibleResults.isEmpty {
           ContentUnavailableView(
             "无结果", systemImage: "magnifyingglass",
             description: Text("换个关键词或切换上方平台筛选。"))
@@ -473,26 +471,30 @@ struct UnifiedSearchView: View {
     submitted = query
     searching = true
     errors = [:]
+    results = []
     Task {
-      var collected: [UnifiedPost] = []
-      var newErrors: [String: String] = [:]
+      // 四平台并行、逐个落结果：X 需梯子慢/失败不拖住其余混排。
       async let weibo = searchWeibo(query)
       async let zhihu = searchZhihu(query)
-      let (weiboResult, zhihuResult) = await (weibo, zhihu)
-      switch weiboResult {
-      case .success(let items): collected += items
-      case .failure(let error): newErrors["微博"] = "微博搜索失败：\(error.localizedDescription)"
+      async let tieba = searchTieba(query)
+      async let x = searchX(query)
+      var collected: [UnifiedPost] = []
+      var newErrors: [String: String] = [:]
+      func apply(_ name: String, _ result: Result<[UnifiedPost], Error>) {
+        switch result {
+        case .success(let items): collected += items
+        case .failure(let error):
+          newErrors[name] = "\(name)搜索失败：\(error.localizedDescription)"
+        }
+        results = collected.sorted {
+          ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast)
+        }
+        errors = newErrors
       }
-      switch zhihuResult {
-      case .success(let items): collected += items
-      case .failure(let error): newErrors["知乎"] = "知乎搜索失败：\(error.localizedDescription)"
-      }
-      // 贴吧暂无帖子搜索数据接口（只有模块搜索页），如实提示可跳转。
-      newErrors["贴吧"] = "贴吧搜索暂无数据接口，结果未混排"
-      results = collected.sorted {
-        ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast)
-      }
-      errors = newErrors
+      apply("微博", await weibo)
+      apply("知乎", await zhihu)
+      apply("贴吧", await tieba)
+      apply("X", await x)
       searching = false
     }
   }
@@ -507,6 +509,20 @@ struct UnifiedSearchView: View {
   private func searchZhihu(_ query: String) async -> Result<[UnifiedPost], Error> {
     do {
       let page = try await ZhihuUnifiedAdapter().searchPage(query: query, cursor: nil)
+      return .success(page.items)
+    } catch { return .failure(error) }
+  }
+
+  private func searchTieba(_ query: String) async -> Result<[UnifiedPost], Error> {
+    do {
+      let page = try await TiebaUnifiedAdapter().searchPage(query: query, cursor: nil)
+      return .success(page.items)
+    } catch { return .failure(error) }
+  }
+
+  private func searchX(_ query: String) async -> Result<[UnifiedPost], Error> {
+    do {
+      let page = try await XUnifiedAdapter().searchPage(query: query, cursor: nil)
       return .success(page.items)
     } catch { return .failure(error) }
   }

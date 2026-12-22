@@ -397,7 +397,7 @@ final class XWebAPI: Sendable {
             await throttle.backOffMore()
             throw WeiboError.rateLimited(status: 429)
         }
-        guard errors.isEmpty else { throw WeiboError.api("X 拒绝了关系操作，请在官方网页检查账号状态") }
+        guard errors.isEmpty else { throw WeiboError.api("X 拒绝了请求，请在官方网页检查账号状态") }
         return json
     }
 
@@ -435,6 +435,64 @@ final class XWebAPI: Sendable {
                 await query("TweetDetail", variables: .object(variables), cookies: &cookies),
                 focalID: id,
                 previousCursor: cursor)
+        }
+    }
+
+    /// 搜索（统一架构第 7 步）：GraphQL SearchTimeline 的 queryId 不在
+    /// x-web.json 观测配置里，不编造；走与 friendships/show 同一通道的
+    /// 1.1 REST search/tweets（web bearer + 登录 Cookie）。接口若被 X
+    /// 关闭会抛错，壳层如实提示，不影响其它平台混排。
+    func search(
+        _ stored: StoredSession, query: String, cursor: String?,
+        onCookies: (@Sendable (Cookies) async -> Void)? = nil
+    ) async throws -> Paged<XPost> {
+        try await withSession(stored, onCookies: onCookies) { cookies in
+            var fields: [(String, String)] = [
+                ("q", query), ("count", "20"), ("tweet_mode", "extended"),
+                ("include_entities", "true"), ("result_type", "recent"),
+            ]
+            if let cursor { fields.append(("max_id", cursor)) }
+            let json = try await rest("search/tweets", fields: fields, cookies: &cookies)
+            return parseXLegacySearch(json, previousCursor: cursor)
+        }
+    }
+
+    /// 趋势（1.1 trends/place，woeid=1 全球）。同上，失败抛错由壳层占位。
+    func trends(
+        _ stored: StoredSession,
+        onCookies: (@Sendable (Cookies) async -> Void)? = nil
+    ) async throws -> [String] {
+        try await withSession(stored, onCookies: onCookies) { cookies in
+            let json = try await rest(
+                "trends/place", fields: [("id", "1")], cookies: &cookies)
+            let trends = json.array?.first?["trends"]?.objects ?? []
+            var seen: Set<String> = []
+            return trends.compactMap { $0["name"]?.string }
+                .filter { seen.insert($0).inserted }
+        }
+    }
+
+    /// 新发帖（右上 + 发帖子；回复/引用走 publish）。
+    func publishNew(
+        _ stored: StoredSession, text: String,
+        onCookies: (@Sendable (Cookies) async -> Void)? = nil,
+        isCurrent: @Sendable @escaping () async -> Bool = { true }
+    ) async throws -> String {
+        try await withSession(stored, onCookies: onCookies) { cookies in
+            let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { throw WeiboError.api("请输入内容") }
+            let variables: [String: JSON] = [
+                "tweet_text": .string(text), "dark_request": .bool(false),
+                "media": .object(["media_entities": .array([]), "possibly_sensitive": .bool(false)]),
+                "semantic_annotation_ids": .array([]),
+            ]
+            let result = try await query(
+                "CreateTweet", variables: .object(variables), cookies: &cookies, write: true,
+                isCurrent: isCurrent)["data"]?["create_tweet"]?["tweet_results"]?["result"]
+            guard let id = result?["rest_id"]?.string ?? result?["tweet"]?["rest_id"]?.string else {
+                throw WeiboError.api(Self.writeUncertain)
+            }
+            return id
         }
     }
 
@@ -649,6 +707,82 @@ final class XWebAPI: Sendable {
     static let writeUncertain = "操作结果未确认，请先刷新页面检查，避免重复发送"
     private static let webBearer =
         "AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA"
+}
+
+/// 1.1 REST 搜索结果解析（legacy status 格式，与 GraphQL legacy 字段同名
+/// 但 user 在顶层、媒体在 extended_entities）。转发/引用递归一层起。
+func parseXLegacySearch(_ json: JSON, previousCursor: String?) -> Paged<XPost> {
+    let items = (json["statuses"]?.objects ?? []).compactMap { parseXLegacyPost($0) }
+    var cursor: String?
+    if let next = json["search_metadata"]?["next_results"]?.string,
+        let range = next.range(of: #"max_id=(\d+)"#, options: .regularExpression)
+    {
+        cursor = String(next[range].dropFirst("max_id=".count))
+    }
+    var seen: Set<String> = []
+    return Paged(
+        items: items.filter { seen.insert($0.id).inserted },
+        nextCursor: cursor == previousCursor || items.isEmpty ? nil : cursor)
+}
+
+func parseXLegacyPost(_ value: JSON?, depth: Int = 0) -> XPost? {
+    guard depth < 4, let root = value,
+        let id = root["id_str"]?.string,
+        let user = root["user"],
+        let handle = user["screen_name"]?.string,
+        handle.range(of: "^[A-Za-z0-9_]+$", options: .regularExpression) != nil
+    else { return nil }
+    let author = user["name"]?.string ?? handle
+    if var post = parseXLegacyPost(root["retweeted_status"], depth: depth + 1) {
+        post.id = id
+        post.repostedBy = author
+        post.repostedByID = user["id_str"]?.string
+        post.createdAt = parseWeiboDate(root["created_at"]?.string)
+        return post
+    }
+    let entries = root["extended_entities"]?["media"]?.objects
+        ?? root["entities"]?["media"]?.objects ?? []
+    let media = parseXMedia(entries)
+    let pictures = media.compactMap { if case .pic(let pic) = $0 { pic } else { nil } }
+    let video = media.compactMap { if case .video(let video) = $0 { video } else { nil } }.first
+    let quote = parseXLegacyPost(root["quoted_status"], depth: depth + 1)
+    var text = root["full_text"]?.string ?? root["text"]?.string ?? ""
+    // 媒体 t.co 链接已由媒体区呈现，去掉尾随附件 token（同 GraphQL 路径）。
+    for entry in entries {
+        if let url = entry["url"]?.string {
+            text = text.replacingOccurrences(
+                of: #"(?<!\S)"# + NSRegularExpression.escapedPattern(for: url) + #"(?=\s|$)"#,
+                with: "", options: .regularExpression)
+        }
+    }
+    text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        .replacingOccurrences(of: "&lt;", with: "<")
+        .replacingOccurrences(of: "&gt;", with: ">")
+        .replacingOccurrences(of: "&amp;", with: "&")
+    return XPost(
+        id: id, author: author, handle: handle,
+        avatar: user["profile_image_url_https"]?.url,
+        text: text, createdAt: parseWeiboDate(root["created_at"]?.string),
+        pictures: pictures,
+        videoCover: video?.coverURL, videoURL: video?.streamURLs.first,
+        quote: quote.map(XQuote.init),
+        originalID: id,
+        metrics: XMetrics(
+            likes: Int(clamping: max(0, root["favorite_count"]?.int ?? 0)),
+            reposts: Int(clamping: max(0, root["retweet_count"]?.int ?? 0)),
+            replies: Int(clamping: max(0, root["reply_count"]?.int ?? 0)),
+            liked: root["favorited"]?.bool == true,
+            reposted: root["retweeted"]?.bool == true),
+        replyTo: root["in_reply_to_status_id_str"]?.string,
+        attachments: media,
+        replyToHandles: root["in_reply_to_screen_name"]?.string.map { [$0] } ?? [],
+        authorID: user["id_str"]?.string,
+        sensitive: root["possibly_sensitive"]?.bool == true
+            || entries.contains { entry in
+                ["adult_content", "graphic_violence", "other"].contains {
+                    entry["sensitive_media_warning"]?[$0]?.bool == true
+                }
+            })
 }
 
 private final class NoXRedirects: NSObject, URLSessionTaskDelegate, Sendable {

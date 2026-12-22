@@ -13,8 +13,8 @@ import ZhihuModule
 // 底栏研究-2026-12-22.md，MeloX 同款原生用法）。
 //
 // 结构：每个页签内容按平台切换，同一页签内各平台变体首次访问后
-// 常驻 ZStack 只显隐（保活滚动/导航）；贴吧/X 每页签一个固定页根 VC
-// 缓存保活；知乎/微博统一页每页签独立 NavigationStack。
+// 常驻 ZStack 只显隐（保活滚动/导航）；贴吧每页签一个固定页根 VC 缓存保活；
+// 知乎/微博/X 统一页每页签独立 NavigationStack。
 // 顶栏五项平台切换、右上 +、共用我的页、统一设置、聚合混排（不含 X）
 // 保持不变。从「我的」进入某平台账号时 platformOverride=true：
 // 我的页签内容临时切到该平台账号页，点任意页签恢复映射。
@@ -59,6 +59,7 @@ final class ShellModel {
   let weiboController = WeiboShellController()
   let zhihuModel = ZhihuUnifiedModel()
   let weiboModel = WeiboUnifiedModel()
+  let xModel = XUnifiedModel()
   private var rootViewControllers: [ShellContentKey: UIViewController] = [:]
 
   init() {
@@ -70,9 +71,6 @@ final class ShellModel {
     }
     weiboController.onDetailVisibilityChanged = { [weak self] inDetail in
       self?.detailVisible[.weibo] = inDetail
-    }
-    WeiboEntry.onChromeVisibilityChanged = { [weak self] atRoot in
-      self?.detailVisible[.x] = !atRoot
     }
     WeiboEntry.refreshUnread()
     WeiboEntry.onUnreadChange = { [weak self] unread in
@@ -137,7 +135,7 @@ final class ShellModel {
     case .tieba: tiebaController.reselect()
     case .zhihu: zhihuController.reselect()
     case .weibo: weiboController.reselect()
-    case .x: _ = WeiboEntry.selectTab(weiboTabName)
+    case .x: xModel.reselect(tab: tab)
     case .aggregate: break
     }
   }
@@ -154,8 +152,7 @@ final class ShellModel {
   /// 同步各模块内部选中态与 X 激活根。override 期间由显式动作定位，
   /// 这里只同步 X 激活根与贴吧 handler 分发所需的 selected。
   func applySelection() {
-    WeiboEntry.tabShell.activeTabName =
-      platform == .x && tab == .home ? weiboTabName : ""
+    // X 已拆统一页（第 7 步），不再激活模块根/同步 feed。
     // 关注/搜索强制统合，不再同步各模块内部页签（避免 X 未登录
     // 把关注页拽去登录等旧逻辑）。
     guard tab == .home || (tab == .mine && platformOverride) else { return }
@@ -165,17 +162,7 @@ final class ShellModel {
     case .weibo:
       weiboController.selected = weiboShellTab
     case .x:
-      _ = rootViewController(for: currentKey)
-      WeiboEntry.setFeed("x")
-      if !WeiboEntry.selectTab(weiboTabName), tab == .following {
-        // 未登录没有通知页签：唤起登录，底栏回首页。
-        WeiboEntry.showLogin(feed: "x")
-        tab = .home
-        platformOverride = false
-        markCreated()
-        WeiboEntry.tabShell.activeTabName = "home"
-        _ = WeiboEntry.selectTab("home")
-      }
+      break  // 统一页自管导航；未登录首页/我的页内直达登录
     case .tieba:
       tiebaController.selected = tiebaShellTab
     case .zhihu:
@@ -251,21 +238,12 @@ final class ShellModel {
     markCreated()
   }
 
-  // MARK: 根 VC 缓存（贴吧/X 每页签一根，保活）
+  // MARK: 根 VC 缓存（贴吧每页签一根，保活）
 
   func rootViewController(for key: ShellContentKey) -> UIViewController {
     if let cached = rootViewControllers[key] { return cached }
     let viewController: UIViewController
     switch key.platform {
-    case .x:
-      let name: String
-      switch key.tab {
-      case .home: name = "home"
-      case .following: name = "notifications"
-      case .search: name = "search"
-      case .mine: name = "settings"
-      }
-      viewController = WeiboEntry.makeTabViewController(tab: name)
     case .tieba:
       let tiebaTab: TiebaShellTab
       switch key.tab {
@@ -276,7 +254,7 @@ final class ShellModel {
       }
       viewController = TiebaEntry.makeTabViewController(
         tab: tiebaTab, controller: tiebaController)
-    case .aggregate, .weibo, .zhihu:
+    case .aggregate, .weibo, .zhihu, .x:
       preconditionFailure("SwiftUI 内容不走根 VC 缓存: \(key)")
     }
     rootViewControllers[key] = viewController
@@ -293,7 +271,7 @@ final class ShellModel {
     if let newTab { tab = newTab }
     platformOverride = true
     markCreated()
-    if target == .x || target == .tieba {
+    if target == .tieba {
       _ = rootViewController(for: currentKey)
     }
     applySelection()
@@ -319,13 +297,8 @@ final class ShellModel {
       case .weibo:
         break
       case .x:
-        WeiboEntry.setFeed("x")
-        if isLoggedIn {
-          _ = WeiboEntry.selectTab("settings")
-          WeiboEntry.openAccounts()
-        } else {
-          WeiboEntry.showLogin(feed: "x")
-        }
+        // 未登录直达官方登录网页；已登录我的页即账号管理。
+        if !isLoggedIn { xModel.showingLogin = true }
       case .zhihu:
         zhihuController.selected = .account
       case .tieba:
@@ -399,13 +372,6 @@ final class ShellModel {
 
   func signAllTieba() { TiebaEntry.startSignAll() }
 
-  /// 关注页 push X 通知时激活 X 根（呈现门控）。
-  func activateXTab(_ tab: ShellTab) {
-    WeiboEntry.setFeed("x")
-    WeiboEntry.tabShell.activeTabName = tab == .following ? "notifications" : "home"
-    _ = WeiboEntry.selectTab(tab == .following ? "notifications" : "home")
-  }
-
   /// 统一搜索里跳贴吧模块搜索页前，先把关键词塞给贴吧控制器。
   func prepareTiebaSearch(keyword: String) {
     _ = rootViewController(for: ShellContentKey(platform: .tieba, tab: .search))
@@ -434,11 +400,13 @@ final class ShellModel {
       weiboModel.requestCompose()
       return
     }
-    showPlatformRoot(target, tab: .home) {
-      WeiboEntry.setFeed("x")
-      _ = WeiboEntry.selectTab("home")
-      WeiboEntry.showCompose(feed: "x")
-    }
+    // X 发帖走统一发帖页（CreateTweet）；此前误开微博 ComposePage 已根除。
+    platform = .x
+    tab = .home
+    platformOverride = false
+    markCreated()
+    applySelection()
+    xModel.requestCompose()
   }
 }
 
@@ -475,7 +443,7 @@ struct ShellRootView: View {
       text: Binding(get: { model.searchQuery }, set: { model.searchQuery = $0 }),
       isPresented: Binding(
         get: { model.searchPresented }, set: { model.searchPresented = $0 }),
-      prompt: "搜索微博 / 贴吧 / 知乎")
+      prompt: "搜索微博 / 贴吧 / 知乎 / X")
     .searchScopes(
       Binding(get: { model.searchScope }, set: { model.searchScope = $0 })
     ) {
@@ -514,6 +482,13 @@ struct ShellRootView: View {
       CachedHostedViewController(make: { WeiboEntry.makeComposeViewController() })
         .ignoresSafeArea()
     }
+    .sheet(isPresented: xLoginBinding) {
+      CachedHostedViewController(make: { WeiboEntry.makeLoginViewController(feed: "x") })
+        .ignoresSafeArea()
+    }
+    .sheet(isPresented: xComposeBinding) {
+      XComposeView()
+    }
   }
 
   /// 页签选择绑定：用户点选/拖选经 selectTab（含重选语义），
@@ -534,6 +509,18 @@ struct ShellRootView: View {
     Binding(
       get: { model.weiboModel.showingCompose },
       set: { model.weiboModel.showingCompose = $0 })
+  }
+
+  private var xLoginBinding: Binding<Bool> {
+    Binding(
+      get: { model.xModel.showingLogin },
+      set: { model.xModel.showingLogin = $0 })
+  }
+
+  private var xComposeBinding: Binding<Bool> {
+    Binding(
+      get: { model.xModel.showingCompose },
+      set: { model.xModel.showingCompose = $0 })
   }
 
   /// 一个页签的内容：首页各平台变体保活 ZStack 只显当前平台；
@@ -620,7 +607,12 @@ struct ShellRootView: View {
       WeiboUnifiedTabView(
         controller: model.weiboController, model: model.weiboModel, tab: tab,
         isActive: isVisible(platform, tab: tab))
-    case .x, .tieba:
+    case .x:
+      XUnifiedTabView(
+        model: model.xModel, tab: tab,
+        isActive: isVisible(platform, tab: tab),
+        onDetailVisibilityChanged: { model.detailVisible[.x] = $0 })
+    case .tieba:
       HostedViewController(
         viewController: model.rootViewController(
           for: ShellContentKey(platform: platform, tab: tab)))

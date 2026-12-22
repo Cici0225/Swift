@@ -256,6 +256,15 @@ public enum TiebaEntry {
         return try await runtime.aggregatePage(cursor: cursor)
     }
 
+    /// 帖子搜索一页（统一搜索混排用；cursor 为页码字符串）。
+    /// 内部走 TiebaAPI.searchThreads，条目已按本机屏蔽规则过滤。
+    public static func searchPage(
+        keyword: String, cursor: String?
+    ) async throws -> TiebaAggregatePage {
+        let runtime = await MainActor.run { TiebaRuntime.shared }
+        return try await runtime.searchPage(keyword: keyword, cursor: cursor)
+    }
+
     /// 热门标题。TiebaPure 无热搜/热门接口，近似实现：取首页推荐第一页的
     /// 帖子标题（去重、去空，最多 20 条）。
     public static func hotThreadTitles() async throws -> [String] {
@@ -691,6 +700,46 @@ final class TiebaRuntime: ObservableObject {
             items: items,
             nextCursor: hasMore ? String(page + 1) : nil,
             hasMore: hasMore
+        )
+    }
+
+    func searchPage(keyword: String, cursor: String?) async throws -> TiebaAggregatePage {
+        await ensureAccountLoaded()
+        let page = max(1, cursor.flatMap(Int.init) ?? 1)
+        let result = try await environment.api.searchThreads(
+            keyword: keyword, page: page, sortType: 5, filterType: 2,
+            forumName: nil, pageSize: 30)
+        let items = result.results.map { item in
+            TiebaAggregateItem(
+                id: String(item.threadID),
+                authorName: item.author.displayNameResolved,
+                avatarURL: item.author.portraitURL,
+                date: item.createdAt,
+                title: item.title,
+                text: item.content,
+                imageURLs: item.blocks.compactMap { block in
+                    if case let .image(image) = block {
+                        return image.originalURL ?? image.thumbnailURL
+                    }
+                    return nil
+                },
+                sourceLabel: "贴吧",
+                forumName: item.forumName.isEmpty ? nil : item.forumName,
+                authorLevelName: item.author.levelName,
+                replyCount: item.replyCount,
+                viewCount: 0,
+                likeCount: item.likeCount,
+                isLiked: false,
+                hasVideo: item.blocks.contains { block in
+                    if case .video = block { return true }
+                    return false
+                }
+            )
+        }
+        return TiebaAggregatePage(
+            items: items,
+            nextCursor: result.hasMore ? String(page + 1) : nil,
+            hasMore: result.hasMore
         )
     }
 

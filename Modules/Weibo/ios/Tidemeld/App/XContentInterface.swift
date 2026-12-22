@@ -1,0 +1,313 @@
+import Foundation
+import SwiftUI
+import UIKit
+
+// X 内容接口（统一架构第 7 步：X 拆）。
+//
+// 壳层统一 X 页只经这里拿 DTO（时间线/搜索/趋势/详情回复串/作者帖子/
+// 点赞转发/登录状态），模块原生 UI 退出 X 用户路径；文件保留待收尾清理，
+// 版权声明不变。与微博共用 AppGraph，但本文件只碰 X 账号与 xAPI，
+// 不碰微博 session/api（解耦预留落地）。
+//
+// 接口实况（不编造）：
+// - 时间线只有 HomeLatestTimeline（关注 chronological），无「为你」
+//   HomeTimeline operation 在 x-web.json 观测配置里。
+// - 通知/私信/关注话题/收藏（bookmark）均无接口：壳层如实占位，
+//   绝不借微博会话顶替（第 6 步错接在此根除）。
+// - 搜索/趋势走 1.1 REST（见 XWebAPI.search/trends 注释）。
+
+// MARK: - DTO
+
+/// 一条 X 帖子的壳层投影；quoted 递归（引用帖），详情页可逐层展开。
+public final class XPostDTO: Sendable, Identifiable {
+    /// 原帖 id（转发时为被转原帖 id，与详情/点赞路由一致）。
+    public let id: String
+    /// 来源账号 id（"x:<uid>"）。
+    public let owner: String
+    public let authorID: String
+    public let authorName: String
+    public let handle: String
+    public let authorAvatarURL: URL?
+    public let date: Date?
+    public let text: String
+    public let media: [WeiboMediaDTO]
+    public let repliesCount: Int
+    public let repostsCount: Int
+    public let likesCount: Int
+    public let liked: Bool
+    public let reposted: Bool
+    public let quoted: XPostDTO?
+    /// 转发者名（repost 上下文），非转发为 nil。
+    public let repostedByName: String?
+    /// 回复目标帖 id / @对象（回复串上下文）。
+    public let replyToID: String?
+    public let replyToHandles: [String]
+    /// possibly_sensitive 等平台敏感标记（媒体遮罩 + 全局开关）。
+    public let isSensitive: Bool
+    public let isPinned: Bool
+
+    public init(
+        id: String, owner: String, authorID: String, authorName: String,
+        handle: String, authorAvatarURL: URL?, date: Date?, text: String,
+        media: [WeiboMediaDTO], repliesCount: Int, repostsCount: Int,
+        likesCount: Int, liked: Bool, reposted: Bool, quoted: XPostDTO?,
+        repostedByName: String?, replyToID: String?, replyToHandles: [String],
+        isSensitive: Bool, isPinned: Bool
+    ) {
+        self.id = id
+        self.owner = owner
+        self.authorID = authorID
+        self.authorName = authorName
+        self.handle = handle
+        self.authorAvatarURL = authorAvatarURL
+        self.date = date
+        self.text = text
+        self.media = media
+        self.repliesCount = repliesCount
+        self.repostsCount = repostsCount
+        self.likesCount = likesCount
+        self.liked = liked
+        self.reposted = reposted
+        self.quoted = quoted
+        self.repostedByName = repostedByName
+        self.replyToID = replyToID
+        self.replyToHandles = replyToHandles
+        self.isSensitive = isSensitive
+        self.isPinned = isPinned
+    }
+}
+
+public struct XPostPage: Sendable {
+    public let items: [XPostDTO]
+    public let nextCursor: String?
+    public let hasMore: Bool
+
+    public init(items: [XPostDTO], nextCursor: String?, hasMore: Bool) {
+        self.items = items
+        self.nextCursor = nextCursor
+        self.hasMore = hasMore
+    }
+}
+
+/// 详情一页：祖先链（被回复的帖）+ 焦点帖 + 回复串一页。
+public struct XConversationDTO: Sendable {
+    public let post: XPostDTO?
+    public let ancestors: [XPostDTO]
+    public let replies: [XPostDTO]
+    public let nextCursor: String?
+    public let hasMore: Bool
+
+    public init(
+        post: XPostDTO?, ancestors: [XPostDTO], replies: [XPostDTO],
+        nextCursor: String?, hasMore: Bool
+    ) {
+        self.post = post
+        self.ancestors = ancestors
+        self.replies = replies
+        self.nextCursor = nextCursor
+        self.hasMore = hasMore
+    }
+}
+
+// MARK: - 内容接口
+
+extension WeiboEntry {
+    public static var isXLoggedIn: Bool {
+        ensureGraph().accounts.accounts.contains { $0.platform == .x && !$0.expired }
+    }
+
+    /// 当前 X 账号（第一个未过期）；无则 nil。
+    private static func xAccount(owner: String = "") throws -> SocialAccount {
+        let graph = ensureGraph()
+        let account = owner.isEmpty
+            ? graph.accounts.accounts.first { $0.platform == .x && !$0.expired }
+            : graph.accounts.find(owner)
+        guard let account, account.platform == .x, !account.expired else {
+            throw WeiboError.api("请先登录 X")
+        }
+        return account
+    }
+
+    private static func xAPI() throws -> XWebAPI {
+        guard let api = ensureGraph().xAPI else {
+            throw WeiboError.api("X 接口配置不可用")
+        }
+        return api
+    }
+
+    /// Cookie 回写 + 会话过期标记（与 XInteractions 同语义，独立实现
+    /// 以免统一页依赖原生 UI 的交互状态机）。
+    private static func xCookies(
+        _ account: SocialAccount
+    ) -> @Sendable (Cookies) async -> Void {
+        { cookies in
+            await MainActor.run {
+                let graph = ensureGraph()
+                if graph.accounts.find(account.id)?.revision == account.revision {
+                    graph.accounts.updateCookies(account.id, cookies: cookies)
+                }
+            }
+        }
+    }
+
+    private static func xRead<T>(
+        owner: String = "",
+        _ action: (SocialAccount, XWebAPI) async throws -> T
+    ) async throws -> T {
+        let account = try xAccount(owner: owner)
+        do {
+            return try await action(account, try xAPI())
+        } catch {
+            if error as? WeiboError == .sessionExpired {
+                let graph = ensureGraph()
+                if graph.accounts.find(account.id)?.revision == account.revision {
+                    graph.accounts.expire(account.id)
+                }
+            }
+            throw error
+        }
+    }
+
+    /// 首页关注时间线一页（HomeLatestTimeline，chronological）。
+    public static func xHomePage(cursor: String?) async throws -> XPostPage {
+        try await xRead { account, api in
+            let page = try await api.timeline(
+                account.session, cursor: cursor, onCookies: xCookies(account))
+            return XPostPage(
+                items: page.items.map { dto(of: $0, owner: account.id) },
+                nextCursor: page.nextCursor, hasMore: page.nextCursor != nil)
+        }
+    }
+
+    /// 搜索一页（1.1 REST，cursor 为 max_id）。
+    public static func xSearchPage(query: String, cursor: String?) async throws -> XPostPage {
+        try await xRead { account, api in
+            let page = try await api.search(
+                account.session, query: query, cursor: cursor,
+                onCookies: xCookies(account))
+            return XPostPage(
+                items: page.items.map { dto(of: $0, owner: account.id) },
+                nextCursor: page.nextCursor, hasMore: page.nextCursor != nil)
+        }
+    }
+
+    /// 趋势词（1.1 trends/place 全球）。
+    public static func xTrendWords() async throws -> [String] {
+        try await xRead { account, api in
+            try await api.trends(account.session, onCookies: xCookies(account))
+        }
+    }
+
+    /// 详情：祖先链 + 焦点帖 + 回复串第一页（TweetDetail）。
+    public static func xDetail(id: String, owner: String) async throws -> XConversationDTO {
+        try await xRead(owner: owner) { account, api in
+            let page = try await api.conversation(
+                account.session, id: id, cursor: nil, onCookies: xCookies(account))
+            return XConversationDTO(
+                post: page.post.map { dto(of: $0, owner: account.id) },
+                ancestors: page.ancestors.map { dto(of: $0, owner: account.id) },
+                replies: page.replies.items.map { dto(of: $0, owner: account.id) },
+                nextCursor: page.replies.nextCursor,
+                hasMore: page.replies.nextCursor != nil)
+        }
+    }
+
+    /// 回复串下一页（只取 replies，祖先/焦点不重复投影）。
+    public static func xRepliesPage(
+        id: String, owner: String, cursor: String?
+    ) async throws -> XPostPage {
+        try await xRead(owner: owner) { account, api in
+            let page = try await api.conversation(
+                account.session, id: id, cursor: cursor, onCookies: xCookies(account))
+            return XPostPage(
+                items: page.replies.items.map { dto(of: $0, owner: account.id) },
+                nextCursor: page.replies.nextCursor,
+                hasMore: page.replies.nextCursor != nil)
+        }
+    }
+
+    /// 作者帖子一页（UserTweets，详情点头像进主页用）。
+    public static func xAuthorPostsPage(
+        authorID: String, owner: String, cursor: String?
+    ) async throws -> XPostPage {
+        try await xRead(owner: owner) { account, api in
+            let page = try await api.userPosts(
+                account.session, uid: authorID, cursor: cursor,
+                onCookies: xCookies(account))
+            return XPostPage(
+                items: page.items.map { dto(of: $0, owner: account.id) },
+                nextCursor: page.nextCursor, hasMore: page.nextCursor != nil)
+        }
+    }
+
+    /// 点赞 / 取消（用户点击触发）。
+    public static func xLike(id: String, owner: String, liked: Bool) async throws {
+        try await xRead(owner: owner) { account, api in
+            try await api.like(
+                account.session, id: id, liked: liked, onCookies: xCookies(account))
+        }
+    }
+
+    /// 转发 / 取消转发（用户点击触发）。
+    public static func xRepost(id: String, owner: String, reposted: Bool) async throws {
+        try await xRead(owner: owner) { account, api in
+            try await api.repost(
+                account.session, id: id, reposted: reposted,
+                onCookies: xCookies(account))
+        }
+    }
+
+    /// 新发帖（右上 +；纯看不发言，入口接现有即可）。
+    public static func xPublish(text: String) async throws {
+        _ = try await xRead { account, api in
+            try await api.publishNew(
+                account.session, text: text, onCookies: xCookies(account))
+        }
+    }
+
+    // MARK: DTO 投影
+
+    private static func dto(of post: XPost, owner: String) -> XPostDTO {
+        XPostDTO(
+            id: post.originalID, owner: owner,
+            authorID: post.authorID ?? "",
+            authorName: post.author, handle: post.handle,
+            authorAvatarURL: post.avatar.flatMap { URL(string: $0) },
+            date: post.createdAt, text: post.text,
+            media: post.media.map { mediaDTO(of: $0, sensitive: post.sensitive) },
+            repliesCount: post.metrics.replies,
+            repostsCount: post.metrics.reposts,
+            likesCount: post.metrics.likes,
+            liked: post.metrics.liked, reposted: post.metrics.reposted,
+            quoted: post.quote.map { dto(of: $0.post, owner: owner) },
+            repostedByName: post.repostedBy,
+            replyToID: post.replyTo, replyToHandles: post.replyToHandles,
+            isSensitive: post.sensitive, isPinned: post.pinned)
+    }
+
+    private static func mediaDTO(of media: MixedMedia, sensitive: Bool) -> WeiboMediaDTO {
+        switch media {
+        case .pic(let pic):
+            let variant = pic.variant(for: 800)
+            return WeiboMediaDTO(
+                kind: .image,
+                url: URL(string: variant.url) ?? URL(string: "about:blank")!,
+                thumbnailURL: URL(string: pic.variant(for: 400).url),
+                width: variant.width > 0 ? variant.width : nil,
+                height: variant.height > 0 ? variant.height : nil,
+                isSensitive: sensitive)
+        case .video(let video):
+            let cover = video.coverURL.flatMap { URL(string: $0) }
+            let stream = video.streamURLs.first.flatMap { URL(string: $0) }
+            let aspect = video.aspectRatio
+            return WeiboMediaDTO(
+                kind: .video,
+                url: stream ?? cover ?? URL(string: "about:blank")!,
+                thumbnailURL: cover,
+                width: aspect.map { Int($0 * 1000) },
+                height: aspect == nil ? nil : 1000,
+                durationSeconds: video.duration,
+                isSensitive: sensitive)
+        }
+    }
+}

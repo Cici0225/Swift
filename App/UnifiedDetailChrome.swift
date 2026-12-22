@@ -117,7 +117,12 @@ struct UnifiedDetailBottomBar: View {
   let onComment: () -> Void
   let onLike: () -> Void
   let onShowComments: () -> Void
-  @State private var collected = false
+  /// 外部收藏状态（知乎真接口）；nil 时本地形态（微博/X 无收藏接口）。
+  var collected: Bool? = nil
+  var onCollect: (() -> Void)? = nil
+  @State private var localCollected = false
+
+  private var isCollected: Bool { collected ?? localCollected }
 
   var body: some View {
     HStack(spacing: 10) {
@@ -146,9 +151,11 @@ struct UnifiedDetailBottomBar: View {
           .foregroundStyle(liked ? .red : .primary)
         }
         .accessibilityLabel("点赞")
-        Button { collected.toggle() } label: {
-          Image(systemName: collected ? "star.fill" : "star")
-            .foregroundStyle(collected ? .orange : .primary)
+        Button {
+          if let onCollect { onCollect() } else { localCollected.toggle() }
+        } label: {
+          Image(systemName: isCollected ? "star.fill" : "star")
+            .foregroundStyle(isCollected ? .orange : .primary)
         }
         .accessibilityLabel("收藏")
         Button { onShowComments() } label: {

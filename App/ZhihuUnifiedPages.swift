@@ -471,6 +471,8 @@ struct UnifiedZhihuDetailView: View {
   @State private var composerText = ""
   @State private var replyTarget: UnifiedComment?
   @State private var showingComposer = false
+  @State private var collected = false
+  @State private var showingFavorites = false
   @State private var expandedChildren: Set<String> = []
   @Environment(\.dismiss) private var dismiss
 
@@ -545,7 +547,15 @@ struct UnifiedZhihuDetailView: View {
         commentEnabled: raw?.isLoggedIn == true,
         onComment: { replyTarget = nil; showingComposer = true },
         onLike: { Task { await setVote(voteState == 1 ? 0 : 1) } },
-        onShowComments: { withAnimation { proxy.scrollTo("comments", anchor: .top) } })
+        onShowComments: { withAnimation { proxy.scrollTo("comments", anchor: .top) } },
+        collected: collected,
+        onCollect: {
+          if raw?.isLoggedIn == true {
+            showingFavorites = true
+          } else {
+            actionError = "登录知乎后可收藏"
+          }
+        })
     }
     }
     .task { await load() }
@@ -575,6 +585,12 @@ struct UnifiedZhihuDetailView: View {
               .disabled(composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
           }
         }
+      }
+      .presentationDetents([.medium, .large])
+    }
+    .sheet(isPresented: $showingFavorites) {
+      ZhihuFavoritesSheet(postID: post.id.rawID) { isCollected in
+        collected = isCollected
       }
       .presentationDetents([.medium, .large])
     }
@@ -697,6 +713,7 @@ struct UnifiedZhihuDetailView: View {
     do {
       let result = try await ZhihuUnifiedAdapter().detail(id: post.id.rawID)
       detail = result.post
+      collected = result.post.viewerState.isCollected
       related = result.related
       raw = result.raw
       voteState = result.post.viewerState.vote
@@ -931,4 +948,95 @@ struct UnifiedCommentRow: View {
   }
   .padding(.vertical, 4)
 }
+}
+
+/// 知乎收藏夹面板（第 7 步：收藏星接真接口）。
+/// 点收藏夹行切换收藏/取消；可新建收藏夹（私密）。
+struct ZhihuFavoritesSheet: View {
+  let postID: String
+  let onChange: (Bool) -> Void
+  @Environment(\.dismiss) private var dismiss
+  @State private var folders: [ZhihuFavoriteFolder] = []
+  @State private var loaded = false
+  @State private var error: String?
+  @State private var newTitle = ""
+  @State private var busyFolderID: String?
+
+  var body: some View {
+    NavigationStack {
+      List {
+        if let error {
+          Text(error).font(.footnote).foregroundStyle(.secondary)
+        }
+        if loaded, folders.isEmpty, error == nil {
+          Text("暂无收藏夹，在下方新建一个").font(.footnote).foregroundStyle(.secondary)
+        }
+        ForEach(folders) { folder in
+          Button { Task { await toggle(folder) } } label: {
+            HStack(spacing: 12) {
+              Image(systemName: folder.isFavorited ? "star.fill" : "star")
+                .foregroundStyle(folder.isFavorited ? .orange : .secondary)
+              VStack(alignment: .leading, spacing: 2) {
+                Text(folder.title).foregroundStyle(.primary)
+                Text("\(folder.itemCount) 条 · \(folder.isPublic ? "公开" : "私密")")
+                  .font(.footnote).foregroundStyle(.secondary)
+              }
+              Spacer()
+              if busyFolderID == folder.id { ProgressView() }
+            }
+          }
+          .disabled(busyFolderID != nil)
+        }
+        Section("新建收藏夹") {
+          HStack {
+            TextField("名称", text: $newTitle)
+            Button("创建") { Task { await create() } }
+              .disabled(newTitle.trimmingCharacters(in: .whitespaces).isEmpty)
+          }
+        }
+      }
+      .navigationTitle("收藏到")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .confirmationAction) {
+          Button("完成") { dismiss() }
+        }
+      }
+      .task { await reload() }
+    }
+  }
+
+  private func reload() async {
+    do {
+      folders = try await ZhihuEntry.favoriteFolders(id: postID)
+      error = nil
+      onChange(folders.contains(where: \.isFavorited))
+    } catch {
+      self.error = error.localizedDescription
+    }
+    loaded = true
+  }
+
+  private func toggle(_ folder: ZhihuFavoriteFolder) async {
+    busyFolderID = folder.id
+    defer { busyFolderID = nil }
+    do {
+      try await ZhihuEntry.setFavorite(
+        id: postID, folderID: folder.id, add: !folder.isFavorited)
+      await reload()
+    } catch {
+      self.error = error.localizedDescription
+    }
+  }
+
+  private func create() async {
+    do {
+      try await ZhihuEntry.createFavoriteFolder(
+        title: newTitle.trimmingCharacters(in: .whitespaces))
+      newTitle = ""
+      await reload()
+    } catch {
+      self.error = error.localizedDescription
+    }
+  }
 }

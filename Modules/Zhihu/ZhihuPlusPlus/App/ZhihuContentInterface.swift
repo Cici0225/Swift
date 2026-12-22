@@ -170,7 +170,8 @@ extension ZhihuEntry {
                 answerCount: 0, followerCount: 0,
                 voteState: detail.voteState == .up ? 1 : (detail.voteState == .down ? -1 : 0),
                 isLoggedIn: AccountStore.shared.isLoggedIn,
-                shareURL: detail.shareURL, relatedItems: [])
+                shareURL: detail.shareURL, relatedItems: [],
+                isFavorited: detail.isFavorited, favoriteCount: detail.favoriteCount)
         case .pin:
             let pin = try await ZhihuAPI.pin(rawID)
             return ZhihuDetailItem(
@@ -221,6 +222,33 @@ extension ZhihuEntry {
         default:
             throw ZhihuError(message: "暂不支持打开该知乎内容")
         }
+    }
+
+    // MARK: 收藏（第 7 步补齐：详情收藏星接真接口）
+
+    /// 收藏夹列表（含当前内容是否在该夹中）。回答/文章支持；
+    /// 想法/问题无收藏接口，抛错由壳层如实提示。
+    public static func favoriteFolders(id: String) async throws -> [ZhihuFavoriteFolder] {
+        await primeIfNeeded()
+        let (kind, rawID) = parseID(id)
+        guard kind == .answer || kind == .article else {
+            throw ZhihuError(message: "该内容形态暂不支持收藏")
+        }
+        return try await ZhihuAPI.favoriteFolders(kind: kind, id: rawID).map {
+            ZhihuFavoriteFolder(
+                id: $0.id, title: $0.title, isPublic: $0.isPublic,
+                itemCount: $0.itemCount, isFavorited: $0.isFavorited)
+        }
+    }
+
+    /// 收藏 / 取消收藏到指定收藏夹（用户点击触发）。
+    public static func setFavorite(id: String, folderID: String, add: Bool) async throws {
+        let (kind, rawID) = parseID(id)
+        try await ZhihuAPI.setFavorite(kind: kind, id: rawID, folderID: folderID, add: add)
+    }
+
+    public static func createFavoriteFolder(title: String) async throws {
+        try await ZhihuAPI.createFavoriteFolder(title: title, isPublic: false)
     }
 
     /// 赞同 / 取消赞同 / 反对，返回最新赞同数（用户点击触发，不自动操作）。

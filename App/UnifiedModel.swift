@@ -55,7 +55,8 @@ struct RichText: Hashable, Sendable {
   /// 平台特有标记（微博表情图、知乎公式等）由适配器预处理，不在此猜。
   init(parsing text: String) {
     guard !text.isEmpty else { segments = []; return }
-    let pattern = #"(https?://[^\s]+)|(@[^\s@#：:，。；;、]+)|(#[^#\s]+#)"#
+    // 微博 #话题# 与 X #hashtag（无闭合 #）都切话题段。
+    let pattern = #"(https?://[^\s]+)|(@[^\s@#：:，。；;、]+)|(#[^#\s]+#)|(#[A-Za-z0-9_\u4e00-\u9fff]+)"#
     guard let regex = try? NSRegularExpression(pattern: pattern) else {
       segments = [.plain(text)]
       return
@@ -126,6 +127,8 @@ struct UnifiedCounts: Hashable, Sendable {
   var views: Int? = nil
   var answers: Int? = nil
   var followers: Int? = nil
+  /// 知乎收藏数（favlists_count）。
+  var favorites: Int? = nil
 }
 
 struct UnifiedViewerState: Hashable, Sendable {
@@ -133,6 +136,8 @@ struct UnifiedViewerState: Hashable, Sendable {
   var isReposted: Bool = false
   var vote: Int = 0  // 知乎赞同 1 / 反对 -1 / 未表态 0
   var isFollowingAuthor: Bool = false
+  /// 是否已收藏（知乎真接口；X 无 bookmark 接口恒 false 本地形态）。
+  var isCollected: Bool = false
 }
 
 /// 内容来源容器：吧 / 话题 / 问题 / 专栏等，点进统一主页骨架用。

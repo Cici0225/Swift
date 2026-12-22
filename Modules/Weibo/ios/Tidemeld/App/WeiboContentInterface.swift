@@ -49,10 +49,13 @@ public struct WeiboMediaDTO: Sendable, Hashable {
     public let width: Int?
     public let height: Int?
     public let durationSeconds: Int?
+    /// 平台标记敏感（X possibly_sensitive）；微博恒 false。
+    public let isSensitive: Bool
 
     public init(
         kind: Kind, url: URL, thumbnailURL: URL? = nil,
-        width: Int? = nil, height: Int? = nil, durationSeconds: Int? = nil
+        width: Int? = nil, height: Int? = nil, durationSeconds: Int? = nil,
+        isSensitive: Bool = false
     ) {
         self.kind = kind
         self.url = url
@@ -60,6 +63,7 @@ public struct WeiboMediaDTO: Sendable, Hashable {
         self.width = width
         self.height = height
         self.durationSeconds = durationSeconds
+        self.isSensitive = isSensitive
     }
 }
 

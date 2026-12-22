@@ -186,6 +186,18 @@ public struct ZhihuDetailItem: Sendable {
     public let shareURL: URL?
     /// 问题详情的回答列表（其余形态为空），点开走统一详情。
     public let relatedItems: [ZhihuAggregateItem]
+    /// 收藏状态（第 7 步接真接口；想法/问题无收藏接口时恒 false/0）。
+    public var isFavorited: Bool = false
+    public var favoriteCount: Int = 0
+}
+
+/// 收藏夹 DTO（统一详情收藏面板用）。
+public struct ZhihuFavoriteFolder: Identifiable, Sendable, Hashable {
+    public let id: String
+    public let title: String
+    public let isPublic: Bool
+    public let itemCount: Int
+    public let isFavorited: Bool
 }
 
 /// 统一评论 DTO（楼中楼递归）。
