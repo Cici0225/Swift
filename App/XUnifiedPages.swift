@@ -119,9 +119,18 @@ final class XFeedModel {
   private(set) var hasMore = true
   private var cursor: String?
   private let adapter = XUnifiedAdapter()
+  /// 正在展示启动缓存、尚未网络刷新：滑到底先 refresh 而非拿空 cursor 续拉。
+  private var isShowingCache = false
 
   func loadIfNeeded() async {
     guard !hasLoaded else { return }
+    // 缓存优先（默认）：先展示上次顶部，不自动刷新；双击 tab/下拉/滑到底才刷。
+    if let cached = FeedCache.cachedIfCacheFirst("x.home") {
+      items = cached
+      hasLoaded = true
+      isShowingCache = true
+      return
+    }
     await refresh()
   }
 
@@ -135,6 +144,8 @@ final class XFeedModel {
       cursor = page.nextCursor
       hasMore = page.hasMore
       error = nil
+      isShowingCache = false
+      FeedCache.save("x.home", items)
     } catch {
       self.error = error.localizedDescription
     }
@@ -142,6 +153,8 @@ final class XFeedModel {
 
   func loadMore() async {
     guard !isLoading, hasMore, hasLoaded else { return }
+    // 缓存态没有有效 cursor，滑到底转为刷新拿最新首屏（之后可正常分页）。
+    if isShowingCache { await refresh(); return }
     isLoading = true
     defer { isLoading = false }
     do {
@@ -212,7 +225,9 @@ struct XFeedListView: View {
       .refreshable { await model.refresh() }
       .task { await model.loadIfNeeded() }
       .onChange(of: scrollToken) { _, _ in
+        // 双击首页 tab：滚顶 + 刷新（缓存优先时这也是手动刷新入口之一）。
         withAnimation { proxy.scrollTo("x-feed-top", anchor: .top) }
+        Task { await model.refresh() }
       }
     }
   }

@@ -97,11 +97,22 @@ final class ZhihuFeedModel {
   private var cursor: String?
   private let surface: ZhihuFeedSurface
   private let adapter = ZhihuUnifiedAdapter()
+  /// 正在展示启动缓存、尚未网络刷新：滑到底先 refresh 而非拿空 cursor 续拉。
+  private var isShowingCache = false
+  /// 只有首页推荐流走启动缓存；热榜/发现照常刷新、不读写缓存。
+  private var cacheFeedName: String? { surface == .home ? "zhihu.home" : nil }
 
   init(surface: ZhihuFeedSurface) { self.surface = surface }
 
   func loadIfNeeded() async {
     guard !hasLoaded else { return }
+    // 缓存优先（默认）：先展示上次顶部，不自动刷新；双击 tab/下拉/滑到底才刷。
+    if let cacheFeedName, let cached = FeedCache.cachedIfCacheFirst(cacheFeedName) {
+      items = cached
+      hasLoaded = true
+      isShowingCache = true
+      return
+    }
     await refresh()
   }
 
@@ -115,6 +126,8 @@ final class ZhihuFeedModel {
       cursor = page.nextCursor
       hasMore = page.hasMore
       error = nil
+      isShowingCache = false
+      if let cacheFeedName { FeedCache.save(cacheFeedName, items) }
     } catch {
       self.error = error.localizedDescription
     }
@@ -122,6 +135,8 @@ final class ZhihuFeedModel {
 
   func loadMore() async {
     guard !isLoading, hasMore, hasLoaded else { return }
+    // 缓存态没有有效 cursor，滑到底转为刷新拿最新首屏（之后可正常分页）。
+    if isShowingCache { await refresh(); return }
     isLoading = true
     defer { isLoading = false }
     do {
@@ -216,7 +231,9 @@ struct ZhihuFeedListView: View {
             .refreshable { await model.refresh() }
       .task { await model.loadIfNeeded() }
       .onChange(of: scrollToken) { _, _ in
+        // 双击首页 tab：滚顶 + 刷新（只有首页实例收到 scrollToken 变化）。
         withAnimation { proxy.scrollTo("zhihu-feed-top", anchor: .top) }
+        if surface == .home { Task { await model.refresh() } }
       }
       .sheet(isPresented: $showingVerification, onDismiss: {
         Task { await model.refresh() }

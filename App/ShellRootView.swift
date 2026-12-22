@@ -45,10 +45,10 @@ final class ShellModel {
   var weiboUnreadCount = 0
   /// 聚合首页导航栈（详情 push/pop，不再全屏 cover）。
   var aggregatePath: [UnifiedPost] = []
-  /// 统一搜索（searchable 挂 TabView，search role 圆钮点击 morph）。
+  /// 统一搜索：搜索页自带搜索框（不再挂 TabView 的 searchable，
+  /// 避免 search role morph 把底栏换成搜索框后不复现）；壳层只保留
+  /// 关键词、筛选与提交令牌供搜索页读写。
   var searchQuery = ""
-  var searchPresented = false
-  var searchScope: UnifiedSearchScope = .all
   var searchSubmitToken = 0
   private(set) var createdContents: Set<ShellContentKey> = [
     ShellContentKey(platform: .aggregate, tab: .home)
@@ -93,13 +93,36 @@ final class ShellModel {
     return ShellContentKey(platform: platform, tab: tab)
   }
 
-  /// 详情页时隐藏顶栏与底栏（共用页/聚合页本身无详情态）。
-  var chromeHidden: Bool {
-    // 顶栏聚合切换+右上 + 只在首页显示（用户 2026-12-22 定）；
-    // 关注/我的/搜索强制统合，无平台顶栏。
-    guard tab == .home else { return true }
+  /// 首页当前平台是否停在详情页。
+  var homeDetailVisible: Bool {
     if platform == .aggregate { return !aggregatePath.isEmpty }
     return detailVisible[platform] == true
+  }
+
+  /// 顶栏显隐：聚合切换+右上 + 只在首页根页显示（用户 2026-12-22 定）；
+  /// 关注/我的/搜索强制统合，无平台顶栏，故非首页恒 true。
+  /// 注意：这只管顶栏，绝不能拿来算底栏——见 tabBarHidden(for:)。
+  var chromeHidden: Bool {
+    guard tab == .home else { return true }
+    return homeDetailVisible
+  }
+
+  /// 某页签内容应向 TabView 声明的底栏显隐。
+  ///
+  /// 根因（2026-12-22 修复包1）：旧写法在 tabContent 外层写
+  /// `toolbar(chromeHidden && tab == .home ? .hidden : .visible, for: .tabBar)`，
+  /// 其中 tab 是该页签自身的参数。切到关注/我的/搜索后 chromeHidden
+  /// 恒 true，而首页那份 tabContent 的 tab 恒为 .home，于是首页内容
+  /// 持续向 TabView 声明 .hidden 并泄漏到当前页签：底栏一进非首页
+  /// 页签就消失、不复现；回首页 chromeHidden 变 false 又恢复，
+  /// 与真机症状完全吻合。
+  ///
+  /// 修法：底栏显隐只由「该页签自身是否正被选中且停在详情」决定，
+  /// 非选中页签一律声明 .visible，不参与隐藏。关注/搜索/我的的详情
+  /// 隐藏由 destination 自己的 .toolbar(.hidden, for: .tabBar)
+  /// （pushed 页级）负责，pop 回根页后外层 .visible 保证复现。
+  func tabBarHidden(for contentTab: ShellTab) -> Bool {
+    contentTab == .home && tab == .home && homeDetailVisible
   }
 
   private func markCreated() {
@@ -127,16 +150,19 @@ final class ShellModel {
   }
 
   private func reselectCurrentTab() {
-    if tab == .search {
-      searchPresented = true
-      return
-    }
+    // 搜索页自带搜索框，重选搜索页签不做壳层动作。
+    if tab == .search { return }
     switch platform {
     case .tieba: tiebaController.reselect()
     case .zhihu: zhihuController.reselect()
     case .weibo: weiboController.reselect()
     case .x: xModel.reselect(tab: tab)
-    case .aggregate: break
+    case .aggregate:
+      // 双击首页页签：通知聚合页滚顶并刷新（监听在聚合页，
+      // 通知名定义在 UnifiedModel）。非首页页签不发，避免误刷。
+      if tab == .home {
+        NotificationCenter.default.post(name: .shellHomeReselectRefresh, object: nil)
+      }
     }
   }
 
@@ -378,13 +404,13 @@ final class ShellModel {
     tiebaController.openSearch(keyword: keyword)
   }
 
-  /// 详情话题位等打开统一搜索：切搜索页签并呈现系统搜索框。
+  /// 详情话题位等打开统一搜索：切搜索页签，搜索页据提交令牌
+  /// 以 searchQuery 立即搜索（搜索框在搜索页自带）。
   func openUnifiedSearch(query: String) {
     searchQuery = query
     tab = .search
     platformOverride = false
     markCreated()
-    searchPresented = true
     searchSubmitToken += 1
   }
 
@@ -417,10 +443,6 @@ struct ShellRootView: View {
   @State private var showingAddPlatform = false
   @State private var showingTiebaComposePicker = false
   @AppStorage("shell.themeMode") private var themeMode = "system"
-  /// 统一搜索包含 X 开关（与搜索页 Toggle 同键）：默认关，
-  /// 关时 searchScopes 不含 X；手动开启并记忆后才出现 X。
-  @AppStorage(UnifiedSettings.searchIncludeXKey)
-  private var searchIncludeX = false
 
   var body: some View {
     TabView(selection: tabSelection) {
@@ -440,31 +462,10 @@ struct ShellRootView: View {
     }
     .tabBarMinimizeBehavior(.onScrollDown)
     // 搜索圆钮无 lensing 是系统 Button appearance 预期行为（透镜轨道
-    // 只在主胶囊内）；原生解法是 searchable 挂 TabView + 点击圆钮
-    // morph 成搜索框弹键盘。筛选走系统 searchScopes（搜索框右侧
-    // 塞不进自定义按钮）。见底栏研究与第 6 步报告。
-    .searchable(
-      text: Binding(get: { model.searchQuery }, set: { model.searchQuery = $0 }),
-      isPresented: Binding(
-        get: { model.searchPresented }, set: { model.searchPresented = $0 }),
-      prompt: searchIncludeX ? "搜索微博 / 贴吧 / 知乎 / X" : "搜索微博 / 贴吧 / 知乎")
-    .searchScopes(
-      Binding(
-        get: { model.searchScope },
-        set: { scope in
-          // 选 X scope 视为手动开启 X 并记忆（正常路径下 X scope
-          // 出现前开关已开，此处兜底保证联动自洽）。
-          if scope == .x { searchIncludeX = true }
-          model.searchScope = scope
-        })
-    ) {
-      ForEach(
-        UnifiedSearchScope.availableScopes(includeX: searchIncludeX), id: \.self
-      ) { scope in
-        Text(scope.rawValue).tag(scope)
-      }
-    }
-    .tabViewSearchActivation(.searchTabSelection)
+    // 只在主胶囊内）。搜索框改由搜索页自带，不再挂 TabView 的
+    // searchable/searchScopes/tabViewSearchActivation：系统 morph
+    // 会把底栏换成搜索框且呈现态易残留，底栏不复现。Tab(role:.search)
+    // 保留，只作独立圆钮切页签。
     .onReceive(NotificationCenter.default.publisher(for: .shellOpenUnifiedSearch)) { note in
       if let query = note.userInfo?["query"] as? String {
         model.openUnifiedSearch(query: query)
@@ -472,13 +473,6 @@ struct ShellRootView: View {
     }
     .overlay(alignment: .top) { topBar }
     .animation(.snappy(duration: 0.25), value: model.chromeHidden)
-    .onChange(of: searchIncludeX) { _, enabled in
-      // 关掉 X 时 scopes 里 X 消失：当前筛选若停在 X，复位「全部」，
-      // 避免 searchScope 指向不存在的 scope。
-      if !enabled, model.searchScope == .x {
-        model.searchScope = .all
-      }
-    }
     .onChange(of: model.tiebaController.selected) { _, _ in
       model.syncFromTiebaSelection()
     }
@@ -575,7 +569,10 @@ struct ShellRootView: View {
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .background(Color(.systemBackground))
-    .toolbar(model.chromeHidden && tab == .home ? .hidden : .visible, for: .tabBar)
+    // 底栏显隐按页签自身状态声明（见 ShellModel.tabBarHidden）：
+    // 非选中页签恒 .visible，绝不让首页的隐藏声明泄漏到其他页签；
+    // 各页签详情 destination 自带 .hidden，pop 后靠这里的 .visible 复现。
+    .toolbar(model.tabBarHidden(for: tab) ? .hidden : .visible, for: .tabBar)
   }
 
   private func isVisible(_ platform: ShellPlatform, tab: ShellTab) -> Bool {
@@ -597,6 +594,10 @@ struct ShellRootView: View {
         ) {
           AggregateFeedView { post in model.aggregatePath.append(post) }
             .toolbar(.hidden, for: .navigationBar)
+            // 根页内层显式 .visible：详情 destination 的 .hidden 是
+            // pushed 页级声明，pop 回根页时以此恢复底栏，不依赖
+            // 外层 Group 的偏好是否被重新求值。
+            .toolbar(.visible, for: .tabBar)
             .navigationDestination(for: UnifiedPost.self) { post in
               UnifiedDetailDestination(
                 post: post,

@@ -9,14 +9,14 @@ import Foundation
 // MARK: - 平台与标识
 
 /// 产生内容的平台。聚合不是平台，只是混排视图，不产生内容。
-enum UnifiedPlatform: String, CaseIterable, Hashable, Sendable {
+enum UnifiedPlatform: String, CaseIterable, Hashable, Sendable, Codable {
   case weibo = "微博"
   case tieba = "贴吧"
   case zhihu = "知乎"
   case x = "X"
 }
 
-struct UnifiedPostID: Hashable, Sendable {
+struct UnifiedPostID: Hashable, Sendable, Codable {
   let platform: UnifiedPlatform
   let rawID: String
   var key: String { "\(platform.rawValue):\(rawID)" }
@@ -43,7 +43,39 @@ enum RichTextSegment: Hashable, Sendable {
   }
 }
 
-struct RichText: Hashable, Sendable {
+// 启动缓存需要 Codable；关联值枚举手写编解码（kind + text/url）。
+extension RichTextSegment: Codable {
+  private enum CodingKeys: String, CodingKey { case kind, text, url }
+  func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    switch self {
+    case .plain(let text):
+      try container.encode("plain", forKey: .kind); try container.encode(text, forKey: .text)
+    case .link(let text, let url):
+      try container.encode("link", forKey: .kind); try container.encode(text, forKey: .text)
+      try container.encodeIfPresent(url, forKey: .url)
+    case .mention(let text):
+      try container.encode("mention", forKey: .kind); try container.encode(text, forKey: .text)
+    case .topic(let text):
+      try container.encode("topic", forKey: .kind); try container.encode(text, forKey: .text)
+    case .emoticon(let text):
+      try container.encode("emoticon", forKey: .kind); try container.encode(text, forKey: .text)
+    }
+  }
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    let text = try container.decode(String.self, forKey: .text)
+    switch try container.decode(String.self, forKey: .kind) {
+    case "link": self = .link(text: text, url: try container.decodeIfPresent(URL.self, forKey: .url))
+    case "mention": self = .mention(text)
+    case "topic": self = .topic(text)
+    case "emoticon": self = .emoticon(text)
+    default: self = .plain(text)
+    }
+  }
+}
+
+struct RichText: Hashable, Sendable, Codable {
   var segments: [RichTextSegment]
   var plainText: String { segments.map(\.text).joined() }
   var isEmpty: Bool { plainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -87,7 +119,7 @@ struct RichText: Hashable, Sendable {
 
 // MARK: - 作者 / 媒体 / 计数 / 来源
 
-struct UnifiedAuthor: Hashable, Sendable {
+struct UnifiedAuthor: Hashable, Sendable, Codable {
   var id: String = ""
   var name: String = ""
   /// @handle（微博/X）、知乎 headline、贴吧等级名等副标题位。
@@ -98,8 +130,8 @@ struct UnifiedAuthor: Hashable, Sendable {
   var badgeText: String? = nil
 }
 
-struct UnifiedMedia: Hashable, Sendable, Identifiable {
-  enum Kind: Hashable, Sendable { case image, video, livePhoto }
+struct UnifiedMedia: Hashable, Sendable, Identifiable, Codable {
+  enum Kind: String, Hashable, Sendable, Codable { case image, video, livePhoto }
   var kind: Kind = .image
   var url: URL
   var thumbnailURL: URL? = nil
@@ -118,7 +150,7 @@ struct UnifiedMedia: Hashable, Sendable, Identifiable {
   var displayURL: URL { thumbnailURL ?? url }
 }
 
-struct UnifiedCounts: Hashable, Sendable {
+struct UnifiedCounts: Hashable, Sendable, Codable {
   var comments: Int? = nil
   var reposts: Int? = nil
   var likes: Int? = nil
@@ -131,7 +163,7 @@ struct UnifiedCounts: Hashable, Sendable {
   var favorites: Int? = nil
 }
 
-struct UnifiedViewerState: Hashable, Sendable {
+struct UnifiedViewerState: Hashable, Sendable, Codable {
   var isLiked: Bool = false
   var isReposted: Bool = false
   var vote: Int = 0  // 知乎赞同 1 / 反对 -1 / 未表态 0
@@ -141,14 +173,14 @@ struct UnifiedViewerState: Hashable, Sendable {
 }
 
 /// 内容来源容器：吧 / 话题 / 问题 / 专栏等，点进统一主页骨架用。
-struct UnifiedSourceRef: Hashable, Sendable {
+struct UnifiedSourceRef: Hashable, Sendable, Codable {
   var name: String
   var rawID: String? = nil
   var avatarURL: URL? = nil
 }
 
 /// 转发上下文：谁转发、转发语。被转原文走 UnifiedPost.quoted。
-struct UnifiedRepostContext: Hashable, Sendable {
+struct UnifiedRepostContext: Hashable, Sendable, Codable {
   var author: UnifiedAuthor
   var text: RichText? = nil
   var createdAt: Date? = nil
@@ -164,7 +196,18 @@ final class UnifiedPostBox: @unchecked Sendable, Hashable {
   func hash(into hasher: inout Hasher) { hasher.combine(post.id) }
 }
 
-struct UnifiedPost: Identifiable, Hashable, Sendable {
+// 递归引用盒的 Codable：单值容器直接编解码内层 UnifiedPost。
+extension UnifiedPostBox: Codable {
+  convenience init(from decoder: Decoder) throws {
+    self.init(try decoder.singleValueContainer().decode(UnifiedPost.self))
+  }
+  func encode(to encoder: Encoder) throws {
+    var container = encoder.singleValueContainer()
+    try container.encode(post)
+  }
+}
+
+struct UnifiedPost: Identifiable, Hashable, Sendable, Codable {
   let id: UnifiedPostID
   /// 路由附加信息（如微博多账号 owner），UI 不展示。
   var routeOwner: String = ""
@@ -200,8 +243,18 @@ final class UnifiedCommentBox: @unchecked Sendable, Hashable {
   func hash(into hasher: inout Hasher) { hasher.combine(comment.id) }
 }
 
+extension UnifiedCommentBox: Codable {
+  convenience init(from decoder: Decoder) throws {
+    self.init(try decoder.singleValueContainer().decode(UnifiedComment.self))
+  }
+  func encode(to encoder: Encoder) throws {
+    var container = encoder.singleValueContainer()
+    try container.encode(comment)
+  }
+}
+
 /// 贴吧楼层/楼中楼、微博评论/回复、知乎评论/子评论、X 回复串同构。
-struct UnifiedComment: Identifiable, Hashable, Sendable {
+struct UnifiedComment: Identifiable, Hashable, Sendable, Codable {
   let id: UnifiedPostID
   var author: UnifiedAuthor
   var createdAt: Date? = nil
@@ -217,8 +270,8 @@ struct UnifiedComment: Identifiable, Hashable, Sendable {
 }
 
 /// 统一消息：底栏消息角标汇总与消息页列表共用。
-struct UnifiedNotice: Identifiable, Hashable, Sendable {
-  enum Kind: Hashable, Sendable {
+struct UnifiedNotice: Identifiable, Hashable, Sendable, Codable {
+  enum Kind: String, Hashable, Sendable, Codable {
     case comment, mention, like, repost, follow, system, other
   }
   let id: UnifiedPostID
@@ -271,5 +324,55 @@ enum UnifiedSettings {
   static let searchIncludeXKey = "shell.searchIncludeX"
   static var searchIncludeX: Bool {
     UserDefaults.standard.bool(forKey: searchIncludeXKey)
+  }
+
+  /// 「进入应用立刻刷新」开关（统一设置页控制）。默认关 = 缓存优先：
+  /// 启动先展示上次时间线顶部、不自动网络刷新，双击首页 tab /
+  /// 下拉 / 滑到底才刷新；开启则每次进入照常立刻刷新。
+  /// 键不存在时 bool(forKey:) 为 false，正好是默认关。
+  static let refreshOnLaunchKey = "shell.refreshOnLaunch"
+  static var refreshOnLaunch: Bool {
+    UserDefaults.standard.bool(forKey: refreshOnLaunchKey)
+  }
+}
+
+extension Notification.Name {
+  /// 双击首页 tab 时壳层（ShellRootView）发出，聚合页收到后
+  /// 滚顶 + 刷新（聚合页没有 scrollToken，走通知）。
+  /// 微博/知乎/X 首页走各自 scrollToken 的 onChange，不用此通知。
+  static let shellHomeReselectRefresh = Notification.Name("shell.homeReselectRefresh")
+}
+
+// MARK: - 启动缓存（上次时间线顶部）
+
+/// 各首页时间线首屏缓存：UserDefaults 存 JSON，按 feed 名分键，
+/// 只存前 30 条。refresh 成功后写、启动缓存优先时读；
+/// 解码失败（模型变更等）按无缓存处理，照常网络刷新。
+enum FeedCache {
+  private static func key(_ feed: String) -> String { "shell.feedCache.v1.\(feed)" }
+
+  static func load(_ feed: String) -> [UnifiedPost] {
+    guard let data = UserDefaults.standard.data(forKey: key(feed)),
+      let posts = try? JSONDecoder().decode([UnifiedPost].self, from: data)
+    else { return [] }
+    return posts
+  }
+
+  /// 只在 refresh 成功后调用；成功但为空则清掉旧缓存，避免展示已不存在的内容。
+  static func save(_ feed: String, _ posts: [UnifiedPost]) {
+    guard !posts.isEmpty else {
+      UserDefaults.standard.removeObject(forKey: key(feed))
+      return
+    }
+    if let data = try? JSONEncoder().encode(Array(posts.prefix(30))) {
+      UserDefaults.standard.set(data, forKey: key(feed))
+    }
+  }
+
+  /// 缓存优先判定：开关关且有缓存才返回缓存，否则 nil（照常刷新）。
+  static func cachedIfCacheFirst(_ feed: String) -> [UnifiedPost]? {
+    guard !UnifiedSettings.refreshOnLaunch else { return nil }
+    let cached = load(feed)
+    return cached.isEmpty ? nil : cached
   }
 }

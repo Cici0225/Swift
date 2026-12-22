@@ -806,7 +806,14 @@ private struct TiebaTabRootView: View {
         switch tab {
         case .home:
             // HomeView 经 ReaderSplitLayout 自带 NavigationStack。
-            HomeView(account: runtime.account, refreshToken: controller.homeRefreshToken)
+            // 壳层首页：隐藏宿主导航栏（标题+搜索钮与壳胶囊/+ 重叠），
+            // 内容顶部留壳顶栏空间（胶囊高 40 + 上边距，约 56）。
+            HomeView(
+                account: runtime.account,
+                refreshToken: controller.homeRefreshToken,
+                shellChromeHidden: true,
+                shellTopInset: 56
+            )
         case .following:
             NavigationStack {
                 if let account = runtime.account {

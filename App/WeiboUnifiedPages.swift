@@ -120,9 +120,18 @@ final class WeiboFeedModel {
   private(set) var hasMore = true
   private var cursor: String?
   private let adapter = WeiboUnifiedAdapter()
+  /// 正在展示启动缓存、尚未网络刷新：滑到底先 refresh 而非拿空 cursor 续拉。
+  private var isShowingCache = false
 
   func loadIfNeeded() async {
     guard !hasLoaded else { return }
+    // 缓存优先（默认）：先展示上次顶部，不自动刷新；双击 tab/下拉/滑到底才刷。
+    if let cached = FeedCache.cachedIfCacheFirst("weibo.home") {
+      items = cached
+      hasLoaded = true
+      isShowingCache = true
+      return
+    }
     await refresh()
   }
 
@@ -136,6 +145,8 @@ final class WeiboFeedModel {
       cursor = page.nextCursor
       hasMore = page.hasMore
       error = nil
+      isShowingCache = false
+      FeedCache.save("weibo.home", items)
     } catch {
       self.error = error.localizedDescription
     }
@@ -143,6 +154,8 @@ final class WeiboFeedModel {
 
   func loadMore() async {
     guard !isLoading, hasMore, hasLoaded else { return }
+    // 缓存态没有有效 cursor，滑到底转为刷新拿最新首屏（之后可正常分页）。
+    if isShowingCache { await refresh(); return }
     isLoading = true
     defer { isLoading = false }
     do {
@@ -210,7 +223,12 @@ struct WeiboFeedListView: View {
       }
       .task { await model.loadIfNeeded() }
       .onChange(of: scrollToken) { _, _ in
+        // 双击首页 tab：滚顶 + 刷新（缓存优先时这也是手动刷新入口之一）。
         withAnimation { proxy.scrollTo("weibo-feed-top", anchor: .top) }
+        Task {
+          await model.refresh()
+          WeiboEntry.refreshUnread()
+        }
       }
     }
   }
@@ -1027,43 +1045,93 @@ struct WeiboAggregateDetailCover: View {
 //
 // 跟手拖动整页右移，松手过阈值（位移 > 90 或预测落点 > 160）关闭，
 // 否则弹回。只认左边缘 28pt 内起手且横向占优，避免抢纵向滚动。
+//
+// 稳健性（2026-12-22 修复包1）：旧实现用 @State tracking/offset +
+// onEnded 复位。手势被系统 interactive pop / 纵向滚动取消时
+// onEnded 不回调，tracking 恒 true、offset 残留在半拖位置：页面
+// 长期错位透叠，之后每次拖动绕过起手门控、offset 跳变，用久失效。
+// 现改 @GestureState：手势结束/取消/视图消失时系统自动复位到
+// 初值，offset 不可能残留；enabled 中途关闭也在 updating 里清零。
+//
+// 使用边界：只应用于无系统返回手势的呈现（fullScreenCover）。
+// 已 push 在 NavigationStack 上的详情页不要再叠本手势——系统
+// interactive pop 与本手势同时跟手会双重位移透叠，且互相取消
+// 正是上述残留的来源；push 详情应只用系统 pop（导航栏隐藏不
+// 影响 interactive pop，只有 navigationBarBackButtonHidden 会）。
 
 struct EdgeSwipeBackModifier: ViewModifier {
   var enabled = true
   let onClose: @MainActor () -> Void
-  @State private var offset: CGFloat = 0
-  @State private var tracking = false
+
+  /// 跟手状态。@GestureState 在手势结束、被取消或视图消失时
+  /// 由系统自动复位，不依赖 onEnded 是否回调。
+  private struct DragState: Equatable {
+    var tracking = false
+    var offset: CGFloat = 0
+  }
+
+  @GestureState private var drag = DragState()
+  /// 已判定关闭、正在滑出动画中（与跟手 offset 分开，避免
+  /// 手势复位把滑出动画打回 0）。
+  @State private var closing = false
+  @State private var closeTask: Task<Void, Never>?
+
+  private var offset: CGFloat { closing ? 420 : drag.offset }
 
   func body(content: Content) -> some View {
     content
       .offset(x: offset)
       .shadow(color: .black.opacity(offset > 0 ? 0.18 : 0), radius: 16, x: -4)
+      // 弹回动画：只在跟手 offset 回到 0（松手未过阈值/手势取消）
+      // 时生效；拖动过程中该 Bool 不变，不给跟手加动画滞后。
+      .animation(.spring(duration: 0.3, bounce: 0.15), value: drag.offset == 0)
+      .animation(.easeOut(duration: 0.22), value: closing)
       .simultaneousGesture(
         DragGesture(minimumDistance: 12)
-          .onChanged { value in
-            guard enabled else { return }
-            if !tracking {
+          .updating($drag) { value, state, _ in
+            guard enabled, !closing else {
+              state = DragState()
+              return
+            }
+            if !state.tracking {
               guard value.startLocation.x < 28,
                 abs(value.translation.width) > abs(value.translation.height)
               else { return }
-              tracking = true
+              state.tracking = true
             }
-            offset = max(0, value.translation.width)
+            state.offset = max(0, value.translation.width)
           }
           .onEnded { value in
-            guard tracking else { return }
-            tracking = false
-            if value.translation.width > 90 || value.predictedEndTranslation.width > 160 {
-              withAnimation(.easeOut(duration: 0.22)) { offset = 420 }
-              Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(200))
-                onClose()
-                offset = 0
-              }
-            } else {
-              withAnimation(.spring(duration: 0.3, bounce: 0.15)) { offset = 0 }
+            // @GestureState 在 onEnded 时可能已复位，门控按最终
+            // value 重新判定，不读 drag。
+            guard enabled, !closing,
+              value.startLocation.x < 28,
+              value.translation.width > 90
+                || value.predictedEndTranslation.width > 160
+            else { return }
+            closing = true
+            closeTask?.cancel()
+            closeTask = Task { @MainActor in
+              try? await Task.sleep(for: .milliseconds(200))
+              guard !Task.isCancelled else { return }
+              onClose()
+              // onClose 未真正关闭（或视图被保活复用）时也要复位，
+              // 不能把 420 的 offset 留给下一页。
+              closing = false
             }
           })
+      .onChange(of: enabled) { _, isEnabled in
+        if !isEnabled { reset() }
+      }
+      .onDisappear { reset() }
+  }
+
+  /// 取消待执行的关闭并清掉滑出状态；跟手 offset 由
+  /// @GestureState 自动复位，无需在此处理。
+  private func reset() {
+    closeTask?.cancel()
+    closeTask = nil
+    closing = false
   }
 }
 

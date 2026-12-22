@@ -9,6 +9,12 @@ struct HomeView: View {
     @Environment(\.readingPreferences) private var readingPreferences
     let account: Account?
     var refreshToken: Int = 0
+    /// 壳层首页模式：隐藏宿主导航栏（「首页」标题 + 搜索钮），
+    /// 避免与壳层悬浮胶囊/右上 + 重叠；只作用于 feed 根页，
+    /// pushed 详情页导航栏不受影响。默认 false 保持原样。
+    var shellChromeHidden: Bool = false
+    /// 壳层顶栏占位高度：feed 内容顶部留白，防首行被壳胶囊遮住。
+    var shellTopInset: CGFloat = 0
 
     @ObservedObject private var blocklistStore = BlocklistStore.shared
     @State private var activeSearch: SearchRoute?
@@ -95,10 +101,15 @@ struct HomeView: View {
                 }
             }
         }
-        .navigationTitle("首页")
+        .padding(.top, shellTopInset)
+        .navigationTitle(shellChromeHidden ? "" : "首页")
         .navigationBarTitleDisplayMode(.inline)
+        // 只隐藏 feed 根页的导航栏；pushed 详情页各有自己的
+        // toolbar 偏好（默认 automatic 可见），不受此影响。
+        .toolbar(shellChromeHidden ? .hidden : .visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
+                if shellChromeHidden == false {
                 Button {
                     activeSearch = SearchRoute(keyword: "")
                 } label: {
@@ -108,6 +119,7 @@ struct HomeView: View {
                 .accessibilityLabel("搜索")
                 .accessibilityHint("打开单独的搜索页面")
                 .accessibilityIdentifier("home-search-button")
+                }
             }
         }
         .navigationDestination(isPresented: searchIsActive) {
@@ -177,6 +189,14 @@ struct HomeView: View {
         .interactiveNavigationPopRevealSource()
         .task {
             guard didLoad == false else { return }
+            // 启动缓存优先（壳层统一设置「进入应用立刻刷新」默认关）：
+            // 有上次首屏缓存先展示、不发请求，双击首页/下拉才刷新。
+            if UserDefaults.standard.bool(forKey: "shell.refreshOnLaunch") == false,
+               let cached = Self.loadCachedThreads(), cached.isEmpty == false {
+                threads = cached
+                didLoad = true
+                return
+            }
             await reload()
         }
         .onChange(of: account?.sessionIdentity) { _ in
@@ -201,7 +221,8 @@ struct HomeView: View {
         .onChange(of: scenePhase) { newPhase in
             let previousPhase = lastScenePhase
             lastScenePhase = newPhase
-            guard HomeOpenRefreshPolicy.shouldRefreshOnScenePhaseChange(
+            guard UserDefaults.standard.bool(forKey: "shell.refreshOnLaunch"),
+                  HomeOpenRefreshPolicy.shouldRefreshOnScenePhaseChange(
                 from: previousPhase,
                 to: newPhase,
                 didLoad: didLoad
@@ -557,6 +578,21 @@ struct HomeView: View {
         .background(TiebaPureTheme.ColorToken.readerGroupedBackground)
     }
 
+    private static let homeCacheKey = "shell.feedCache.v1.tieba.home"
+
+    private static func loadCachedThreads() -> [ThreadSummary]? {
+        guard let data = UserDefaults.standard.data(forKey: homeCacheKey) else { return nil }
+        return try? JSONDecoder().decode([ThreadSummary].self, from: data)
+    }
+
+    private static func saveCachedThreads(_ threads: [ThreadSummary]) {
+        if threads.isEmpty {
+            UserDefaults.standard.removeObject(forKey: homeCacheKey)
+        } else if let data = try? JSONEncoder().encode(threads) {
+            UserDefaults.standard.set(data, forKey: homeCacheKey)
+        }
+    }
+
     private func reload() async {
         loadTask?.cancel()
         requestGeneration += 1
@@ -611,6 +647,7 @@ struct HomeView: View {
             let visibleNext = next.filter(TiebaContentFilter.shouldKeep(thread:))
             if requestedPage == 1 {
                 threads = HomeFeedMerge.refresh(existing: threads, incoming: visibleNext)
+                Self.saveCachedThreads(Array(visibleNext.prefix(30)))
             } else {
                 threads = HomeFeedMerge.append(existing: threads, incoming: visibleNext)
             }

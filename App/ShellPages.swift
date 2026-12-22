@@ -55,6 +55,8 @@ final class AggregateFeedModel {
 
   private var cursors: [UnifiedPlatform: String?] = [:]
   private var hasMore: [UnifiedPlatform: Bool] = [:]
+  /// 正在展示启动缓存、尚未网络刷新：滑到底先 refresh 而非拿空 cursor 续拉。
+  private var isShowingCache = false
   private var seq = 0
   private let adapters = UnifiedAdapters.aggregate
 
@@ -62,6 +64,16 @@ final class AggregateFeedModel {
 
   func loadIfNeeded() async {
     guard !hasLoaded else { return }
+    // 缓存优先（默认）：先展示上次混排顶部，不自动刷新；
+    // 双击首页 tab（通知）/下拉/滑到底才刷。hasMore 先全置 true，
+    // 免得缓存态误显「没有更多了」，loadMore 会拦截转 refresh。
+    if let cached = FeedCache.cachedIfCacheFirst("aggregate.home") {
+      items = cached
+      hasMore = Dictionary(uniqueKeysWithValues: adapters.map { ($0.platform, true) })
+      hasLoaded = true
+      isShowingCache = true
+      return
+    }
     await refresh()
   }
 
@@ -93,11 +105,22 @@ final class AggregateFeedModel {
       }
     }
     errors = newErrors
-    items = merged(collected)
+    // 全平台失败且已有内容（缓存或上次结果）时保留展示，不被空结果清屏。
+    if !(collected.isEmpty && !newErrors.isEmpty && !items.isEmpty) {
+      items = merged(collected)
+    }
+    // 至少一家成功才算刷新成功：退出缓存态并写缓存（部分失败时缓存
+    // 与当前展示一致地缺该平台）；全失败则保留旧缓存展示、不覆盖。
+    if !collected.isEmpty {
+      isShowingCache = false
+      FeedCache.save("aggregate.home", items)
+    }
   }
 
   func loadMore() async {
     guard !isLoading, canLoadMore else { return }
+    // 缓存态没有有效 cursor，滑到底转为刷新拿最新首屏（之后可正常分页）。
+    if isShowingCache { await refresh(); return }
     isLoading = true
     defer { isLoading = false }
     var collected = items
@@ -161,8 +184,10 @@ struct AggregateFeedView: View {
   @State private var showingZhihuVerification = false
 
   var body: some View {
+    ScrollViewReader { proxy in
     ScrollView {
       LazyVStack(spacing: 12) {
+        Color.clear.frame(height: 0).id("aggregate-feed-top")
         ForEach(Array(model.errors.keys), id: \.self) { source in
           HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle")
@@ -209,6 +234,12 @@ struct AggregateFeedView: View {
     .background(Color(.systemBackground))
     .refreshable { await model.refresh() }
     .task { await model.loadIfNeeded() }
+    // 双击首页 tab（壳层发通知，聚合页无 scrollToken）：滚顶 + 刷新。
+    .onReceive(NotificationCenter.default.publisher(for: .shellHomeReselectRefresh)) { _ in
+      withAnimation { proxy.scrollTo("aggregate-feed-top", anchor: .top) }
+      Task { await model.refresh() }
+    }
+    }
     .sheet(isPresented: $showingZhihuVerification, onDismiss: {
       Task { await model.retry(.zhihu) }
     }) {
@@ -486,6 +517,8 @@ struct UnifiedSettingsView: View {
   @AppStorage("shell.themeMode") private var themeMode = "system"
   @AppStorage(UnifiedSettings.showSensitiveMediaKey)
   private var showSensitiveMedia = false
+  @AppStorage(UnifiedSettings.refreshOnLaunchKey)
+  private var refreshOnLaunch = false
   @State private var weibo = WeiboEntry.settingsSnapshot()
   @State private var zhihu = ZhihuEntry.settingsSnapshot()
   @State private var tieba = TiebaEntry.settingsSnapshot()
@@ -525,6 +558,14 @@ struct UnifiedSettingsView: View {
               Text("\(Int(zhihu.fontSize))").foregroundStyle(.secondary)
             }
           }
+        }
+
+        Section {
+          Toggle("进入应用立刻刷新", isOn: $refreshOnLaunch)
+        } header: {
+          Text("启动与刷新")
+        } footer: {
+          Text("关闭时缓存优先：打开应用先展示上次的时间线顶部，不自动刷新，双击首页 tab、下拉或滑到底才刷新。开启后每次进入首页立刻刷新。")
         }
 
         Section {

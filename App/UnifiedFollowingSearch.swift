@@ -1,6 +1,7 @@
 // 强制统合页（第 6 步）：关注 / 搜索不随平台切换，一套界面装四平台。
 // 关注：私信右上胶囊（用户 2026-12-22 12:16 纠正）+ 贴吧关注吧/签到
-// + 关注话题 + 通知汇总。搜索：热榜/发现落地 + 混排结果可按平台筛选。
+// + 关注话题 + 通知汇总。搜索：自带可见搜索框 + 右侧筛选四平台勾选
+// （默认微博/贴吧/知乎开、X 关并记忆）+ 热榜/发现落地 + 勾选混排。
 import SwiftUI
 import TiebaModule
 import WeiboModule
@@ -10,7 +11,8 @@ import ZhihuModule
 
 /// 聚合/搜索/关注点开详情统一走导航栈 push，不再全屏 cover 上浮。
 /// 贴吧详情仍是模块宿主 VC（其内导航栈保留），外层 push/pop 语义统一，
-/// 左边缘右滑由 edgeSwipeBack 补跟手返回。
+/// 返回用系统 interactive pop（自定义边缘手势与系统 pop 双打会透叠，
+/// 只保留给 fullScreenCover 场景）。
 struct UnifiedDetailDestination: View {
   let post: UnifiedPost
   let onOpenRelated: (UnifiedPost) -> Void
@@ -37,7 +39,6 @@ struct UnifiedDetailDestination: View {
       }
     }
     .toolbar(.hidden, for: .tabBar)
-    .edgeSwipeBack { onClose() }
   }
 }
 
@@ -293,60 +294,71 @@ struct HostedViewControllerBridge: UIViewControllerRepresentable {
 
 // MARK: - 统一搜索（强制统合）
 
-enum UnifiedSearchScope: String, CaseIterable, Hashable {
-  case all = "全部"
-  case weibo = "微博"
-  case tieba = "贴吧"
-  case zhihu = "知乎"
-  case x = "X"
-
-  /// 筛选里实际出现的 scopes：X 默认关闭（需梯子），
-  /// 只有用户手动开启「包含 X」后 X 才出现在筛选里。
-  static func availableScopes(includeX: Bool) -> [UnifiedSearchScope] {
-    allCases.filter { includeX || $0 != .x }
-  }
-}
 
 struct UnifiedSearchView: View {
   let model: ShellModel
-  /// 包含 X 开关：默认关并记忆（见 UnifiedSettings.searchIncludeXKey）。
-  /// 关时 scopes 不含 X、混排不请求 X 搜索、落地不请求 X 趋势。
+  /// 四平台勾选（多选，@AppStorage 记忆）：微博/贴吧/知乎默认开，
+  /// X 默认关（需梯子，复用原「包含 X」key 保留既有记忆）。
+  /// 只请求勾选平台：未勾选不发搜索/热榜请求，X 未勾选时
+  /// 落地页不显示 X 趋势段。
+  @AppStorage("shell.searchIncludeWeibo") private var includeWeibo = true
+  @AppStorage("shell.searchIncludeTieba") private var includeTieba = true
+  @AppStorage("shell.searchIncludeZhihu") private var includeZhihu = true
   @AppStorage(UnifiedSettings.searchIncludeXKey)
   private var includeXInSearch = false
+
   @State private var path: [UnifiedPost] = []
+  /// 自带可见搜索框文本（不再依赖系统 searchable，键盘弹起时
+  /// 搜索框仍固定在顶部可见）。
+  @State private var queryText = ""
+  @FocusState private var searchFocused: Bool
+  @State private var showingPlatformFilter = false
   @State private var submitted = ""
   @State private var results: [UnifiedPost] = []
-  @State private var errors: [String: String] = [:]
-  @State private var searching = false
+  @State private var errors: [UnifiedPlatform: String] = [:]
+  /// 当前 submitted 已请求（或正在请求）过的平台：勾选新平台时
+  /// 据此判断是否需要补搜；搜索失败的平台会移出，重新勾选可重试。
+  @State private var searchedPlatforms: Set<UnifiedPlatform> = []
+  @State private var activeSearchCount = 0
   @State private var weiboHot: [String] = []
   @State private var tiebaHot: [String] = []
   @State private var zhihuHot: [String] = []
   @State private var xHot: [String] = []
-  @State private var xHotLoaded = false
+  @State private var hotLoadedPlatforms: Set<UnifiedPlatform> = []
+  @State private var hotLoadingPlatforms: Set<UnifiedPlatform> = []
   @State private var showingTiebaSearch = false
   @State private var landingSegment = 0
-  /// 搜索代次：开关切换触发重搜时，旧搜索的迟到结果不再覆盖新结果。
+  /// 搜索代次：新搜索/清空后，旧搜索的迟到结果不再回填。
   @State private var submitGeneration = 0
-  /// submit 内因 X scope 自动开启开关时置位：本次搜索已含 X，
-  /// onChange 不必再按旧搜索词重搜一遍。
-  @State private var suppressIncludeXResubmit = false
+  /// 已处理过的外部打开搜索 token，避免页签重现时重复提交。
+  @State private var lastHandledSubmitToken = -1
 
+  private var searching: Bool { activeSearchCount > 0 }
+
+  private var selectedPlatforms: Set<UnifiedPlatform> {
+    Set(UnifiedPlatform.allCases.filter { isSelected($0) })
+  }
+
+  private var isDefaultSelection: Bool {
+    includeWeibo && includeTieba && includeZhihu && !includeXInSearch
+  }
+
+  /// 结果按当前勾选过滤：取消勾选立即隐藏该平台结果（缓存保留，
+  /// 重新勾选直接显示，不必重搜）。
   private var visibleResults: [UnifiedPost] {
-    switch model.searchScope {
-    case .all:
-      // 关 X 时混排不含 X（不请求 + 关闭时已清除，此处再兜底过滤）。
-      return includeXInSearch ? results : results.filter { $0.id.platform != .x }
-    case .weibo: return results.filter { $0.id.platform == .weibo }
-    case .tieba: return results.filter { $0.id.platform == .tieba }
-    case .zhihu: return results.filter { $0.id.platform == .zhihu }
-    case .x: return results.filter { $0.id.platform == .x }
+    results.filter { selectedPlatforms.contains($0.id.platform) }
+  }
+
+  private var visibleErrorPlatforms: [UnifiedPlatform] {
+    UnifiedPlatform.allCases.filter {
+      errors[$0] != nil && selectedPlatforms.contains($0)
     }
   }
 
   var body: some View {
     NavigationStack(path: $path) {
       VStack(spacing: 0) {
-        includeXToggleRow
+        searchBar
         Divider()
         if submitted.isEmpty {
           landing
@@ -372,116 +384,250 @@ struct UnifiedSearchView: View {
           .navigationBarTitleDisplayMode(.inline)
       }
     }
-    .onSubmit(of: .search) { submit(model.searchQuery) }
+    .sheet(isPresented: $showingPlatformFilter) {
+      platformFilterSheet
+    }
+    .onAppear { handleExternalSubmitIfNeeded() }
     .onChange(of: model.searchSubmitToken) { _, _ in
-      submit(model.searchQuery)
+      handleExternalSubmitIfNeeded()
+    }
+    .onChange(of: queryText) { _, newValue in
+      if model.searchQuery != newValue {
+        model.searchQuery = newValue
+      }
+      // 删空/清空搜索框即回到热榜落地，迟到结果作废。
+      if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        !submitted.isEmpty
+      {
+        resetResults()
+      }
+    }
+    .onChange(of: includeWeibo) { _, enabled in
+      selectionChanged(.weibo, enabled: enabled)
+    }
+    .onChange(of: includeTieba) { _, enabled in
+      selectionChanged(.tieba, enabled: enabled)
+    }
+    .onChange(of: includeZhihu) { _, enabled in
+      selectionChanged(.zhihu, enabled: enabled)
     }
     .onChange(of: includeXInSearch) { _, enabled in
-      if enabled {
-        // 手动开启后才请求 X：补拉 X 趋势；已有搜索词则重搜，
-        // 让混排立即含 X（scopes 里也随之出现 X，见 ShellRootView）。
-        Task { await loadXHot() }
-        if suppressIncludeXResubmit {
-          suppressIncludeXResubmit = false
-        } else if !submitted.isEmpty {
-          submit(submitted)
-        }
-      } else {
-        // 关闭：清掉已拉到的 X 趋势/结果/错误，不再发 X 请求；
-        // 若当前筛选停在 X，ShellRootView 把 searchScope 复位「全部」。
-        xHot = []
-        xHotLoaded = false
-        results.removeAll { $0.id.platform == .x }
-        errors.removeValue(forKey: "X")
-      }
+      selectionChanged(.x, enabled: enabled)
     }
     .task {
-      async let weibo = try? WeiboEntry.hotSearchWords()
-      async let tieba = try? TiebaEntry.hotThreadTitles()
-      async let zhihu = try? ZhihuEntry.hotSearchWords()
-      // X 趋势默认不请求（需梯子）：仅开关开启（含记忆的开启）才拉。
-      async let x = fetchXHotIfEnabled()
-      weiboHot = await weibo ?? []
-      tiebaHot = await tieba ?? []
-      zhihuHot = await zhihu ?? []
-      if let words = await x, includeXInSearch {
-        xHot = words
-        xHotLoaded = true
-      }
+      // 只拉勾选平台的热榜；X 未勾选零请求（loadHot 内守卫）。
+      async let weibo: Void = loadHot(.weibo)
+      async let zhihu: Void = loadHot(.zhihu)
+      async let tieba: Void = loadHot(.tieba)
+      async let x: Void = loadHot(.x)
+      await weibo
+      await zhihu
+      await tieba
+      await x
     }
   }
 
-  /// 搜索页顶部筛选开关：X 默认关，用户手动开启并记忆。
-  private var includeXToggleRow: some View {
-    HStack(spacing: 12) {
-      VStack(alignment: .leading, spacing: 2) {
-        Text("包含 X（需梯子）").font(.subheadline.weight(.semibold))
-        Text(
-          includeXInSearch
-            ? "筛选含 X，混排与 X 趋势会请求 X"
-            : "默认关闭，不请求 X；开启后筛选出现 X"
-        )
-        .font(.footnote).foregroundStyle(.secondary)
+  // MARK: 搜索框 + 平台筛选
+
+  /// 顶部常驻搜索框：放大镜 + 输入框 + 清空按钮，右侧筛选图标
+  /// 点开四平台勾选（sheet 内多选不自动关闭，状态记忆）。
+  private var searchBar: some View {
+    HStack(spacing: 10) {
+      HStack(spacing: 8) {
+        Image(systemName: "magnifyingglass")
+          .foregroundStyle(.secondary)
+        TextField("搜索", text: $queryText)
+          .focused($searchFocused)
+          .submitLabel(.search)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled(true)
+          .onSubmit { submit(queryText) }
+        if !queryText.isEmpty {
+          Button {
+            queryText = ""
+            searchFocused = true
+          } label: {
+            Image(systemName: "xmark.circle.fill")
+              .foregroundStyle(.secondary)
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel("清空搜索")
+        }
       }
-      Spacer()
-      Toggle("包含 X（需梯子）", isOn: $includeXInSearch)
-        .labelsHidden()
+      .padding(.horizontal, 12)
+      .frame(height: 40)
+      .background(
+        Color(.secondarySystemBackground),
+        in: RoundedRectangle(cornerRadius: 12))
+
+      Button {
+        searchFocused = false
+        showingPlatformFilter = true
+      } label: {
+        HStack(spacing: 4) {
+          Image(systemName: "line.3.horizontal.decrease.circle")
+          Text("\(selectedPlatforms.count)")
+            .font(.subheadline.weight(.semibold))
+        }
+        .foregroundStyle(isDefaultSelection ? Color.secondary : Color.accentColor)
+        .padding(.horizontal, 10)
+        .frame(height: 40)
+        .background(Color(.secondarySystemBackground), in: Capsule())
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel("筛选搜索平台，已勾选 \(selectedPlatforms.count) 个")
     }
     .padding(.horizontal, 16)
     .padding(.vertical, 8)
   }
 
-  /// 开关开启时拉 X 趋势（失败给空列表，落地页如实提示暂不可用）。
-  /// 返回 nil 表示开关关、未发请求，与「请求了但失败/为空」区分。
-  private func fetchXHotIfEnabled() async -> [String]? {
-    guard includeXInSearch else { return nil }
-    do {
-      return try await WeiboEntry.xTrendWords()
-    } catch {
-      return []
+  private var platformFilterSheet: some View {
+    NavigationStack {
+      List {
+        Section {
+          ForEach(UnifiedPlatform.allCases, id: \.self) { platform in
+            Toggle(
+              isOn: Binding(
+                get: { isSelected(platform) },
+                set: { setSelected(platform, $0) })
+            ) {
+              VStack(alignment: .leading, spacing: 2) {
+                Text(platform == .x ? "X（需梯子）" : platform.rawValue)
+                if platform == .x {
+                  Text("默认关闭，勾选后才请求 X")
+                    .font(.footnote).foregroundStyle(.secondary)
+                }
+              }
+            }
+          }
+        } header: {
+          Text("搜索平台")
+        } footer: {
+          Text("只搜索勾选的平台，结果按勾选混排；取消勾选立即隐藏该平台结果，新勾选的平台会自动补搜。勾选状态会记住。")
+        }
+      }
+      .navigationTitle("筛选")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .confirmationAction) {
+          Button("完成") { showingPlatformFilter = false }
+        }
+      }
+    }
+    .presentationDetents([.medium])
+  }
+
+  private func isSelected(_ platform: UnifiedPlatform) -> Bool {
+    switch platform {
+    case .weibo: return includeWeibo
+    case .tieba: return includeTieba
+    case .zhihu: return includeZhihu
+    case .x: return includeXInSearch
     }
   }
 
-  private func loadXHot() async {
-    guard includeXInSearch, !xHotLoaded else { return }
-    guard let words = await fetchXHotIfEnabled() else { return }
-    // 拉取期间用户又关掉开关：结果丢弃，不回填。
-    guard includeXInSearch else { return }
-    xHot = words
-    xHotLoaded = true
+  private func setSelected(_ platform: UnifiedPlatform, _ enabled: Bool) {
+    switch platform {
+    case .weibo: includeWeibo = enabled
+    case .tieba: includeTieba = enabled
+    case .zhihu: includeZhihu = enabled
+    case .x: includeXInSearch = enabled
+    }
   }
+
+  /// 勾选变化副作用（经 onChange 触发，含外部改动同一存储键）：
+  /// 新勾选平台补拉热榜；已有搜索词且该平台没搜过则补搜该平台
+  /// （结果并入混排）；取消勾选只靠 visibleResults 过滤隐藏。
+  private func selectionChanged(_ platform: UnifiedPlatform, enabled: Bool) {
+    if enabled {
+      Task { await loadHot(platform) }
+      if !submitted.isEmpty, !searchedPlatforms.contains(platform) {
+        launchSearch(platform: platform, query: submitted, generation: submitGeneration)
+      }
+    } else if platform == .zhihu {
+      // 发现段是知乎流：取消勾选知乎后回热榜段，不再请求知乎。
+      landingSegment = 0
+    }
+  }
+
+  // MARK: 落地（热榜 / 发现）
 
   private var landing: some View {
     VStack(spacing: 0) {
-      Picker("搜索落地", selection: $landingSegment) {
-        Text("热榜").tag(0)
-        Text("发现").tag(1)
+      if includeZhihu {
+        Picker("搜索落地", selection: $landingSegment) {
+          Text("热榜").tag(0)
+          Text("发现").tag(1)
+        }
+        .pickerStyle(.segmented)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
       }
-      .pickerStyle(.segmented)
-      .padding(.horizontal, 16)
-      .padding(.vertical, 8)
-      if landingSegment == 0 {
+      if landingSegment == 0 || !includeZhihu {
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 20) {
-            hotSection("微博热搜", words: weiboHot)
-            hotSection("知乎热搜", words: zhihuHot)
-            hotSection("贴吧热门", words: tiebaHot)
-            hotSection(
-              "X 趋势", words: includeXInSearch ? xHot : [],
-              emptyNote: includeXInSearch
-                ? (xHotLoaded ? "X 趋势暂不可用（需登录/梯子）" : "加载中…")
-                : "已关闭，开启上方「包含 X」后加载")
+            if selectedPlatforms.isEmpty {
+              ContentUnavailableView(
+                "未勾选平台", systemImage: "line.3.horizontal.decrease.circle",
+                description: Text("点搜索框右侧筛选图标勾选要搜索的平台。"))
+                .padding(.top, 40)
+            }
+            if includeWeibo {
+              hotSection("微博热搜", words: weiboHot, emptyNote: hotEmptyNote(.weibo))
+            }
+            if includeZhihu {
+              hotSection("知乎热搜", words: zhihuHot, emptyNote: hotEmptyNote(.zhihu))
+            }
+            if includeTieba {
+              hotSection("贴吧热门", words: tiebaHot, emptyNote: hotEmptyNote(.tieba))
+            }
+            // X 未勾选时趋势段整个不显示（且不发请求）。
+            if includeXInSearch {
+              hotSection("X 趋势", words: xHot, emptyNote: hotEmptyNote(.x))
+            }
           }
           .padding(.horizontal, 16)
           .padding(.vertical, 12)
           .padding(.bottom, 84)
         }
+        .scrollDismissesKeyboard(.interactively)
       } else {
         ZhihuFeedListView(surface: .discover, topPadding: 8) { post in
           path.append(post)
         }
       }
     }
+  }
+
+  private func hotEmptyNote(_ platform: UnifiedPlatform) -> String {
+    guard hotLoadedPlatforms.contains(platform) else { return "加载中…" }
+    return platform == .x ? "X 趋势暂不可用（需登录/梯子）" : "暂无热门"
+  }
+
+  /// 拉单个平台热榜：未勾选不发请求；已拉/正在拉不重复；
+  /// 拉取期间被取消勾选则丢弃结果、不标记已拉（重新勾选再拉）。
+  private func loadHot(_ platform: UnifiedPlatform) async {
+    guard isSelected(platform),
+      !hotLoadedPlatforms.contains(platform),
+      !hotLoadingPlatforms.contains(platform)
+    else { return }
+    hotLoadingPlatforms.insert(platform)
+    defer { hotLoadingPlatforms.remove(platform) }
+    let words: [String]
+    switch platform {
+    case .weibo: words = (try? await WeiboEntry.hotSearchWords()) ?? []
+    case .zhihu: words = (try? await ZhihuEntry.hotSearchWords()) ?? []
+    case .tieba: words = (try? await TiebaEntry.hotThreadTitles()) ?? []
+    case .x: words = (try? await WeiboEntry.xTrendWords()) ?? []
+    }
+    guard isSelected(platform) else { return }
+    switch platform {
+    case .weibo: weiboHot = words
+    case .zhihu: zhihuHot = words
+    case .tieba: tiebaHot = words
+    case .x: xHot = words
+    }
+    hotLoadedPlatforms.insert(platform)
   }
 
   @ViewBuilder
@@ -495,7 +641,7 @@ struct UnifiedSearchView: View {
       }
       ForEach(Array(words.prefix(10).enumerated()), id: \.offset) { index, word in
         Button {
-          model.searchQuery = word
+          queryText = word
           submit(word)
         } label: {
           HStack(spacing: 12) {
@@ -511,16 +657,18 @@ struct UnifiedSearchView: View {
     }
   }
 
+  // MARK: 结果
+
   private var resultsList: some View {
     ScrollView {
       LazyVStack(spacing: 12) {
         if searching { ProgressView().padding(.vertical, 16) }
-        ForEach(Array(errors.keys.sorted()), id: \.self) { key in
+        ForEach(visibleErrorPlatforms, id: \.self) { platform in
           HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle")
-            Text(errors[key] ?? "").font(.footnote).lineLimit(2)
+            Text(errors[platform] ?? "").font(.footnote).lineLimit(2)
             Spacer()
-            if key == "贴吧" {
+            if platform == .tieba {
               Button("去贴吧搜") {
                 model.prepareTiebaSearch(keyword: submitted)
                 showingTiebaSearch = true
@@ -538,7 +686,10 @@ struct UnifiedSearchView: View {
         if !searching, visibleResults.isEmpty {
           ContentUnavailableView(
             "无结果", systemImage: "magnifyingglass",
-            description: Text("换个关键词或切换上方平台筛选。"))
+            description: Text(
+              selectedPlatforms.isEmpty
+                ? "未勾选任何平台，点搜索框右侧筛选图标勾选后再搜。"
+                : "换个关键词，或调整搜索框右侧的平台勾选。"))
             .padding(.top, 40)
         }
       }
@@ -546,93 +697,97 @@ struct UnifiedSearchView: View {
       .padding(.vertical, 12)
       .padding(.bottom, 84)
     }
+    .scrollDismissesKeyboard(.interactively)
+  }
+
+  // MARK: 搜索执行
+
+  /// 详情话题位等外部打开搜索（openUnifiedSearch 设置
+  /// model.searchQuery + searchSubmitToken 并切到搜索页签）：
+  /// 同步到自带搜索框并提交。页签首次创建时 onChange 不触发，
+  /// 故 onAppear 也走这里，token 去重防重复提交。
+  private func handleExternalSubmitIfNeeded() {
+    guard model.searchSubmitToken != lastHandledSubmitToken else { return }
+    lastHandledSubmitToken = model.searchSubmitToken
+    let query = model.searchQuery
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty else { return }
+    queryText = query
+    submit(query)
   }
 
   private func submit(_ raw: String) {
     let query = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !query.isEmpty else { return }
-    // 选了 X scope 视为手动开启 X 并记忆（正常路径 scopes 里
-    // 出现 X 前开关已开；此处兜底程序化切到 X scope 的情况）。
-    if model.searchScope == .x, !includeXInSearch {
-      suppressIncludeXResubmit = true
-      includeXInSearch = true
-    }
-    let includeX = includeXInSearch
+    if queryText != query { queryText = query }
+    if model.searchQuery != query { model.searchQuery = query }
+    searchFocused = false
     submitted = query
-    searching = true
-    errors = [:]
     results = []
+    errors = [:]
+    searchedPlatforms = []
     submitGeneration += 1
     let generation = submitGeneration
+    // 只请求勾选平台（X 未勾选零请求）；逐平台并行、逐个落结果，
+    // 慢/失败的平台不拖住其余混排。
+    for platform in UnifiedPlatform.allCases where isSelected(platform) {
+      launchSearch(platform: platform, query: query, generation: generation)
+    }
+  }
+
+  private func resetResults() {
+    submitted = ""
+    results = []
+    errors = [:]
+    searchedPlatforms = []
+    submitGeneration += 1
+  }
+
+  /// 单平台搜索（全量提交与勾选补搜共用）：结果并入混排按时间排序；
+  /// 代次/搜索词已变化的迟到结果丢弃。失败移出已搜集合，
+  /// 取消再勾选可重试。
+  private func launchSearch(
+    platform: UnifiedPlatform, query: String, generation: Int
+  ) {
+    searchedPlatforms.insert(platform)
+    activeSearchCount += 1
     Task {
-      // 并行、逐个落结果：X 需梯子慢/失败不拖住其余混排；
-      // 开关关时根本不发 X 搜索请求（searchXIfEnabled 直接返回 nil）。
-      async let weibo = searchWeibo(query)
-      async let zhihu = searchZhihu(query)
-      async let tieba = searchTieba(query)
-      async let x = searchXIfEnabled(query, includeX: includeX)
-      var collected: [UnifiedPost] = []
-      var newErrors: [String: String] = [:]
-      func apply(_ name: String, _ result: Result<[UnifiedPost], Error>) {
-        // 已被更新的搜索取代（开关切换重搜/连搜）：迟到结果丢弃。
-        guard generation == submitGeneration else { return }
-        // 搜索途中关掉 X：X 的迟到结果/错误不再回填混排。
-        if name == "X", !includeXInSearch { return }
-        switch result {
-        case .success(let items): collected += items
-        case .failure(let error):
-          newErrors[name] = "\(name)搜索失败：\(error.localizedDescription)"
-        }
-        results = collected.sorted {
+      let result = await search(platform: platform, query: query)
+      activeSearchCount = max(0, activeSearchCount - 1)
+      guard generation == submitGeneration, submitted == query else { return }
+      switch result {
+      case .success(let items):
+        results.removeAll { $0.id.platform == platform }
+        results += items
+        results.sort {
           ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast)
         }
-        errors = newErrors
-      }
-      apply("微博", await weibo)
-      apply("知乎", await zhihu)
-      apply("贴吧", await tieba)
-      if let xResult = await x {
-        apply("X", xResult)
-      }
-      if generation == submitGeneration {
-        searching = false
+        errors.removeValue(forKey: platform)
+      case .failure(let error):
+        errors[platform] = "\(platform.rawValue)搜索失败：\(error.localizedDescription)"
+        searchedPlatforms.remove(platform)
       }
     }
   }
 
-  /// 开关关时不发 X 请求，返回 nil 与「请求失败」区分。
-  private func searchXIfEnabled(
-    _ query: String, includeX: Bool
-  ) async -> Result<[UnifiedPost], Error>? {
-    guard includeX else { return nil }
-    return await searchX(query)
-  }
-
-  private func searchWeibo(_ query: String) async -> Result<[UnifiedPost], Error> {
+  private func search(
+    platform: UnifiedPlatform, query: String
+  ) async -> Result<[UnifiedPost], Error> {
     do {
-      let page = try await WeiboUnifiedAdapter().searchPage(query: query, cursor: nil)
+      let page: UnifiedPage
+      switch platform {
+      case .weibo:
+        page = try await WeiboUnifiedAdapter().searchPage(query: query, cursor: nil)
+      case .tieba:
+        page = try await TiebaUnifiedAdapter().searchPage(query: query, cursor: nil)
+      case .zhihu:
+        page = try await ZhihuUnifiedAdapter().searchPage(query: query, cursor: nil)
+      case .x:
+        page = try await XUnifiedAdapter().searchPage(query: query, cursor: nil)
+      }
       return .success(page.items)
-    } catch { return .failure(error) }
-  }
-
-  private func searchZhihu(_ query: String) async -> Result<[UnifiedPost], Error> {
-    do {
-      let page = try await ZhihuUnifiedAdapter().searchPage(query: query, cursor: nil)
-      return .success(page.items)
-    } catch { return .failure(error) }
-  }
-
-  private func searchTieba(_ query: String) async -> Result<[UnifiedPost], Error> {
-    do {
-      let page = try await TiebaUnifiedAdapter().searchPage(query: query, cursor: nil)
-      return .success(page.items)
-    } catch { return .failure(error) }
-  }
-
-  private func searchX(_ query: String) async -> Result<[UnifiedPost], Error> {
-    do {
-      let page = try await XUnifiedAdapter().searchPage(query: query, cursor: nil)
-      return .success(page.items)
-    } catch { return .failure(error) }
+    } catch {
+      return .failure(error)
+    }
   }
 }
