@@ -715,8 +715,6 @@ struct ShellRootView: View {
         // 关注 = 关注的吧逐吧聚合统一卡片流（降级源）。
         // 托管 VC 保活在下，切回推荐滚动位置不丢。
         TiebaHomeDualView(
-          hostedViewController: model.rootViewController(
-            for: ShellContentKey(platform: platform, tab: tab)),
           feedMode: model.feedMode,
           onDetailVisibilityChanged: { model.detailVisible[.tieba] = $0 })
       } else {

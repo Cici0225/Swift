@@ -8,10 +8,10 @@
 import SwiftUI
 import TiebaModule
 
-/// 贴吧首页双态容器：推荐托管 VC 与关注统一流保活显隐，
-/// 切回推荐滚动位置不丢；关注流首次切到才建（不提前发请求）。
+/// 贴吧首页双态容器（阶段3归一）：推荐/关注同为统一卡片流
+/// 保活显隐，推荐不再托管原生 VC（原生列表与统一卡两套形态
+/// 是「贴吧旧 UI」根源）；关注流首次切到才建。
 struct TiebaHomeDualView: View {
-  let hostedViewController: UIViewController
   let feedMode: FeedMode
   /// 关注态详情可见性上报壳层（收顶栏；底栏由目的地自带隐藏）。
   /// 托管 VC 的详情监测只报自身变化，不会覆盖此上报。
@@ -20,12 +20,16 @@ struct TiebaHomeDualView: View {
 
   var body: some View {
     ZStack {
-      HostedTiebaViewController(viewController: hostedViewController)
+      TiebaFollowingFeedView(
+        mode: .recommend,
+        isActive: feedMode == .recommend,
+        onDetailVisibilityChanged: onDetailVisibilityChanged)
         .opacity(feedMode == .recommend ? 1 : 0)
         .allowsHitTesting(feedMode == .recommend)
         .accessibilityHidden(feedMode != .recommend)
       if visitedFollowing || feedMode == .following {
         TiebaFollowingFeedView(
+          mode: .following,
           isActive: feedMode == .following,
           onDetailVisibilityChanged: onDetailVisibilityChanged)
           .opacity(feedMode == .following ? 1 : 0)
@@ -53,6 +57,9 @@ private struct HostedTiebaViewController: UIViewControllerRepresentable {
 @MainActor
 @Observable
 final class TiebaFollowingFeedModel {
+  let mode: FeedMode
+  init(mode: FeedMode) { self.mode = mode }
+  private var cacheName: String { "tieba.\(mode.rawValue)" }
   private(set) var items: [UnifiedPost] = []
   private(set) var error: String?
   private(set) var isLoading = false
@@ -66,7 +73,7 @@ final class TiebaFollowingFeedModel {
   func loadIfNeeded() async {
     guard !hasLoaded else { return }
     // 缓存优先（默认）：先展示上次顶部，不自动刷新；双击 tab/下拉/滑到底才刷。
-    if let cached = FeedCache.cachedIfCacheFirst("tieba.following") {
+    if let cached = FeedCache.cachedIfCacheFirst(cacheName) {
       items = cached.unifiedFiltered
       hasLoaded = true
       isShowingCache = true
@@ -81,17 +88,23 @@ final class TiebaFollowingFeedModel {
     defer { isLoading = false; hasLoaded = true }
     do {
       // cursor=nil 即刷新：模块层轮换起始批，下拉换一批吧打头。
-      let page = try await adapter.followingPage(cursor: nil)
+      let page = try await fetchPage(cursor: nil)
       items = page.items.unifiedFiltered
       cursor = page.nextCursor
       hasMore = page.hasMore
       error = nil
       isShowingCache = false
-      FeedCache.save("tieba.following", items)
+      FeedCache.save(cacheName, items)
     } catch {
       // 未登录/整批失败如实报错占位，不编造空动态。
       self.error = error.localizedDescription
     }
+  }
+
+  private func fetchPage(cursor: String?) async throws -> UnifiedPage {
+    mode == .following
+      ? try await adapter.followingPage(cursor: cursor)
+      : try await adapter.page(cursor: cursor)
   }
 
   func loadMore() async {
@@ -101,7 +114,7 @@ final class TiebaFollowingFeedModel {
     isLoading = true
     defer { isLoading = false }
     do {
-      let page = try await adapter.followingPage(cursor: cursor)
+      let page = try await fetchPage(cursor: cursor)
       var seen = Set(items.map(\.id.key))
       items += page.items.unifiedFiltered.filter { seen.insert($0.id.key).inserted }
       cursor = page.nextCursor
@@ -115,10 +128,21 @@ final class TiebaFollowingFeedModel {
 }
 
 struct TiebaFollowingFeedView: View {
+  let mode: FeedMode
   /// 双态保活时只有当前可见实例响应双击刷新。
   var isActive = true
   let onDetailVisibilityChanged: (Bool) -> Void
-  @State private var model = TiebaFollowingFeedModel()
+  @State private var model: TiebaFollowingFeedModel
+
+  init(
+    mode: FeedMode, isActive: Bool = true,
+    onDetailVisibilityChanged: @escaping (Bool) -> Void
+  ) {
+    self.mode = mode
+    self.isActive = isActive
+    self.onDetailVisibilityChanged = onDetailVisibilityChanged
+    _model = State(initialValue: TiebaFollowingFeedModel(mode: mode))
+  }
   @State private var path: [UnifiedPost] = []
 
   var body: some View {
@@ -126,7 +150,7 @@ struct TiebaFollowingFeedView: View {
       ScrollViewReader { proxy in
         ScrollView {
           LazyVStack(spacing: 12) {
-            Color.clear.frame(height: 0).id("tieba-following-top")
+            Color.clear.frame(height: 0).id("tieba-\(mode.rawValue)-top")
             if let error = model.error {
               HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle")
@@ -166,10 +190,11 @@ struct TiebaFollowingFeedView: View {
         .task { await model.loadIfNeeded() }
         // 双击首页 tab（壳层带 target 通知）：滚顶 + 刷新轮换起始批。
         .onReceive(NotificationCenter.default.publisher(for: .shellHomeReselectRefresh)) { note in
-          guard isActive,
-            note.userInfo?["target"] as? String == "tiebaFollowing"
+          guard isActive else { return }
+          let target = note.userInfo?["target"] as? String
+          guard target == nil || target == "tiebaFollowing" && mode == .following
           else { return }
-          withAnimation { proxy.scrollTo("tieba-following-top", anchor: .top) }
+          withAnimation { proxy.scrollTo("tieba-\(mode.rawValue)-top", anchor: .top) }
           Task { await model.refresh() }
         }
       }
