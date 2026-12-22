@@ -284,8 +284,7 @@ struct UnifiedTopicView: View {
           errorBanner(platform)
         }
         ForEach(model.posts) { post in
-          Button { onOpenPost(post) } label: { UnifiedPostCard(post: post) }
-            .buttonStyle(.plain)
+          UnifiedPostCard(post: post, onOpen: { onOpenPost(post) })
         }
         footer
       }

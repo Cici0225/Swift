@@ -71,7 +71,7 @@ struct WeiboUnifiedTabView: View {
                   scrollToken: model.scrollTokens[.home] ?? 0,
                   isActive: mode == feedMode
                 ) { post in
-                  model.paths[.home, default: []].append(post)
+                  model.paths[.home, default: []].appendPush(post)
                 }
                 .opacity(mode == feedMode ? 1 : 0)
                 .allowsHitTesting(mode == feedMode)
@@ -85,11 +85,11 @@ struct WeiboUnifiedTabView: View {
           }
         case .following:
           WeiboNoticesView(onLogin: { model.showingLogin = true }) { post in
-            model.paths[.following, default: []].append(post)
+            model.paths[.following, default: []].appendPush(post)
           }
         case .search:
           WeiboSearchUnifiedView(controller: controller) { post in
-            model.paths[.search, default: []].append(post)
+            model.paths[.search, default: []].appendPush(post)
           }
         case .mine:
           if WeiboEntry.isWeiboLoggedIn {
@@ -111,11 +111,21 @@ struct WeiboUnifiedTabView: View {
       }
       .background(Color(.systemBackground))
       .toolbar(.hidden, for: .navigationBar)
+      .overlay(alignment: .topTrailing) {
+        if !(model.paths[tab] ?? []).isEmpty {
+          PathFallbackCloseButton {
+            if !(model.paths[tab] ?? []).isEmpty {
+              model.paths[tab]?.removeLast()
+            }
+          }
+        }
+      }
       .navigationDestination(for: UnifiedPost.self) { post in
         UnifiedWeiboDetailView(post: post) { related in
-          model.paths[tab, default: []].append(related)
+          model.paths[tab, default: []].appendPush(related)
         }
         .toolbar(.hidden, for: .tabBar)
+        .id(post.pushID ?? post.id.key)
       }
     }
     .onAppear {
@@ -239,18 +249,6 @@ struct WeiboFeedListView: View {
       ScrollView {
         LazyVStack(spacing: 12) {
           Color.clear.frame(height: 0).id("weibo-feed-top")
-          if mode == .recommend {
-            // 降级语义如实标注：推荐态实为热门/发现流，分页
-            // 不可靠时滑到底即止，下拉刷新换一批。
-            HStack(spacing: 8) {
-              Image(systemName: "info.circle")
-              Text("微博为热门/发现流").font(.footnote)
-              Spacer()
-            }
-            .foregroundStyle(.secondary)
-            .padding(12)
-            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
-          }
           if let error = model.error {
             HStack(spacing: 8) {
               Image(systemName: "exclamationmark.triangle")
@@ -263,8 +261,7 @@ struct WeiboFeedListView: View {
             .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
           }
           ForEach(model.items) { item in
-            Button { onOpen(item) } label: { UnifiedPostCard(post: item) }
-              .buttonStyle(.plain)
+            UnifiedPostCard(post: item, onOpen: { onOpen(item) })
               .onAppear {
                 if item.id.key == model.items.last?.id.key {
                   Task { await model.loadMore() }
@@ -487,8 +484,7 @@ struct WeiboSearchUnifiedView: View {
               .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
             }
             ForEach(results) { item in
-              Button { onOpen(item) } label: { UnifiedPostCard(post: item) }
-                .buttonStyle(.plain)
+              UnifiedPostCard(post: item, onOpen: { onOpen(item) })
                 .onAppear {
                   if item.id.key == results.last?.id.key, searchHasMore {
                     Task { await loadMoreSearch() }
@@ -793,8 +789,6 @@ struct UnifiedWeiboDetailView: View {
           onShowComments: { withAnimation { proxy.scrollTo("comments", anchor: .top) } },
           collected: localCollected,
           onCollect: { localCollected = LocalCollectionStore.toggle(shown) })
-        Text(localCollected ? "已加入本地收藏（微博无收藏接口，仅存本机）" : "收藏为本地收藏（微博无收藏接口）")
-          .font(.caption2).foregroundStyle(.secondary)
       }
     }
     }
@@ -1212,12 +1206,12 @@ struct WeiboAggregateDetailCover: View {
   var body: some View {
     NavigationStack(path: $path) {
       UnifiedWeiboDetailView(post: post, onClose: onClose, showsCustomBack: true) { related in
-        path.append(related)
+        path.appendPush(related)
       }
       .edgeSwipeBack(enabled: path.isEmpty) { onClose() }
       .navigationDestination(for: UnifiedPost.self) { related in
         UnifiedWeiboDetailView(post: related) { next in
-          path.append(next)
+          path.appendPush(next)
         }
       }
     }

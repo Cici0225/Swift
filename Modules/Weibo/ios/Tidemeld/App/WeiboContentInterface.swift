@@ -662,6 +662,9 @@ extension WeiboEntry {
         graph.router.loginPlatform = SocialPlatform(rawValue: feed.lowercased())
         let view = LoginFlowPage()
             .environment(graph)
+            // 阶段0止血：LoginPage 内 ToastHost 读 @Environment(Toasts.self)，
+            // 漏注入一渲染即 fatal error（添加微博/X 账号闪退根因）。
+            .environment(graph.toasts)
             .tint(AppTheme.accent)
             .preferredColorScheme(graph.settings.settings.themeMode.colorScheme)
         return UIHostingController(rootView: view)
@@ -673,6 +676,7 @@ extension WeiboEntry {
         graph.router.externalPath = []
         let view = ExternalAccountsHost()
             .environment(graph)
+            .environment(graph.toasts)
         return UIHostingController(rootView: view)
     }
 
@@ -681,6 +685,7 @@ extension WeiboEntry {
         let graph = ensureGraph()
         let view = ComposePage()
             .environment(graph)
+            .environment(graph.toasts)
             .tint(AppTheme.accent)
             .preferredColorScheme(graph.settings.settings.themeMode.colorScheme)
         return UIHostingController(rootView: view)

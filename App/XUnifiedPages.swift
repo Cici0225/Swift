@@ -68,7 +68,7 @@ struct XUnifiedTabView: View {
                   scrollToken: model.scrollTokens[.home] ?? 0,
                   isActive: mode == feedMode
                 ) { post in
-                  model.paths[.home, default: []].append(post)
+                  model.paths[.home, default: []].appendPush(post)
                 }
                 .opacity(mode == feedMode ? 1 : 0)
                 .allowsHitTesting(mode == feedMode)
@@ -105,11 +105,21 @@ struct XUnifiedTabView: View {
       }
       .background(Color(.systemBackground))
       .toolbar(.hidden, for: .navigationBar)
+      .overlay(alignment: .topTrailing) {
+        if !(model.paths[tab] ?? []).isEmpty {
+          PathFallbackCloseButton {
+            if !(model.paths[tab] ?? []).isEmpty {
+              model.paths[tab]?.removeLast()
+            }
+          }
+        }
+      }
       .navigationDestination(for: UnifiedPost.self) { post in
         UnifiedXDetailView(post: post) { related in
-          model.paths[tab, default: []].append(related)
+          model.paths[tab, default: []].appendPush(related)
         }
         .toolbar(.hidden, for: .tabBar)
+        .id(post.pushID ?? post.id.key)
       }
     }
     .onAppear {
@@ -247,8 +257,7 @@ struct XFeedListView: View {
             .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
           }
           ForEach(model.items) { item in
-            Button { onOpen(item) } label: { UnifiedPostCard(post: item) }
-              .buttonStyle(.plain)
+            UnifiedPostCard(post: item, onOpen: { onOpen(item) })
               .onAppear {
                 if item.id.key == model.items.last?.id.key {
                   Task { await model.loadMore() }
@@ -322,13 +331,10 @@ struct UnifiedXDetailView: View {
           if !ancestors.isEmpty {
             Text("回复链").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             ForEach(ancestors) { ancestor in
-              Button { onOpenRelated(ancestor) } label: {
-                UnifiedPostCard(
-                  post: ancestor,
-                  onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .x) },
-                  onMention: { openMention($0) })
-              }
-              .buttonStyle(.plain)
+              UnifiedPostCard(
+                post: ancestor, onOpen: { onOpenRelated(ancestor) },
+                onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .x) },
+                onMention: { openMention($0) })
             }
             Divider()
           }
@@ -346,16 +352,13 @@ struct UnifiedXDetailView: View {
           }
           mediaSection(shown.media)
           if let quoted = shown.quoted?.post {
-            Button { onOpenRelated(quoted) } label: {
-              UnifiedPostCard(
-                post: quoted,
-                onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .x) },
-                onMention: { openMention($0) })
-                .overlay(
-                  RoundedRectangle(cornerRadius: 16)
-                    .stroke(Color(.separator), lineWidth: 0.5))
-            }
-            .buttonStyle(.plain)
+            UnifiedPostCard(
+              post: quoted, onOpen: { onOpenRelated(quoted) },
+              onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .x) },
+              onMention: { openMention($0) })
+              .overlay(
+                RoundedRectangle(cornerRadius: 16)
+                  .stroke(Color(.separator), lineWidth: 0.5))
           }
           // 正文下独有区：转发（X 独有动作）+ 计数。
           HStack(spacing: 18) {
@@ -422,8 +425,6 @@ struct UnifiedXDetailView: View {
             onShowComments: { withAnimation { proxy.scrollTo("replies", anchor: .top) } },
             collected: localCollected,
             onCollect: { localCollected = LocalCollectionStore.toggle(shown) })
-          Text(localCollected ? "已加入本地收藏（X 无 bookmark 接口，仅存本机）" : "收藏为本地收藏（X 无 bookmark 接口）")
-            .font(.caption2).foregroundStyle(.secondary)
         }
       }
     }
@@ -469,13 +470,10 @@ struct UnifiedXDetailView: View {
         Text("暂无回复").font(.footnote).foregroundStyle(.secondary)
       }
       ForEach(replies) { reply in
-        Button { onOpenRelated(reply) } label: {
-          UnifiedPostCard(
-            post: reply,
-            onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .x) },
-            onMention: { openMention($0) })
-        }
-          .buttonStyle(.plain)
+        UnifiedPostCard(
+          post: reply, onOpen: { onOpenRelated(reply) },
+          onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .x) },
+          onMention: { openMention($0) })
           .onAppear {
             if reply.id.key == replies.last?.id.key {
               Task { await loadMoreReplies() }

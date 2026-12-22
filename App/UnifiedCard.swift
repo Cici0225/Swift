@@ -24,6 +24,10 @@ extension UnifiedPlatform {
 
 struct UnifiedPostCard: View {
   let post: UnifiedPost
+  /// 整卡点按进详情（阶段0点击区域分离）：列表不再外包 Button，
+  /// 头像/昵称区与来源徽标从整卡点击里分离出来（见 header）。
+  /// nil 时整卡不可点（详情主卡）。
+  var onOpen: (() -> Void)? = nil
   /// 正文/引用正文 #话题# 点按回调，参数为规范化话题名（无 #）。
   /// nil 时话题段只高亮不挂链接，整卡点击（外层 Button）不受影响。
   var onTopic: ((String) -> Void)? = nil
@@ -32,6 +36,10 @@ struct UnifiedPostCard: View {
   @AppStorage(UnifiedSettings.showSensitiveMediaKey)
   private var showSensitiveMedia = false
   @State private var revealedSensitive = false
+  /// 头像/昵称点按进统一用户页（本卡自带目的地，列表/详情通用）。
+  @State private var authorRoute: UnifiedAuthorRoute?
+  /// 连点防重：0.8 秒内重复整卡点按只认第一次，防重复 push。
+  @State private var lastOpenAt: Date?
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
@@ -58,9 +66,49 @@ struct UnifiedPostCard: View {
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
     .clipped()
+    .contentShape(Rectangle())
+    .onTapGesture {
+      guard let onOpen else { return }
+      let now = Date()
+      if let lastOpenAt, now.timeIntervalSince(lastOpenAt) < 0.8 { return }
+      lastOpenAt = now
+      onOpen()
+    }
+    .navigationDestination(item: $authorRoute) { route in
+      UnifiedAuthorDestinationView(route: route)
+    }
   }
 
   private var header: some View {
+    HStack(spacing: 10) {
+      // 头像+昵称区独立可点进统一用户页（阶段0），不进详情。
+      // 作者标识缺失（匿名/旧缓存）时不挂按钮，点按落整卡。
+      if post.author.id.isEmpty && post.author.name.isEmpty {
+        authorIdentity
+      } else {
+        Button {
+          authorRoute = UnifiedAuthorRoute(post: post)
+        } label: {
+          authorIdentity
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(post.author.name)主页")
+      }
+      Spacer()
+      // 来源徽标纯展示不可点（阶段0）：空手势吸收点按，
+      // 不触发整卡进详情，更不产生残留态。
+      Text(post.platformLabel)
+        .font(.caption2.weight(.semibold))
+        .padding(.horizontal, 8).padding(.vertical, 3)
+        .background(post.id.platform.tint.opacity(0.14), in: Capsule())
+        .foregroundStyle(post.id.platform.tint)
+        .contentShape(Capsule())
+        .onTapGesture {}
+        .accessibilityHidden(true)
+    }
+  }
+
+  private var authorIdentity: some View {
     HStack(spacing: 10) {
       AsyncImage(url: post.author.avatarURL) { image in
         image.resizable().scaledToFill()
@@ -98,13 +146,8 @@ struct UnifiedPostCard: View {
         }
         .font(.caption).foregroundStyle(.secondary)
       }
-      Spacer()
-      Text(post.platformLabel)
-        .font(.caption2.weight(.semibold))
-        .padding(.horizontal, 8).padding(.vertical, 3)
-        .background(post.id.platform.tint.opacity(0.14), in: Capsule())
-        .foregroundStyle(post.id.platform.tint)
     }
+    .contentShape(Rectangle())
   }
 
   private func quotedCard(_ quoted: UnifiedPost) -> some View {

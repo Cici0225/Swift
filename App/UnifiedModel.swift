@@ -139,6 +139,8 @@ struct UnifiedAuthor: Hashable, Sendable, Codable {
   var isVerified: Bool = false
   /// 认证/等级文案（贴吧等级、知乎徽章说明），无则 nil 不占位。
   var badgeText: String? = nil
+  /// 贴吧 portrait（统一用户页关注/取关必填标识），其余平台 nil。
+  var portrait: String? = nil
 }
 
 struct UnifiedMedia: Hashable, Sendable, Identifiable, Codable {
@@ -241,6 +243,26 @@ struct UnifiedPost: Identifiable, Hashable, Sendable, Codable {
   var isSensitive: Bool { media.contains(where: \.isSensitive) }
   /// 拉取顺序，时间缺失时保持稳定排序（聚合混排用）。
   var seq: Int = 0
+  /// 阶段0：每次 push 的唯一标识（per-push identity）。
+  /// 同一帖子重复打开时目的地视图身份必须全新，避免复用旧
+  /// VC/closing 残留态；不参与内容语义，缓存里可为 nil。
+  var pushID: String? = nil
+
+  /// 带全新 pushID 的副本，push 进导航栈前调用。
+  func freshPushCopy() -> UnifiedPost {
+    var copy = self
+    copy.pushID = UUID().uuidString
+    return copy
+  }
+}
+
+extension Array where Element == UnifiedPost {
+  /// append 防重（阶段0）：栈顶已是同一帖子时忽略（连点/徽标
+  /// 误触重复 push），其余带全新 pushID 入栈。
+  mutating func appendPush(_ post: UnifiedPost) {
+    guard last?.id.key != post.id.key else { return }
+    append(post.freshPushCopy())
+  }
 }
 
 // MARK: - 统一评论 / 消息（骨架，后续拆详情/消息页时填充适配）

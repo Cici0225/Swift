@@ -229,6 +229,10 @@ public struct TiebaAggregateItem: Identifiable, Sendable {
     // 统一模型字段（2026-12-22 统一架构第 1 步补齐）。
     public let forumName: String?
     public let authorLevelName: String?
+    /// 作者 uid / portrait（阶段0：卡片点头像进统一用户页，
+    /// portrait 为关注/取关必填标识）；未知时 id 为 ""。
+    public let authorID: String
+    public let authorPortrait: String?
     public let replyCount: Int
     public let viewCount: Int
     public let likeCount: Int
@@ -246,6 +250,8 @@ public struct TiebaAggregateItem: Identifiable, Sendable {
         sourceLabel: String,
         forumName: String? = nil,
         authorLevelName: String? = nil,
+        authorID: String = "",
+        authorPortrait: String? = nil,
         replyCount: Int = 0,
         viewCount: Int = 0,
         likeCount: Int = 0,
@@ -262,6 +268,8 @@ public struct TiebaAggregateItem: Identifiable, Sendable {
         self.sourceLabel = sourceLabel
         self.forumName = forumName
         self.authorLevelName = authorLevelName
+        self.authorID = authorID
+        self.authorPortrait = authorPortrait
         self.replyCount = replyCount
         self.viewCount = viewCount
         self.likeCount = likeCount
@@ -847,6 +855,8 @@ final class TiebaRuntime: ObservableObject {
                     sourceLabel: "贴吧",
                     forumName: thread.forumDisplayNameResolved,
                     authorLevelName: thread.author.levelName,
+                    authorID: thread.author.id > 0 ? String(thread.author.id) : "",
+                    authorPortrait: thread.author.portrait.isEmpty ? nil : thread.author.portrait,
                     replyCount: thread.replyCount,
                     viewCount: thread.viewCount,
                     likeCount: thread.likeCount,
@@ -950,6 +960,8 @@ final class TiebaRuntime: ObservableObject {
                     sourceLabel: "贴吧",
                     forumName: thread.forumDisplayNameResolved,
                     authorLevelName: thread.author.levelName,
+                    authorID: thread.author.id > 0 ? String(thread.author.id) : "",
+                    authorPortrait: thread.author.portrait.isEmpty ? nil : thread.author.portrait,
                     replyCount: thread.replyCount,
                     viewCount: thread.viewCount,
                     likeCount: thread.likeCount,
@@ -1074,6 +1086,8 @@ final class TiebaRuntime: ObservableObject {
                     sourceLabel: "贴吧",
                     forumName: thread.forumDisplayNameResolved,
                     authorLevelName: thread.author.levelName,
+                    authorID: thread.author.id > 0 ? String(thread.author.id) : "",
+                    authorPortrait: thread.author.portrait.isEmpty ? nil : thread.author.portrait,
                     replyCount: thread.replyCount,
                     viewCount: thread.viewCount,
                     likeCount: thread.likeCount,
@@ -1142,6 +1156,8 @@ final class TiebaRuntime: ObservableObject {
                 sourceLabel: "贴吧",
                 forumName: item.forumName.isEmpty ? nil : item.forumName,
                 authorLevelName: item.author.levelName,
+                authorID: item.author.id > 0 ? String(item.author.id) : "",
+                authorPortrait: item.author.portrait.isEmpty ? nil : item.author.portrait,
                 replyCount: item.replyCount,
                 viewCount: 0,
                 likeCount: item.likeCount,
@@ -1610,6 +1626,23 @@ extension TiebaEntry {
             route: .thread(
                 id: id, authorName: authorName,
                 authorAvatarURL: authorAvatarURL, forumName: forumName),
+            runtime: runtime,
+            readingPreferencesStore: runtime.readingPreferencesStore,
+            onClose: onClose)
+        return UIHostingController(rootView: root)
+    }
+
+    /// 进吧宿主（阶段0）：供壳层当前可见导航栈 push（关注页
+    /// 关注的吧），不再经页签根 VC 排队呈现——关注页是强制
+    /// 统合页，贴吧页签根 VC 在该页签永不挂载，排队路由
+    /// 无限期 pending 导致点不进。onClose 由壳层 pop。
+    @MainActor
+    public static func makeForumViewController(
+        name: String, id: Int64, onClose: @escaping @MainActor () -> Void
+    ) -> UIViewController {
+        let runtime = TiebaRuntime.shared
+        let root = TiebaRouteRootView(
+            route: .forum(name: name, id: id),
             runtime: runtime,
             readingPreferencesStore: runtime.readingPreferencesStore,
             onClose: onClose)

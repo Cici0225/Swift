@@ -79,15 +79,8 @@ final class AggregateFeedModel {
   /// 双态各自的启动缓存键，沿用缓存首屏语义。
   private var cacheName: String { "aggregate.\(mode.rawValue)" }
 
-  /// 降级数据源的如实标注（包 C，不编造）：微博推荐实为热门/
-  /// 发现流；贴吧关注为逐吧聚合（跨批排序不严格、每页多请求，
-  /// 细节见 TiebaEntry.followingForumsPage 注释，UI 只留小字）。
-  var placeholderNotices: [String] {
-    switch mode {
-    case .recommend: return ["微博为热门/发现流"]
-    case .following: return ["贴吧为关注的吧逐吧聚合"]
-    }
-  }
+  // 阶段0：降级来源说明横幅已删（说明文案不占屏），
+  // 数据源语义见 UnifiedAdapters 注释。
 
   var canLoadMore: Bool { adapters.contains { hasMore[$0.platform] == true } }
 
@@ -230,16 +223,6 @@ struct AggregateFeedView: View {
     ScrollView {
       LazyVStack(spacing: 12) {
         Color.clear.frame(height: 0).id("aggregate-feed-top")
-        ForEach(model.placeholderNotices, id: \.self) { notice in
-          HStack(spacing: 8) {
-            Image(systemName: "info.circle")
-            Text(notice).font(.footnote)
-            Spacer()
-          }
-          .foregroundStyle(.secondary)
-          .padding(12)
-          .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
-        }
         ForEach(Array(model.errors.keys), id: \.self) { source in
           HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle")
@@ -259,8 +242,7 @@ struct AggregateFeedView: View {
         }
 
         ForEach(model.items) { item in
-          Button { onOpen(item) } label: { UnifiedPostCard(post: item) }
-            .buttonStyle(.plain)
+          UnifiedPostCard(post: item, onOpen: { onOpen(item) })
             .onAppear {
               if item.id.key == model.items.last?.id.key {
                 Task { await model.loadMore() }
@@ -492,12 +474,227 @@ private enum ShellLoginPlatform: String, Identifiable {
   }
 }
 
+
+/// 我的页账号摘要模型（阶段0止血第14项）：旧 reload 全串行
+/// await（贴吧→知乎网络→微博资料→X 资料）最后一次性赋值，
+/// 首次进「我的」账号区空白数秒。现：缓存摘要先上屏，
+/// 本地摘要（微博/X 同步）立即赋值，贴吧/知乎摘要与微博/X
+/// 资料补全并行异步、各自完成即更新对应行，不堵赋值。
+@MainActor
+@Observable
+final class MyAccountsModel {
+  private(set) var rows: [ShellAccountRow]
+  private var generation = 0
+
+  init() {
+    rows = Self.cachedRows() ?? Self.placeholderRows()
+  }
+
+  func reload() async {
+    generation += 1
+    let gen = generation
+    // 本地摘要立即上屏：微博/X 同步读本机账号，贴吧/知乎先
+    // 沿用缓存行（无缓存为占位行），不等任何网络。
+    let weibo = WeiboEntry.accountSummary(feed: "weibo")
+    let x = WeiboEntry.accountSummary(feed: "x")
+    let cachedTieba = rows.first { $0.platform == .tieba }
+    let cachedZhihu = rows.first { $0.platform == .zhihu }
+    // 头像/昵称先沿用缓存补全结果，避免刷新时闪回占位图标。
+    let cachedWeibo = rows.first { $0.platform == .weibo }
+    let cachedX = rows.first { $0.platform == .x }
+    rows = [
+      Self.weiboRow(
+        weibo,
+        name: weibo.isLoggedIn ? (cachedWeibo?.name ?? weibo.name) : weibo.name,
+        avatarURL: weibo.isLoggedIn ? cachedWeibo?.avatarURL : nil),
+      cachedTieba ?? Self.placeholderRow(.tieba),
+      cachedZhihu ?? Self.placeholderRow(.zhihu),
+      Self.xRow(
+        x,
+        name: x.isLoggedIn ? (cachedX?.name ?? x.name) : x.name,
+        avatarURL: x.isLoggedIn ? cachedX?.avatarURL : nil,
+        detail: x.isLoggedIn ? (cachedX?.detail ?? x.detail) : x.detail),
+    ]
+
+    // 异步补资料并行：谁先回来先更新哪行。
+    await withTaskGroup(of: Void.self) { group in
+      group.addTask { @MainActor in
+        let tieba = await TiebaEntry.accountSummary()
+        guard gen == self.generation else { return }
+        self.update(.tieba, Self.tiebaRow(tieba))
+      }
+      group.addTask { @MainActor in
+        let zhihu = await ZhihuEntry.accountSummary()
+        guard gen == self.generation else { return }
+        self.update(.zhihu, Self.zhihuRow(zhihu))
+      }
+      if weibo.isLoggedIn {
+        group.addTask { @MainActor in
+          guard let profile = try? await WeiboEntry.ownProfile(),
+            gen == self.generation
+          else { return }
+          self.update(.weibo, Self.weiboRow(
+            weibo,
+            name: profile.name.isEmpty ? weibo.name : profile.name,
+            avatarURL: profile.avatarURL))
+        }
+      }
+      if x.isLoggedIn {
+        group.addTask { @MainActor in
+          guard let profile = try? await XUnifiedAdapter().ownProfile(),
+            gen == self.generation
+          else { return }
+          self.update(.x, Self.xRow(
+            x,
+            name: profile.author.name.isEmpty ? x.name : profile.author.name,
+            avatarURL: profile.author.avatarURL,
+            detail: profile.author.handle ?? x.detail))
+        }
+      }
+    }
+    if gen == generation { saveCache() }
+  }
+
+  private func update(_ platform: ShellPlatform, _ row: ShellAccountRow) {
+    if let index = rows.firstIndex(where: { $0.platform == platform }) {
+      rows[index] = row
+    }
+    saveCache()
+  }
+
+  // MARK: 行构造（顺序微博/贴吧/知乎/X，用户 2026-12-22 定）
+
+  private static func placeholderRow(_ platform: ShellPlatform) -> ShellAccountRow {
+    ShellAccountRow(platform: platform, name: nil, avatarURL: nil, isLoggedIn: false, detail: nil)
+  }
+
+  private static func placeholderRows() -> [ShellAccountRow] {
+    [ShellPlatform.weibo, .tieba, .zhihu, .x].map(placeholderRow)
+  }
+
+  private static func weiboRow(
+    _ summary: WeiboAccountSummary, name: String?, avatarURL: URL?
+  ) -> ShellAccountRow {
+    ShellAccountRow(
+      platform: .weibo, name: name, avatarURL: avatarURL ?? summary.avatarURL,
+      isLoggedIn: summary.isLoggedIn, detail: summary.detail,
+      authorRoute: summary.id.map {
+        UnifiedAuthorRoute(
+          platform: .weibo, authorID: $0, name: name ?? "",
+          avatarURL: avatarURL ?? summary.avatarURL)
+      },
+      managedID: summary.id.map { "weibo:\($0)" })
+  }
+
+  private static func xRow(
+    _ summary: WeiboAccountSummary, name: String?, avatarURL: URL?, detail: String?
+  ) -> ShellAccountRow {
+    ShellAccountRow(
+      platform: .x, name: name, avatarURL: avatarURL ?? summary.avatarURL,
+      isLoggedIn: summary.isLoggedIn, detail: detail,
+      authorRoute: summary.id.map {
+        UnifiedAuthorRoute(
+          platform: .x, authorID: $0, name: name ?? "",
+          handle: summary.handle.map { "@\($0)" },
+          avatarURL: avatarURL ?? summary.avatarURL,
+          owner: "x:\($0)")
+      },
+      managedID: summary.id.map { "x:\($0)" })
+  }
+
+  private static func tiebaRow(_ summary: TiebaAccountSummary) -> ShellAccountRow {
+    ShellAccountRow(
+      platform: .tieba, name: summary.name, avatarURL: summary.avatarURL,
+      isLoggedIn: summary.isLoggedIn, detail: summary.detail,
+      authorRoute: summary.id.map {
+        UnifiedAuthorRoute(
+          platform: .tieba, authorID: $0, name: summary.name ?? "",
+          avatarURL: summary.avatarURL, portrait: summary.portrait)
+      })
+  }
+
+  private static func zhihuRow(_ summary: ZhihuAccountSummary) -> ShellAccountRow {
+    ShellAccountRow(
+      platform: .zhihu, name: summary.name, avatarURL: summary.avatarURL,
+      isLoggedIn: summary.isLoggedIn, detail: summary.detail,
+      authorRoute: summary.profileKey.map {
+        UnifiedAuthorRoute(
+          platform: .zhihu, authorID: $0, name: summary.name ?? "",
+          avatarURL: summary.avatarURL)
+      })
+  }
+
+  // MARK: 本地缓存（下次打开立即上屏）
+
+  private struct CachedRow: Codable {
+    var platform: String
+    var name: String?
+    var avatarURL: String?
+    var isLoggedIn: Bool
+    var detail: String?
+    var authorID: String?
+    var portrait: String?
+    var handle: String?
+    var owner: String?
+    var managedID: String?
+  }
+
+  private static let cacheKey = "shell.myAccountsCache.v1"
+
+  private func saveCache() {
+    let cached = rows.map { row in
+      CachedRow(
+        platform: row.platform.rawValue, name: row.name,
+        avatarURL: row.avatarURL?.absoluteString,
+        isLoggedIn: row.isLoggedIn, detail: row.detail,
+        authorID: row.authorRoute?.authorID,
+        portrait: row.authorRoute?.portrait,
+        handle: row.authorRoute?.handle,
+        owner: row.authorRoute?.owner,
+        managedID: row.managedID)
+    }
+    if let data = try? JSONEncoder().encode(cached) {
+      UserDefaults.standard.set(data, forKey: Self.cacheKey)
+    }
+  }
+
+  private static func cachedRows() -> [ShellAccountRow]? {
+    guard let data = UserDefaults.standard.data(forKey: cacheKey),
+      let cached = try? JSONDecoder().decode([CachedRow].self, from: data),
+      cached.count == 4
+    else { return nil }
+    let platforms: [ShellPlatform] = [.weibo, .tieba, .zhihu, .x]
+    return zip(platforms, cached).map { platform, row in
+      let avatarURL = row.avatarURL.flatMap(URL.init(string:))
+      let unified: UnifiedPlatform
+      switch platform {
+      case .weibo: unified = .weibo
+      case .tieba: unified = .tieba
+      case .zhihu: unified = .zhihu
+      case .x: unified = .x
+      case .aggregate: unified = .weibo
+      }
+      return ShellAccountRow(
+        platform: platform, name: row.name, avatarURL: avatarURL,
+        isLoggedIn: row.isLoggedIn, detail: row.detail,
+        authorRoute: row.authorID.map {
+          UnifiedAuthorRoute(
+            platform: unified, authorID: $0, name: row.name ?? "",
+            handle: row.handle, avatarURL: avatarURL,
+            owner: row.owner ?? "", portrait: row.portrait)
+        },
+        managedID: row.managedID)
+    }
+  }
+}
+
 struct MyPageView: View {
   /// 兼容旧入口回调（包 D 后账号行走统一用户页/登录宿主，
   /// 不再经此切换平台 override；保留参数防壳层调用点大改）。
   let onOpenAccount: (ShellPlatform, Bool) -> Void
 
-  @State private var accounts: [ShellAccountRow] = []
+  @State private var accountsModel = MyAccountsModel()
+  private var accounts: [ShellAccountRow] { accountsModel.rows }
   @State private var settingsQuery = ""
   @State private var authorRoute: UnifiedAuthorRoute?
   @State private var showingFollowingUsers = false
@@ -524,15 +721,6 @@ struct MyPageView: View {
             }
           } header: {
             Text("账号")
-          } footer: {
-            Text("点账号进入该平台的我的主页（统一用户页）；左滑可移除该账号的本机登录状态。微博 / X 多账号切换在下方设置「账号与数据」里。")
-          }
-
-          Section {
-            Text("设置").font(.title3.bold())
-              .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 0, trailing: 0))
-              .listRowBackground(Color.clear)
-              .listRowSeparator(.hidden)
           }
         }
 
@@ -568,8 +756,6 @@ struct MyPageView: View {
         Button(platform.label) { loginPlatform = platform }
       }
       Button("取消", role: .cancel) {}
-    } message: {
-      Text("选择平台后直达该平台的网页登录界面。")
     }
     .confirmationDialog(
       removingAccount.map { "移除\($0.platform.rawValue)账号？" } ?? "移除账号？",
@@ -710,68 +896,7 @@ struct MyPageView: View {
   }
 
   private func reload() async {
-    let weibo = WeiboEntry.accountSummary(feed: "weibo")
-    let x = WeiboEntry.accountSummary(feed: "x")
-    let tieba = await TiebaEntry.accountSummary()
-    let zhihu = await ZhihuEntry.accountSummary()
-
-    // 微博/X 本机不存头像：登录后异步拉本人资料补头像/昵称
-    // （包 D X 补头像，微博同理）；失败静默降级占位图标。
-    var weiboAvatar = weibo.avatarURL
-    var weiboName = weibo.name
-    if weibo.isLoggedIn, let profile = try? await WeiboEntry.ownProfile() {
-      weiboAvatar = profile.avatarURL ?? weiboAvatar
-      if !profile.name.isEmpty { weiboName = profile.name }
-    }
-    var xAvatar = x.avatarURL
-    var xName = x.name
-    var xDetail = x.detail
-    if x.isLoggedIn,
-      let profile = try? await XUnifiedAdapter().ownProfile()
-    {
-      xAvatar = profile.author.avatarURL ?? xAvatar
-      if !profile.author.name.isEmpty { xName = profile.author.name }
-      if let handle = profile.author.handle { xDetail = handle }
-    }
-
-    // 顺序：微博 / 贴吧 / 知乎 / X（用户 2026-12-22 定）。
-    accounts = [
-      ShellAccountRow(
-        platform: .weibo, name: weiboName, avatarURL: weiboAvatar,
-        isLoggedIn: weibo.isLoggedIn, detail: weibo.detail,
-        authorRoute: weibo.id.map {
-          UnifiedAuthorRoute(
-            platform: .weibo, authorID: $0, name: weiboName ?? "",
-            avatarURL: weiboAvatar)
-        },
-        managedID: weibo.id.map { "weibo:\($0)" }),
-      ShellAccountRow(
-        platform: .tieba, name: tieba.name, avatarURL: tieba.avatarURL,
-        isLoggedIn: tieba.isLoggedIn, detail: tieba.detail,
-        authorRoute: tieba.id.map {
-          UnifiedAuthorRoute(
-            platform: .tieba, authorID: $0, name: tieba.name ?? "",
-            avatarURL: tieba.avatarURL, portrait: tieba.portrait)
-        }),
-      ShellAccountRow(
-        platform: .zhihu, name: zhihu.name, avatarURL: zhihu.avatarURL,
-        isLoggedIn: zhihu.isLoggedIn, detail: zhihu.detail,
-        authorRoute: zhihu.profileKey.map {
-          UnifiedAuthorRoute(
-            platform: .zhihu, authorID: $0, name: zhihu.name ?? "",
-            avatarURL: zhihu.avatarURL)
-        }),
-      ShellAccountRow(
-        platform: .x, name: xName, avatarURL: xAvatar,
-        isLoggedIn: x.isLoggedIn, detail: xDetail,
-        authorRoute: x.id.map {
-          UnifiedAuthorRoute(
-            platform: .x, authorID: $0, name: xName ?? "",
-            handle: x.handle.map { "@\($0)" }, avatarURL: xAvatar,
-            owner: "x:\($0)")
-        },
-        managedID: x.id.map { "x:\($0)" }),
-    ]
+    await accountsModel.reload()
   }
 }
 
@@ -870,8 +995,6 @@ struct UnifiedSettingsView: View {
           }
         } header: {
           Text("外观")
-        } footer: {
-          Text("主题作用于全部平台。字号一项同步微博 / X、知乎正文与贴吧阅读字号（贴吧无「特小」档，按「小」处理；显示档位以微博 / X 为准，改动时三家统一）。图片质量同步微博 / X 与贴吧媒体加载（知乎无此项；「原图」档贴吧按自动加载，「手动加载」档微博 / X 按省流量）。图片缓存上限只有微博 / X 有对应项。")
         }
       }
 
@@ -892,8 +1015,6 @@ struct UnifiedSettingsView: View {
           }
         } header: {
           Text("阅读")
-        } footer: {
-          Text("阅读字体、行距与回复排序为贴吧独有项；实况照片自动播放为微博 / X 独有项。")
         }
       }
 
@@ -903,8 +1024,6 @@ struct UnifiedSettingsView: View {
           Toggle("进入应用立刻刷新", isOn: $refreshOnLaunch)
         } header: {
           Text("启动与刷新")
-        } footer: {
-          Text("关闭时缓存优先：打开应用先展示上次的时间线顶部，不自动刷新，双击首页 tab、下拉或滑到底才刷新。开启后每次进入首页立刻刷新。")
         }
       }
 
@@ -927,8 +1046,6 @@ struct UnifiedSettingsView: View {
           }
         } header: {
           Text("内容过滤")
-        } footer: {
-          Text("敏感媒体为全局开关（如 X 的敏感标记是否直接显示）。质量过滤会隐藏知乎首页中低赞且未关注作者的回答、文章，以及回答数和关注数都很少的问题；盐选与占位为知乎独有项。")
         }
       }
 
@@ -946,8 +1063,6 @@ struct UnifiedSettingsView: View {
           }
         } header: {
           Text("屏蔽")
-        } footer: {
-          Text("四平台屏蔽规则合并在一个入口：微博 / X 过滤关键词、知乎屏蔽词与用户、贴吧关键词/用户/吧。规则只保存在本机。")
         }
       }
 
@@ -971,8 +1086,6 @@ struct UnifiedSettingsView: View {
           }
         } header: {
           Text("互动与发布")
-        } footer: {
-          Text("贴吧发帖和回帖使用非官方实验接口。开启并使用后，可能触发贴吧风控，造成内容被隐藏或删除、账号功能受限；极端情况下账号可能被冻结。关闭点赞后仍会显示点赞数量。")
         }
       }
 
@@ -997,11 +1110,12 @@ struct UnifiedSettingsView: View {
               }
             }
             .disabled(isSigning || !tiebaLoggedIn)
+            if let signText {
+              Text(signText).font(.footnote).foregroundStyle(.secondary)
+            }
           }
         } header: {
           Text("通知与签到")
-        } footer: {
-          Text(signFooterText)
         }
       }
 
@@ -1035,8 +1149,6 @@ struct UnifiedSettingsView: View {
           }
         } header: {
           Text("账号与数据")
-        } footer: {
-          Text("微博 / X 多账号切换在账号管理里；账号添加与移除在上方账号区。")
         }
       }
 
@@ -1045,8 +1157,6 @@ struct UnifiedSettingsView: View {
           LabeledContent("微博 / X 开发者诊断", value: "未搬")
         } header: {
           Text("开发者")
-        } footer: {
-          Text("模块设置页的开发者诊断（接口核对、模拟登录过期、按路径打开页面）依赖模块内部导航与调试探针，且只在 DEBUG 构建出现，未搬进统一设置。")
         }
       #endif
 
@@ -1122,20 +1232,6 @@ struct UnifiedSettingsView: View {
     let total = weibo.filterKeywords.count + zhihu.blockedKeywords.count
       + zhihu.blockedUsers.count + tieba.blocklist.count
     return "\(total) 条"
-  }
-
-  private var signFooterText: String {
-    var lines = [
-      "通知暂无可调项：关注页角标只反映微博真实未读，贴吧/知乎/X 无未读计数接口。签到为贴吧独有项。",
-    ]
-    if let signText {
-      lines.append(signText)
-    } else if tiebaLoggedIn {
-      lines.append("签到会按关注列表逐个请求，需要几秒到几十秒；同一天只会自动执行一次。")
-    } else {
-      lines.append("登录贴吧后可签到。")
-    }
-    return lines.joined(separator: "\n")
   }
 
   // MARK: 合并项绑定（一项管四平台，同步写入各原 store 同键）
@@ -1260,7 +1356,6 @@ struct BlocklistHubView: View {
             title: "微博 / X 内容过滤",
             prompt: "添加过滤关键词",
             emptyText: "暂无过滤关键词",
-            footer: "命中正文、作者、引用或回复预览时折叠整条内容，不区分大小写。最多 100 个，每个最多 200 字。规则仅保存在本机，作用于微博与 X 帖子、评论；不改变平台账号设置，也不影响网页内容。",
             maxCount: 100, maxLength: 200,
             keywords: weibo.filterKeywords
           ) { updated in
@@ -1305,8 +1400,6 @@ struct BlocklistHubView: View {
         }
       } header: {
         Text("贴吧")
-      } footer: {
-        Text("各平台规则分别保存在本机原存储中，互不影响；「吧」为贴吧独有屏蔽类型。")
       }
     }
     .navigationTitle("屏蔽管理")
@@ -1325,7 +1418,6 @@ struct KeywordListEditorView: View {
   let title: String
   let prompt: String
   let emptyText: String
-  let footer: String
   var maxCount: Int? = nil
   var maxLength: Int? = nil
   @State private var keywords: [String]
@@ -1333,14 +1425,13 @@ struct KeywordListEditorView: View {
   @State private var input = ""
 
   init(
-    title: String, prompt: String, emptyText: String, footer: String,
+    title: String, prompt: String, emptyText: String,
     maxCount: Int? = nil, maxLength: Int? = nil,
     keywords: [String], onChange: @escaping ([String]) -> Void
   ) {
     self.title = title
     self.prompt = prompt
     self.emptyText = emptyText
-    self.footer = footer
     self.maxCount = maxCount
     self.maxLength = maxLength
     _keywords = State(initialValue: keywords)
@@ -1369,8 +1460,6 @@ struct KeywordListEditorView: View {
             onChange(keywords)
           }
         }
-      } footer: {
-        Text(footer)
       }
     }
     .navigationTitle(title)
@@ -1435,8 +1524,6 @@ struct ZhihuBlocklistSettingsView: View {
         }
       } header: {
         Text("屏蔽词")
-      } footer: {
-        Text("标题或摘要包含屏蔽词的内容将不会出现在信息流中。")
       }
 
       Section {
@@ -1454,8 +1541,6 @@ struct ZhihuBlocklistSettingsView: View {
         }
       } header: {
         Text("屏蔽用户")
-      } footer: {
-        Text("屏蔽用户只能在信息流中长按内容添加，这里可以移除。")
       }
     }
     .navigationTitle("知乎屏蔽设置")
@@ -1479,10 +1564,10 @@ struct TiebaBlocklistSettingsView: View {
   @State private var inputs: [String: String] = [:]
   @State private var clearKind: String?
 
-  private let kinds: [(kind: String, header: String, footer: String, prompt: String, empty: String)] = [
-    ("keyword", "关键词", "标题或内容包含关键词的帖子和楼层会被隐藏，不区分大小写。", "添加关键词", "暂无屏蔽关键词"),
-    ("user", "用户", "可直接输入用户名；在用户主页中屏蔽可精确匹配账号。", "添加用户名", "暂无屏蔽用户"),
-    ("forum", "吧", "填写吧名，无需带“吧”字后缀。", "添加吧名", "暂无屏蔽的吧"),
+  private let kinds: [(kind: String, header: String, prompt: String, empty: String)] = [
+    ("keyword", "关键词", "添加关键词", "暂无屏蔽关键词"),
+    ("user", "用户", "添加用户名", "暂无屏蔽用户"),
+    ("forum", "吧", "添加吧名", "暂无屏蔽的吧"),
   ]
 
   var body: some View {
@@ -1516,7 +1601,7 @@ struct TiebaBlocklistSettingsView: View {
 
   @ViewBuilder
   private func blockSection(
-    _ section: (kind: String, header: String, footer: String, prompt: String, empty: String)
+    _ section: (kind: String, header: String, prompt: String, empty: String)
   ) -> some View {
     let entries = tieba.blocklist.filter { $0.kind == section.kind }
     Section {
@@ -1548,8 +1633,6 @@ struct TiebaBlocklistSettingsView: View {
       }
     } header: {
       Text(section.header)
-    } footer: {
-      Text(section.footer)
     }
   }
 
@@ -1628,8 +1711,6 @@ struct TiebaReadingSettingsView: View {
         }
       } header: {
         Text("字体")
-      } footer: {
-        Text("内置圆体、衬线和等宽只改变有对应字形的西文；更换中文字体请导入包含中文字形的 TTF 或 OTF。单个文件不超过 20 MB，最多导入 20 个，字体只保存在本机应用私有目录。")
       }
 
       Section {
@@ -1658,8 +1739,6 @@ struct TiebaReadingSettingsView: View {
           .padding(.vertical, 4)
       } header: {
         Text("正文")
-      } footer: {
-        Text("系统大字体仍会继续生效；首页和吧页的帖子摘要保持紧凑显示。")
       }
 
       Section {
@@ -1671,8 +1750,6 @@ struct TiebaReadingSettingsView: View {
         .pickerStyle(.segmented)
       } header: {
         Text("回复")
-      } footer: {
-        Text("只影响新打开的帖子；恢复上次阅读位置时会使用正序定位。")
       }
 
       Section {
@@ -1701,8 +1778,6 @@ struct TiebaReadingSettingsView: View {
         .pickerStyle(.inline)
       } header: {
         Text("图片与视频")
-      } footer: {
-        Text("此设置只影响帖子媒体和视频封面，不影响头像、贴吧图标或表情。")
       }
 
       Section {
@@ -1870,11 +1945,12 @@ struct TiebaSavedThreadsSettingsView: View {
             }
           }
         }
+        if let storageText {
+          LabeledContent("占用空间", value: storageText)
+        }
         if !entries.isEmpty {
           Button("清空全部", role: .destructive) { confirmingClear = true }
         }
-      } footer: {
-        Text(footerText)
       }
     }
     .navigationTitle("本地保存的帖子")
@@ -1907,14 +1983,6 @@ struct TiebaSavedThreadsSettingsView: View {
     }
   }
 
-  private var footerText: String {
-    var lines: [String] = []
-    if let storageText {
-      lines.append("共占用 \(storageText)，最多保存 100 个帖子。")
-    }
-    lines.append("这里可查看、搜索、删除和清空本地保存；离线快照详情阅读、备份导入导出、检查新回复依赖贴吧模块内的快照模型与离线媒体存储，未搬进统一设置。")
-    return lines.joined(separator: "\n")
-  }
 
   private func remove(_ entry: TiebaSavedThreadSummary) {
     Task {
@@ -1950,10 +2018,6 @@ struct WeiboAccountsSettingsView: View {
 
   var body: some View {
     List {
-      Section {
-        Text("此处管理微博和 X 的内容来源账号，不会创建独立账号。已连接账号的信息流会一起显示；移除仅清除本机登录状态。")
-          .font(.footnote).foregroundStyle(.secondary)
-      }
       ForEach([("weibo", "微博"), ("x", "X")], id: \.0) { platform, label in
         Section(label) {
           ForEach(accounts.filter { $0.platform == platform }) { account in
@@ -1979,10 +2043,6 @@ struct WeiboAccountsSettingsView: View {
           }
           Button("添加\(label)账号", systemImage: "plus") { login(platform) }
         }
-      }
-      Section {
-        Text("账号主页入口依赖微博模块内部导航，未搬进统一设置；在对应平台的「我的」页进入。")
-          .font(.footnote).foregroundStyle(.secondary)
       }
     }
     .navigationTitle("微博 / X 账号管理")

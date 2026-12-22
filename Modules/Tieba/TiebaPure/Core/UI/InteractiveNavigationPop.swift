@@ -223,3 +223,80 @@ enum PullRefreshHaptics {
         generator.impactOccurred(intensity: 0.8)
     }
 }
+
+/// 左边缘右滑返回（阶段0一体胶囊配套）：统一 chrome 隐藏系统
+/// back button 后系统 interactive pop 失效，补跟手边缘手势。
+/// @GestureState 自动复位，手势取消/视图消失不残留 offset。
+/// 只认左边缘 28pt 内起手且横向占优，不抢纵向滚动。
+struct TiebaEdgeSwipeBackModifier: ViewModifier {
+    var enabled = true
+    let onClose: @MainActor () -> Void
+
+    private struct DragState: Equatable {
+        var tracking = false
+        var offset: CGFloat = 0
+    }
+
+    @GestureState private var drag = DragState()
+    @State private var closing = false
+    @State private var closeTask: Task<Void, Never>?
+
+    private var offset: CGFloat { closing ? 420 : drag.offset }
+
+    func body(content: Content) -> some View {
+        content
+            .offset(x: offset)
+            .shadow(color: .black.opacity(offset > 0 ? 0.18 : 0), radius: 16, x: -4)
+            .animation(.spring(duration: 0.3, bounce: 0.15), value: drag.offset == 0)
+            .animation(.easeOut(duration: 0.22), value: closing)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 12)
+                    .updating($drag) { value, state, _ in
+                        guard enabled, !closing else {
+                            state = DragState()
+                            return
+                        }
+                        if !state.tracking {
+                            guard value.startLocation.x < 28,
+                                abs(value.translation.width) > abs(value.translation.height)
+                            else { return }
+                            state.tracking = true
+                        }
+                        state.offset = max(0, value.translation.width)
+                    }
+                    .onEnded { value in
+                        guard enabled, !closing,
+                            value.startLocation.x < 28,
+                            value.translation.width > 90
+                                || value.predictedEndTranslation.width > 160
+                        else { return }
+                        closing = true
+                        closeTask?.cancel()
+                        closeTask = Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(200))
+                            guard !Task.isCancelled else { return }
+                            onClose()
+                            closing = false
+                        }
+                    }
+            )
+            .onChange(of: enabled) { _, isEnabled in
+                if !isEnabled { reset() }
+            }
+            .onDisappear { reset() }
+    }
+
+    private func reset() {
+        closeTask?.cancel()
+        closeTask = nil
+        closing = false
+    }
+}
+
+extension View {
+    func tiebaEdgeSwipeBack(
+        enabled: Bool = true, onClose: @escaping @MainActor () -> Void
+    ) -> some View {
+        modifier(TiebaEdgeSwipeBackModifier(enabled: enabled, onClose: onClose))
+    }
+}

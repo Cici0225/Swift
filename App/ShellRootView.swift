@@ -364,8 +364,11 @@ final class ShellModel {
   }
 
   func openForum(_ forum: TiebaForumSummary) {
-    showPlatformRoot(.tieba) { [self] in
-      tiebaController.selected = tiebaShellTab
+    // 阶段0：发帖选吧等壳层入口先切到首页贴吧可见栈再呈现；
+    // 关注页进吧已改当前导航栈 push，不走这里。旧实现不切
+    // 页签，路由排进当前页签永不挂载的贴吧根 VC 无限 pending。
+    showPlatformRoot(.tieba, tab: .home) { [self] in
+      tiebaController.selected = .home
       tiebaController.openForum(name: forum.name, id: forum.id)
     }
   }
@@ -649,7 +652,7 @@ struct ShellRootView: View {
             ForEach(FeedMode.allCases, id: \.self) { mode in
               if model.visitedAggregateModes.contains(mode) || mode == model.feedMode {
                 AggregateFeedView(mode: mode, isActive: mode == model.feedMode) { post in
-                  model.aggregatePath.append(post)
+                  model.aggregatePath.appendPush(post)
                 }
                 .opacity(mode == model.feedMode ? 1 : 0)
                 .allowsHitTesting(mode == model.feedMode)
@@ -662,10 +665,19 @@ struct ShellRootView: View {
             // pushed 页级声明，pop 回根页时以此恢复底栏，不依赖
             // 外层 Group 的偏好是否被重新求值。
             .toolbar(.visible, for: .tabBar)
+            .overlay(alignment: .topTrailing) {
+              if !model.aggregatePath.isEmpty {
+                PathFallbackCloseButton {
+                  if !model.aggregatePath.isEmpty {
+                    model.aggregatePath.removeLast()
+                  }
+                }
+              }
+            }
             .navigationDestination(for: UnifiedPost.self) { post in
               UnifiedDetailDestination(
                 post: post,
-                onOpenRelated: { model.aggregatePath.append($0) },
+                onOpenRelated: { model.aggregatePath.appendPush($0) },
                 onClose: {
                   if !model.aggregatePath.isEmpty { model.aggregatePath.removeLast() }
                 })

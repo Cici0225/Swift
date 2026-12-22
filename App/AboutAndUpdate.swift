@@ -126,8 +126,6 @@ struct UpdateCheckSection: View {
       resultRows
     } header: {
       Text("检测更新")
-    } footer: {
-      Text("检测公开仓库 Cici0225/Swift 的最新成功构建（GitHub Actions），与本机构建日期对比；只提示并给下载入口，不自动下载安装。下载 IPA 需登录 GitHub 后在 run 页的 Artifacts 里取。")
     }
   }
 
@@ -408,8 +406,6 @@ struct AboutSection: View {
         .font(.footnote).foregroundStyle(.secondary)
     } header: {
       Text("关于")
-    } footer: {
-      Text("上方逐项列明本 App 用到的每一个上游软件及其来源与许可证，点开可看许可证全文或来源仓库。")
     }
   }
 }

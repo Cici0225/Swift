@@ -98,8 +98,10 @@ struct TiebaUnifiedAdapter: UnifiedPlatformAdapter {
     UnifiedPost(
       id: UnifiedPostID(platform: .tieba, rawID: item.id),
       author: UnifiedAuthor(
-        name: item.authorName, avatarURL: item.avatarURL,
-        badgeText: item.authorLevelName),
+        id: item.authorID, name: item.authorName,
+        avatarURL: item.avatarURL,
+        badgeText: item.authorLevelName,
+        portrait: item.authorPortrait),
       createdAt: item.date,
       title: item.title.isEmpty ? nil : item.title,
       body: RichText(plain: item.text),
@@ -422,8 +424,9 @@ extension WeiboUnifiedAdapter {
       routeOwner: dto.owner,
       author: UnifiedAuthor(
         id: dto.authorID, name: dto.authorName,
-        handle: [dto.sourceText.map { "来自 \($0)" }, dto.region.map { "发布于 \($0)" }]
-          .compactMap { $0 }.joined(separator: " · ").nilIfEmpty,
+        // 阶段0：删发布位置（region 自带「发布于」再加前缀会重复，
+        // 用户也不要展示位置）；只留来源。
+        handle: dto.sourceText.map { "来自 \($0)" },
         avatarURL: dto.authorAvatarURL, isVerified: dto.authorVerified),
       createdAt: dto.date,
       body: RichText(parsing: dto.text),

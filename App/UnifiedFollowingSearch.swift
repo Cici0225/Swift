@@ -20,6 +20,15 @@ import ZhihuModule
 /// push），外层壳栈若再显示导航栏会与内层 chrome 双行叠加，
 /// 故贴吧目的地外层藏栏、内层保留关闭钮，左边缘返回用自定义
 /// 手势独占（外层藏栏时系统 pop 已失效，不会双打透叠）。
+// 进吧路由（阶段0）：关注页当前导航栈 push 贴吧吧页，
+// per-push identity 防复用旧宿主 VC。
+struct TiebaForumRoute: Hashable, Identifiable {
+  let pushID = UUID()
+  let name: String
+  let forumID: Int64
+  var id: UUID { pushID }
+}
+
 struct UnifiedDetailDestination: View {
   let post: UnifiedPost
   let onOpenRelated: (UnifiedPost) -> Void
@@ -52,6 +61,29 @@ struct UnifiedDetailDestination: View {
       }
     }
     .toolbar(.hidden, for: .tabBar)
+    // per-push identity：同一帖子再打开也是全新目的地视图，
+    // 不复用旧宿主 VC/closing 残留态（阶段0）。
+    .id(post.pushID ?? post.id.key)
+  }
+}
+
+/// path 非空兜底关闭钮（阶段0）：挂在导航栈根页 overlay，
+/// 正常 push 时被目的地覆盖不可见；目的地残留透明/无 chrome
+/// 时露出，点按 pop 一层，防无顶底栏无法返回只能杀 App。
+struct PathFallbackCloseButton: View {
+  let action: () -> Void
+  var body: some View {
+    Button { action() } label: {
+      Image(systemName: "xmark")
+        .font(.body.weight(.semibold))
+        .foregroundStyle(.primary)
+        .frame(width: 40, height: 40)
+        .glassEffect(.regular.interactive(), in: Circle())
+        .contentShape(Circle())
+    }
+    .accessibilityLabel("关闭")
+    .padding(.top, 64)
+    .padding(.trailing, 16)
   }
 }
 
@@ -72,6 +104,19 @@ struct UnifiedFollowingView: View {
   /// 页内搜索弹框关闭后要执行的跳转（关框动画与 push 不打架）。
   @State private var pendingTopic: String?
   @State private var pendingForum: TiebaForumSummary?
+  /// append 防重记录（异构 NavigationPath 无法读栈顶，自记）。
+  @State private var lastPushedPostKey: String?
+  @State private var lastPushedPathCount = 0
+
+  /// push 详情：栈顶同帖忽略（连点防重），带 per-push identity。
+  private func pushPost(_ post: UnifiedPost) {
+    if path.count == lastPushedPathCount, lastPushedPostKey == post.id.key {
+      return
+    }
+    path.append(post.freshPushCopy())
+    lastPushedPostKey = post.id.key
+    lastPushedPathCount = path.count
+  }
 
   var body: some View {
     NavigationStack(path: $path) {
@@ -167,14 +212,35 @@ struct UnifiedFollowingView: View {
       }
       .navigationDestination(for: UnifiedTopicRoute.self) { route in
         UnifiedTopicView(route: route) { post in
-          path.append(post)
+          pushPost(post)
         }
       }
       .navigationDestination(for: UnifiedPost.self) { post in
         UnifiedDetailDestination(
           post: post,
-          onOpenRelated: { path.append($0) },
+          onOpenRelated: { pushPost($0) },
           onClose: { if !path.isEmpty { path.removeLast() } })
+      }
+      .navigationDestination(for: TiebaForumRoute.self) { route in
+        // 进吧走当前可见导航栈 push（阶段0）：旧路由排进关注
+        // 页签永不挂载的贴吧根 VC，无限期 pending 点不进。
+        CachedHostedViewController(make: {
+          TiebaEntry.makeForumViewController(
+            name: route.name, id: route.forumID,
+            onClose: { if !path.isEmpty { path.removeLast() } })
+        })
+        .ignoresSafeArea(.container, edges: .bottom)
+        .toolbar(.hidden, for: .navigationBar)
+        .toolbar(.hidden, for: .tabBar)
+        .edgeSwipeBack { if !path.isEmpty { path.removeLast() } }
+        .id(route.pushID)
+      }
+      .overlay(alignment: .topTrailing) {
+        if !path.isEmpty {
+          PathFallbackCloseButton {
+            if !path.isEmpty { path.removeLast() }
+          }
+        }
       }
     }
     .sheet(isPresented: $showingPrivateMessages) {
@@ -225,7 +291,7 @@ struct UnifiedFollowingView: View {
   }
 
   private func forumCell(_ forum: TiebaForumSummary) -> some View {
-    Button { model.openForum(forum) } label: {
+    Button { path.append(TiebaForumRoute(name: forum.name, forumID: forum.id)) } label: {
       HStack(spacing: 10) {
         AsyncImage(url: forum.avatarURL) { image in
           image.resizable().scaledToFill()
@@ -274,7 +340,8 @@ struct UnifiedFollowingView: View {
       path.append(UnifiedTopicRoute(name: pendingTopic, scope: .combined))
     } else if let pendingForum {
       self.pendingForum = nil
-      model.openForum(pendingForum)
+      path.append(
+        TiebaForumRoute(name: pendingForum.name, forumID: pendingForum.id))
     }
   }
 
@@ -528,6 +595,18 @@ struct UnifiedSearchView: View {
   @State private var submitGeneration = 0
   /// 已处理过的外部打开搜索 token，避免页签重现时重复提交。
   @State private var lastHandledSubmitToken = -1
+  /// append 防重记录（同关注页）。
+  @State private var lastPushedPostKey: String?
+  @State private var lastPushedPathCount = 0
+
+  private func pushPost(_ post: UnifiedPost) {
+    if path.count == lastPushedPathCount, lastPushedPostKey == post.id.key {
+      return
+    }
+    path.append(post.freshPushCopy())
+    lastPushedPostKey = post.id.key
+    lastPushedPathCount = path.count
+  }
 
   private var searching: Bool { activeSearchCount > 0 }
 
@@ -576,14 +655,21 @@ struct UnifiedSearchView: View {
       }
       .navigationDestination(for: UnifiedTopicRoute.self) { route in
         UnifiedTopicView(route: route) { post in
-          path.append(post)
+          pushPost(post)
         }
       }
       .navigationDestination(for: UnifiedPost.self) { post in
         UnifiedDetailDestination(
           post: post,
-          onOpenRelated: { path.append($0) },
+          onOpenRelated: { pushPost($0) },
           onClose: { if !path.isEmpty { path.removeLast() } })
+      }
+      .overlay(alignment: .topTrailing) {
+        if !path.isEmpty {
+          PathFallbackCloseButton {
+            if !path.isEmpty { path.removeLast() }
+          }
+        }
       }
       .navigationDestination(isPresented: $showingTiebaSearch) {
         HostedViewControllerBridge(
@@ -844,21 +930,21 @@ struct UnifiedSearchView: View {
     switch platform {
     case .zhihu:
       ZhihuFeedListView(surface: .discover, topPadding: 8) { post in
-        path.append(post)
+        pushPost(post)
       }
     case .tieba:
       DiscoverFeedView(
         note: "贴吧首页推荐流",
         load: { cursor in try await TiebaUnifiedAdapter().page(cursor: cursor) }
       ) { post in
-        path.append(post)
+        pushPost(post)
       }
     case .weibo:
       DiscoverFeedView(
         note: "微博无独立发现接口，以下为微博首页流",
         load: { cursor in try await WeiboUnifiedAdapter().homePage(cursor: cursor) }
       ) { post in
-        path.append(post)
+        pushPost(post)
       }
     case .x:
       // X 不进发现（需梯子）；discoverPlatforms 已排除，此处仅占位兜底。
@@ -960,8 +1046,7 @@ struct UnifiedSearchView: View {
           .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
         }
         ForEach(visibleResults) { item in
-          Button { path.append(item) } label: { UnifiedPostCard(post: item) }
-            .buttonStyle(.plain)
+          UnifiedPostCard(post: item, onOpen: { pushPost(item) })
         }
         if !searching, visibleResults.isEmpty {
           ContentUnavailableView(
@@ -1091,9 +1176,6 @@ private struct DiscoverFeedView: View {
   var body: some View {
     ScrollView {
       LazyVStack(spacing: 12) {
-        Text(note)
-          .font(.footnote).foregroundStyle(.secondary)
-          .frame(maxWidth: .infinity, alignment: .leading)
         if let errorText {
           HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle")
@@ -1108,8 +1190,7 @@ private struct DiscoverFeedView: View {
             in: RoundedRectangle(cornerRadius: 12))
         }
         ForEach(items) { item in
-          Button { onOpen(item) } label: { UnifiedPostCard(post: item) }
-            .buttonStyle(.plain)
+          UnifiedPostCard(post: item, onOpen: { onOpen(item) })
             .onAppear {
               if item.id.key == items.last?.id.key {
                 Task { await loadMore() }

@@ -58,7 +58,8 @@ struct UnifiedAuthorRoute: Hashable, Identifiable {
       platform: post.id.platform, authorID: post.author.id,
       screenName: post.id.platform == .weibo ? post.author.name : nil,
       name: post.author.name, handle: post.author.handle,
-      avatarURL: post.author.avatarURL, owner: post.routeOwner)
+      avatarURL: post.author.avatarURL, owner: post.routeOwner,
+      portrait: post.author.portrait)
   }
 
   init(platform: UnifiedPlatform, author: UnifiedAuthor, owner: String = "") {
@@ -66,7 +67,8 @@ struct UnifiedAuthorRoute: Hashable, Identifiable {
       platform: platform, authorID: author.id,
       screenName: platform == .weibo ? author.name : nil,
       name: author.name, handle: author.handle,
-      avatarURL: author.avatarURL, owner: owner)
+      avatarURL: author.avatarURL, owner: owner,
+      portrait: author.portrait)
   }
 
   /// 正文 @提及构造（只有名字/handle）。
@@ -202,12 +204,14 @@ struct UnifiedTopicDestinationView: View {
 
   var body: some View {
     UnifiedTopicView(route: route) { post in
-      selectedPost = post
+      if selectedPost?.id.key != post.id.key {
+        selectedPost = post.freshPushCopy()
+      }
     }
     .navigationDestination(item: $selectedPost) { post in
       UnifiedDetailDestination(
         post: post,
-        onOpenRelated: { selectedPost = $0 },
+        onOpenRelated: { if selectedPost?.id.key != $0.id.key { selectedPost = $0.freshPushCopy() } },
         onClose: { selectedPost = nil })
     }
   }
@@ -220,12 +224,14 @@ struct UnifiedAuthorDestinationView: View {
 
   var body: some View {
     UnifiedAuthorView(route: route) { post in
-      selectedPost = post
+      if selectedPost?.id.key != post.id.key {
+        selectedPost = post.freshPushCopy()
+      }
     }
     .navigationDestination(item: $selectedPost) { post in
       UnifiedDetailDestination(
         post: post,
-        onOpenRelated: { selectedPost = $0 },
+        onOpenRelated: { if selectedPost?.id.key != $0.id.key { selectedPost = $0.freshPushCopy() } },
         onClose: { selectedPost = nil })
     }
   }
@@ -279,10 +285,9 @@ struct UnifiedAuthorView: View {
           .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
         }
         ForEach(items) { item in
-          Button { onOpenPost(item) } label: {
-            UnifiedPostCard(
-              post: item,
-              onTopic: {
+          UnifiedPostCard(
+            post: item, onOpen: { onOpenPost(item) },
+            onTopic: {
                 topicRoute = UnifiedTopicRoute(
                   name: $0, scope: route.platform == .x ? .x : .combined)
               },
@@ -290,8 +295,6 @@ struct UnifiedAuthorView: View {
                 mentionRoute = .mention(
                   platform: route.platform, name: $0, owner: route.owner)
               })
-          }
-            .buttonStyle(.plain)
             .onAppear {
               if item.id.key == items.last?.id.key, hasMore, !loading {
                 Task { await load(reset: false) }

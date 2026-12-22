@@ -127,14 +127,6 @@ struct TiebaFollowingFeedView: View {
         ScrollView {
           LazyVStack(spacing: 12) {
             Color.clear.frame(height: 0).id("tieba-following-top")
-            HStack(spacing: 8) {
-              Image(systemName: "info.circle")
-              Text("贴吧为关注的吧逐吧聚合").font(.footnote)
-              Spacer()
-            }
-            .foregroundStyle(.secondary)
-            .padding(12)
-            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
             if let error = model.error {
               HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle")
@@ -147,8 +139,7 @@ struct TiebaFollowingFeedView: View {
               .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
             }
             ForEach(model.items) { item in
-              Button { path.append(item) } label: { UnifiedPostCard(post: item) }
-                .buttonStyle(.plain)
+              UnifiedPostCard(post: item, onOpen: { path.appendPush(item) })
                 .onAppear {
                   if item.id.key == model.items.last?.id.key {
                     Task { await model.loadMore() }
@@ -183,10 +174,17 @@ struct TiebaFollowingFeedView: View {
         }
       }
       .toolbar(.hidden, for: .navigationBar)
+      .overlay(alignment: .topTrailing) {
+        if !path.isEmpty {
+          PathFallbackCloseButton {
+            if !path.isEmpty { path.removeLast() }
+          }
+        }
+      }
       .navigationDestination(for: UnifiedPost.self) { post in
         UnifiedDetailDestination(
           post: post,
-          onOpenRelated: { path.append($0) },
+          onOpenRelated: { path.appendPush($0) },
           onClose: { if !path.isEmpty { path.removeLast() } })
       }
     }

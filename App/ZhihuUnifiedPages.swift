@@ -51,7 +51,7 @@ struct ZhihuUnifiedTabView: View {
                   surface: mode == .recommend ? .home : .following,
                   scrollToken: model.scrollTokens[.home] ?? 0,
                   isActive: mode == feedMode
-                ) { post in model.paths[.home, default: []].append(post) }
+                ) { post in model.paths[.home, default: []].appendPush(post) }
                 .opacity(mode == feedMode ? 1 : 0)
                 .allowsHitTesting(mode == feedMode)
                 .accessibilityHidden(mode != feedMode)
@@ -72,7 +72,7 @@ struct ZhihuUnifiedTabView: View {
           .padding(.top, 52)
         case .search:
           ZhihuSearchUnifiedView(controller: controller) { post in
-            model.paths[.search, default: []].append(post)
+            model.paths[.search, default: []].appendPush(post)
           }
         case .mine:
           CachedHostedViewController(make: { ZhihuEntry.makeAccountViewController() })
@@ -81,11 +81,21 @@ struct ZhihuUnifiedTabView: View {
       }
       .background(Color(.systemBackground))
       .toolbar(.hidden, for: .navigationBar)
+      .overlay(alignment: .topTrailing) {
+        if !(model.paths[tab] ?? []).isEmpty {
+          PathFallbackCloseButton {
+            if !(model.paths[tab] ?? []).isEmpty {
+              model.paths[tab]?.removeLast()
+            }
+          }
+        }
+      }
       .navigationDestination(for: UnifiedPost.self) { post in
         UnifiedZhihuDetailView(post: post) { related in
-          model.paths[tab, default: []].append(related)
+          model.paths[tab, default: []].appendPush(related)
         }
         .toolbar(.hidden, for: .tabBar)
+        .id(post.pushID ?? post.id.key)
       }
     }
     .onAppear {
@@ -223,20 +233,17 @@ struct ZhihuFeedListView: View {
             .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
           }
           ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
-            Button { onOpen(item) } label: {
-              if surface == .hot {
-                HStack(alignment: .top, spacing: 10) {
-                  Text("\(index + 1)")
-                    .font(.title3.weight(.bold))
-                    .foregroundStyle(index < 3 ? .orange : .secondary)
-                    .frame(width: 28)
-                  UnifiedPostCard(post: item)
-                }
-              } else {
-                UnifiedPostCard(post: item)
+            if surface == .hot {
+              HStack(alignment: .top, spacing: 10) {
+                Text("\(index + 1)")
+                  .font(.title3.weight(.bold))
+                  .foregroundStyle(index < 3 ? .orange : .secondary)
+                  .frame(width: 28)
+                UnifiedPostCard(post: item, onOpen: { onOpen(item) })
               }
+            } else {
+              UnifiedPostCard(post: item, onOpen: { onOpen(item) })
             }
-            .buttonStyle(.plain)
             .onAppear {
               if item.id.key == model.items.last?.id.key {
                 Task { await model.loadMore() }
@@ -453,8 +460,7 @@ struct ZhihuSearchUnifiedView: View {
               .buttonStyle(.plain)
             }
             ForEach(results) { item in
-              Button { onOpen(item) } label: { UnifiedPostCard(post: item) }
-                .buttonStyle(.plain)
+              UnifiedPostCard(post: item, onOpen: { onOpen(item) })
                 .onAppear {
                   if item.id.key == results.last?.id.key, searchHasMore {
                     Task { await loadMoreSearch() }
@@ -588,13 +594,10 @@ struct UnifiedZhihuDetailView: View {
           if !related.isEmpty {
             Text("全部回答").font(.headline).padding(.top, 8)
             ForEach(related) { item in
-              Button { onOpenRelated(item) } label: {
-                UnifiedPostCard(
-                  post: item,
-                  onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .combined) },
-                  onMention: { authorRoute = .mention(platform: .zhihu, name: $0) })
-              }
-                .buttonStyle(.plain)
+              UnifiedPostCard(
+                post: item, onOpen: { onOpenRelated(item) },
+                onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .combined) },
+                onMention: { authorRoute = .mention(platform: .zhihu, name: $0) })
             }
           }
           commentsSection.id("comments")
@@ -972,12 +975,12 @@ struct ZhihuAggregateDetailCover: View {
   var body: some View {
     NavigationStack(path: $path) {
       UnifiedZhihuDetailView(post: post, onClose: onClose, showsCustomBack: true) { related in
-        path.append(related)
+        path.appendPush(related)
       }
       .edgeSwipeBack(enabled: path.isEmpty) { onClose() }
       .navigationDestination(for: UnifiedPost.self) { related in
         UnifiedZhihuDetailView(post: related) { next in
-          path.append(next)
+          path.appendPush(next)
         }
       }
     }

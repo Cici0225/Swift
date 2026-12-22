@@ -205,6 +205,15 @@ struct ThreadDetailView: View {
             // 见 unifiedToolbar）。非统一形态保持原导航栏。
             .navigationTitle(unifiedChrome ? "" : threadNavigationTitle)
             .navigationBarTitleDisplayMode(.inline)
+            // 阶段0一体胶囊：返回并入左胶囊，隐藏系统 back
+            // button；边缘返回由 tiebaEdgeSwipeBack 补（宿主
+            // onClose 形态外层壳层已有手势，此处只在内栈 push
+            // 形态启用，防双打）。
+            .navigationBarBackButtonHidden(unifiedChrome)
+            .tiebaEdgeSwipeBack(
+                enabled: unifiedChrome && onClose == nil
+                    && selectedSubpostPost == nil
+            ) { dismiss() }
             .toolbar(unifiedChrome ? .visible : .automatic, for: .navigationBar)
             .toolbarBackground(
                 unifiedChrome ? .hidden : .automatic, for: .navigationBar)
@@ -810,24 +819,8 @@ struct ThreadDetailView: View {
     /// 可 pop，补自绘关闭钮（外层边缘手势在壳层目的地独占）。
     @ToolbarContentBuilder
     private var unifiedToolbar: some ToolbarContent {
-        if onClose != nil {
-            ToolbarItem(placement: .topBarLeading) {
-                Button {
-                    onClose?()
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .frame(width: 40, height: 40)
-                        .glassEffect(.regular.interactive(), in: Circle())
-                        .contentShape(Circle())
-                }
-                .accessibilityLabel("返回")
-            }
-            .sharedBackgroundVisibility(.hidden)
-        }
         ToolbarItem(placement: .topBarLeading) {
-            unifiedAuthorCapsule
+            unifiedLeftCapsule
         }
         .sharedBackgroundVisibility(.hidden)
         ToolbarItem(placement: .topBarTrailing) {
@@ -841,51 +834,73 @@ struct ThreadDetailView: View {
         .sharedBackgroundVisibility(.hidden)
     }
 
-    private var unifiedAuthorCapsule: some View {
-        Button {
-            if let author = unifiedAuthor {
-                openUser(author)
-            }
-        } label: {
-            HStack(spacing: 8) {
-                AsyncImage(
-                    url: unifiedAuthor?.portraitURL ?? initialAuthorAvatarURL
-                ) { image in
-                    image.resizable().scaledToFill()
-                } placeholder: {
-                    Image(systemName: "person.crop.circle.fill")
-                        .foregroundStyle(.secondary)
+    /// 左一体胶囊（阶段0，与壳层 UnifiedDetailTopBar 同形态）：
+    /// chevron 返回+头像+昵称连体、中间留距，两区各自可点。
+    /// 返回动作：宿主 onClose 优先，否则内栈 dismiss/pop。
+    private var unifiedLeftCapsule: some View {
+        HStack(spacing: 14) {
+            Button {
+                if let onClose {
+                    onClose()
+                } else {
+                    dismiss()
                 }
-                .frame(width: 28, height: 28)
-                .clipShape(Circle())
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(
-                        unifiedAuthor?.displayNameResolved
-                            ?? initialAuthorName ?? "贴吧"
-                    )
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                    if let levelName = unifiedAuthor?.levelName,
-                       levelName.isEmpty == false {
-                        Text(levelName)
-                            .font(.caption2)
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 28, height: 40)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("返回")
+
+            Button {
+                if let author = unifiedAuthor {
+                    openUser(author)
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    AsyncImage(
+                        url: unifiedAuthor?.portraitURL ?? initialAuthorAvatarURL
+                    ) { image in
+                        image.resizable().scaledToFill()
+                    } placeholder: {
+                        Image(systemName: "person.crop.circle.fill")
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                    }
+                    .frame(width: 28, height: 28)
+                    .clipShape(Circle())
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(
+                            unifiedAuthor?.displayNameResolved
+                                ?? initialAuthorName ?? "贴吧"
+                        )
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        if let levelName = unifiedAuthor?.levelName,
+                           levelName.isEmpty == false {
+                            Text(levelName)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
                     }
                 }
+                .contentShape(Rectangle())
             }
-            .foregroundStyle(.primary)
-            .padding(.leading, 6)
-            .padding(.trailing, 14)
-            .frame(height: 40)
-            .frame(maxWidth: 170, alignment: .leading)
-            .glassEffect(.regular.interactive(), in: .capsule)
-            .contentShape(Capsule())
+            .buttonStyle(.plain)
+            .disabled(unifiedAuthor == nil)
+            .accessibilityLabel(
+                "\(unifiedAuthor?.displayNameResolved ?? initialAuthorName ?? "楼主")主页"
+            )
         }
-        .disabled(unifiedAuthor == nil)
-        .accessibilityLabel(
-            "\(unifiedAuthor?.displayNameResolved ?? initialAuthorName ?? "楼主")主页"
-        )
+        .foregroundStyle(.primary)
+        .padding(.leading, 10)
+        .padding(.trailing, 14)
+        .frame(height: 40)
+        .frame(maxWidth: 210, alignment: .leading)
+        .glassEffect(.regular.interactive(), in: .capsule)
     }
 
     @ViewBuilder
