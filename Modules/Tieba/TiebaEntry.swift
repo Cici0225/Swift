@@ -54,8 +54,10 @@ public final class TiebaShellController {
     public var onDetailVisibilityChanged: ((Bool) -> Void)?
 
     // 以下为模块内部状态，不属于壳层 API。
-    @ObservationIgnored var reselectHandler: (@MainActor () -> Void)?
-    @ObservationIgnored var openRouteHandler: (@MainActor (TiebaShellRoute) -> Void)?
+    // 路线 A 原生 TabView：每页签一个根 VC，各自注册 handler，
+    // 按 selected 分发，避免后创建的根覆盖先创建的。
+    @ObservationIgnored var reselectHandlers: [TiebaShellTab: @MainActor () -> Void] = [:]
+    @ObservationIgnored var openRouteHandlers: [TiebaShellTab: @MainActor (TiebaShellRoute) -> Void] = [:]
     /// 首页刷新令牌：reselect 在首页根部时递增，HomeView 据此滚回顶部并刷新。
     var homeRefreshToken = 0
     /// 搜索页签当前关键词与重建令牌（openSearch 时递增，强制以新词重建搜索页）。
@@ -66,7 +68,7 @@ public final class TiebaShellController {
 
     /// 再次点选当前页签：详情页时回到根部，根部时滚回顶部（首页同时刷新）。
     public func reselect() {
-        reselectHandler?()
+        reselectHandlers[selected]?()
     }
 
     /// 打开贴吧设置页（模态呈现，自带关闭按钮）。
@@ -98,8 +100,8 @@ public final class TiebaShellController {
     }
 
     private func enqueue(_ route: TiebaShellRoute) {
-        if let openRouteHandler {
-            openRouteHandler(route)
+        if let handler = openRouteHandlers[selected] ?? openRouteHandlers.values.first {
+            handler(route)
         } else {
             pendingRoutes.append(route)
         }
@@ -223,6 +225,16 @@ public enum TiebaEntry {
     @MainActor
     public static func makeRootViewController(controller: TiebaShellController) -> UIViewController {
         TiebaRootViewController(controller: controller, runtime: TiebaRuntime.shared)
+    }
+
+    /// 路线 A：原生 TabView 每页签一个固定页根 VC（只显示该页，
+    /// 导航栈/滚动保活由壳层缓存 VC 实例保证）。
+    @MainActor
+    public static func makeTabViewController(
+        tab: TiebaShellTab, controller: TiebaShellController
+    ) -> UIViewController {
+        TiebaRootViewController(
+            controller: controller, runtime: TiebaRuntime.shared, fixedTab: tab)
     }
 
     /// 当前贴吧账号摘要；未登录时 isLoggedIn 为 false、其余为 nil。
@@ -863,14 +875,25 @@ private struct TiebaRouteRootView: View {
 private final class TiebaRootViewController: UIViewController {
     private let controller: TiebaShellController
     private let runtime: TiebaRuntime
+    /// 非 nil 时只承载该页签（原生 TabView 每页签一根）。
+    private let fixedTab: TiebaShellTab?
     private var tabControllers: [TiebaShellTab: UIViewController] = [:]
     private var detailTimer: Timer?
     private var lastDetailVisibility: Bool?
 
-    init(controller: TiebaShellController, runtime: TiebaRuntime) {
+    init(
+        controller: TiebaShellController, runtime: TiebaRuntime,
+        fixedTab: TiebaShellTab? = nil
+    ) {
         self.controller = controller
         self.runtime = runtime
+        self.fixedTab = fixedTab
         super.init(nibName: nil, bundle: nil)
+    }
+
+    private var effectiveTab: TiebaShellTab { fixedTab ?? controller.selected }
+    private var isActiveRoot: Bool {
+        fixedTab == nil || fixedTab == controller.selected
     }
 
     @available(*, unavailable)
@@ -881,14 +904,17 @@ private final class TiebaRootViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
-        show(tab: controller.selected)
-        observeSelectedTab()
+        show(tab: effectiveTab)
+        if fixedTab == nil { observeSelectedTab() }
 
-        controller.reselectHandler = { [weak self] in
-            self?.handleReselect()
-        }
-        controller.openRouteHandler = { [weak self] route in
-            self?.present(route: route)
+        let tabs = fixedTab.map { [$0] } ?? TiebaShellTab.allCases
+        for tab in tabs {
+            controller.reselectHandlers[tab] = { [weak self] in
+                self?.handleReselect()
+            }
+            controller.openRouteHandlers[tab] = { [weak self] route in
+                self?.present(route: route)
+            }
         }
         runtime.presentNotice = { [weak self] title, message in
             self?.presentNotice(title: title, message: message)
@@ -898,10 +924,13 @@ private final class TiebaRootViewController: UIViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         startDetailMonitoring()
-        // 补发根视图就绪前排队的路由，并同步一次当前详情状态。
-        let pending = controller.pendingRoutes
-        controller.pendingRoutes = []
-        pending.forEach { present(route: $0) }
+        // 补发根视图就绪前排队的路由（只由当前激活根补发，
+        // 避免隐藏页签根抢先呈现），并同步一次当前详情状态。
+        if isActiveRoot {
+            let pending = controller.pendingRoutes
+            controller.pendingRoutes = []
+            pending.forEach { present(route: $0) }
+        }
         reportDetailVisibility(force: lastDetailVisibility == nil)
     }
 
@@ -997,14 +1026,14 @@ private final class TiebaRootViewController: UIViewController {
     // MARK: reselect
 
     private func handleReselect() {
-        guard let child = tabControllers[controller.selected] else { return }
+        guard let child = tabControllers[effectiveTab] else { return }
         let navigationControllers = Self.navigationControllers(in: child)
         let pushed = navigationControllers.filter { $0.viewControllers.count > 1 }
         if pushed.isEmpty == false {
             pushed.forEach { $0.popToRootViewController(animated: true) }
             return
         }
-        if controller.selected == .home {
+        if effectiveTab == .home {
             // HomeView 的 refreshToken 语义：根部时滚回顶部并刷新。
             controller.homeRefreshToken &+= 1
             return
@@ -1031,6 +1060,7 @@ private final class TiebaRootViewController: UIViewController {
     }
 
     private func reportDetailVisibility(force: Bool = false) {
+        guard isActiveRoot else { return }
         let visible = isDetailVisible
         guard force || visible != lastDetailVisibility else { return }
         lastDetailVisibility = visible
@@ -1046,7 +1076,7 @@ private final class TiebaRootViewController: UIViewController {
             }
             presenter = current.presentedViewController
         }
-        guard let child = tabControllers[controller.selected] else { return false }
+        guard let child = tabControllers[effectiveTab] else { return false }
         return Self.navigationControllers(in: child).contains {
             $0.viewControllers.count > 1
         }

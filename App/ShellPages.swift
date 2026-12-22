@@ -205,7 +205,6 @@ struct AggregateFeedView: View {
       .padding(.top, 64)
       .padding(.bottom, 96)
     }
-    .shellScrollCollapse()
     .background(Color(.systemBackground))
     .refreshable { await model.refresh() }
     .task { await model.loadIfNeeded() }
@@ -247,7 +246,6 @@ struct AggregateFollowingView: View {
       }
     }
     .safeAreaInset(edge: .top) { Color.clear.frame(height: 52) }
-    .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 84) }
   }
 
   private func row(_ platform: ShellPlatform, subtitle: String) -> some View {
@@ -304,7 +302,6 @@ struct AggregateSearchView: View {
       }
     }
     .safeAreaInset(edge: .top) { Color.clear.frame(height: 52) }
-    .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 84) }
     .task {
       async let weibo = try? WeiboEntry.hotSearchWords()
       async let tieba = try? TiebaEntry.hotThreadTitles()
@@ -359,7 +356,6 @@ struct TiebaSearchView: View {
       }
     }
     .safeAreaInset(edge: .top) { Color.clear.frame(height: 52) }
-    .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 84) }
     .task { hot = (try? await TiebaEntry.hotThreadTitles()) ?? [] }
   }
 
@@ -501,7 +497,6 @@ struct MyPageView: View {
       .padding(.top, 52)
       .background(Color(.systemBackground).opacity(0.85))
     }
-    .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 84) }
     .sheet(isPresented: $showingSettings) {
       UnifiedSettingsView(
         accounts: accounts,

@@ -9,30 +9,39 @@ import ZhihuModule
 @MainActor
 @Observable
 final class ZhihuUnifiedModel {
-  var path: [UnifiedPost] = []
-  var scrollToken = 0
+  /// 路线 A 原生 TabView：每页签独立导航栈。
+  var paths: [ShellTab: [UnifiedPost]] = [:]
+  var scrollTokens: [ShellTab: Int] = [:]
 
-  func reselect() {
-    if path.isEmpty {
-      scrollToken += 1
+  func pathBinding(_ tab: ShellTab) -> Binding<[UnifiedPost]> {
+    Binding(get: { self.paths[tab] ?? [] }, set: { self.paths[tab] = $0 })
+  }
+
+  func reselect(tab: ShellTab) {
+    if (paths[tab] ?? []).isEmpty {
+      scrollTokens[tab, default: 0] += 1
     } else {
-      path.removeAll()
+      paths[tab] = []
     }
   }
 }
 
-struct ZhihuUnifiedRootView: View {
+/// 知乎每页签根（原生 TabView 的一个页签内容）。
+struct ZhihuUnifiedTabView: View {
   let controller: ZhihuShellController
-  @State private var model = ZhihuUnifiedModel()
+  let model: ZhihuUnifiedModel
+  let tab: ShellTab
+  /// 当前平台+页签是否激活（隐藏变体不报详情状态）。
+  var isActive = true
 
   var body: some View {
-    NavigationStack(path: $model.path) {
+    NavigationStack(path: model.pathBinding(tab)) {
       Group {
-        switch controller.selected {
+        switch tab {
         case .home:
-          ZhihuFeedListView(surface: .home, scrollToken: model.scrollToken) { post in
-            model.path.append(post)
-          }
+          ZhihuFeedListView(
+            surface: .home, scrollToken: model.scrollTokens[.home] ?? 0
+          ) { post in model.paths[.home, default: []].append(post) }
         case .following:
           ContentUnavailableView {
             Label("消息", systemImage: "bell.slash")
@@ -41,31 +50,36 @@ struct ZhihuUnifiedRootView: View {
           }
           .frame(maxWidth: .infinity, maxHeight: .infinity)
           .padding(.top, 52)
-          .padding(.bottom, 84)
         case .search:
           ZhihuSearchUnifiedView(controller: controller) { post in
-            model.path.append(post)
+            model.paths[.search, default: []].append(post)
           }
-        case .account:
+        case .mine:
           CachedHostedViewController(make: { ZhihuEntry.makeAccountViewController() })
             .padding(.top, 52)
-            .padding(.bottom, 84)
         }
       }
       .background(Color(.systemBackground))
       .toolbar(.hidden, for: .navigationBar)
       .navigationDestination(for: UnifiedPost.self) { post in
         UnifiedZhihuDetailView(post: post) { related in
-          model.path.append(related)
+          model.paths[tab, default: []].append(related)
         }
+        .toolbar(.hidden, for: .tabBar)
       }
     }
     .onAppear {
-      controller.reselectHandler = { [model] in model.reselect() }
-      controller.onDetailVisibilityChanged?(!model.path.isEmpty)
+      if isActive {
+        controller.onDetailVisibilityChanged?(!(model.paths[tab] ?? []).isEmpty)
+      }
     }
-    .onChange(of: model.path) { _, path in
-      controller.onDetailVisibilityChanged?(!path.isEmpty)
+    .onChange(of: model.paths[tab] ?? []) { _, path in
+      if isActive { controller.onDetailVisibilityChanged?(!path.isEmpty) }
+    }
+    .onChange(of: isActive) { _, active in
+      if active {
+        controller.onDetailVisibilityChanged?(!(model.paths[tab] ?? []).isEmpty)
+      }
     }
   }
 }
@@ -199,8 +213,7 @@ struct ZhihuFeedListView: View {
         .padding(.top, topPadding)
         .padding(.bottom, 96)
       }
-      .shellScrollCollapse()
-      .refreshable { await model.refresh() }
+            .refreshable { await model.refresh() }
       .task { await model.loadIfNeeded() }
       .onChange(of: scrollToken) { _, _ in
         withAnimation { proxy.scrollTo("zhihu-feed-top", anchor: .top) }

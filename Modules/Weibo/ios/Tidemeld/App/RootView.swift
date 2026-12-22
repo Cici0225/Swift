@@ -2,6 +2,9 @@ import SwiftUI
 
 /// The home tabs, covered as a whole by pages in the outer navigation stack.
 struct RootView: View {
+    /// 路线 A 原生 TabView：非 nil 时只承载该页签。
+    var fixedTab: AppTab?
+    var tabShell: WeiboTabShellController?
     @Environment(AppGraph.self) private var graph
     /// The device's text size, which the text size setting moves from.
     @Environment(\.dynamicTypeSize) private var systemTypeSize
@@ -17,7 +20,7 @@ struct RootView: View {
                 TermsPage { graph.settings.update { $0.acceptedTermsVersion = ContentTerms.version } }
             }
             // 条款页阶段壳栏不显示。
-            .onAppear { WeiboEntry.notifyChromeVisibility(false) }
+            .onAppear { if isActiveRoot { WeiboEntry.notifyChromeVisibility(false) } }
             .tint(AppTheme.accent)
             .preferredColorScheme(graph.settings.settings.themeMode.colorScheme)
         } else {
@@ -25,11 +28,18 @@ struct RootView: View {
         }
     }
 
+    private var isActiveRoot: Bool {
+        guard let fixedTab, let tabShell else { return true }
+        return tabShell.activeTabName == fixedTab.shellName
+    }
+
     private var acceptedContent: some View {
         let settings = graph.settings.settings
-        return AppNavigation { HomeTabs() }
-            .overlay { ToastHost() }
-            .modifier(Presentations(media: media))
+        return AppNavigation(tab: fixedTab ?? graph.router.tab) {
+            HomeTabs(fixedTab: fixedTab)
+        }
+            .overlay { if isActiveRoot { ToastHost() } }
+            .modifier(Presentations(media: media, enabled: isActiveRoot))
             .environment(graph.toasts)
             .environment(\.mediaNamespace, media)
             .environment(\.imageTransitionSources, imageSources)
@@ -57,11 +67,14 @@ struct RootView: View {
             // 壳栏可见性：当前页签栈为空（在根页）才显示，详情 push 时隐藏。
             // onAppear 补初始值（也是壳切回本平台时的再同步）。
             .onAppear {
-                WeiboEntry.notifyChromeVisibility(chromeVisible)
+                if isActiveRoot { WeiboEntry.notifyChromeVisibility(chromeVisible) }
                 WeiboEntry.notifyUnread(graph.unread.state.total)
             }
             .onChange(of: chromeVisible) { _, visible in
-                WeiboEntry.notifyChromeVisibility(visible)
+                if isActiveRoot { WeiboEntry.notifyChromeVisibility(visible) }
+            }
+            .onChange(of: isActiveRoot) { _, active in
+                if active { WeiboEntry.notifyChromeVisibility(chromeVisible) }
             }
             .onChange(of: graph.unread.state.total) { _, unread in
                 WeiboEntry.notifyUnread(unread)
@@ -69,7 +82,7 @@ struct RootView: View {
     }
 
     private var chromeVisible: Bool {
-        (graph.router.paths[graph.router.tab] ?? []).isEmpty
+        (graph.router.paths[fixedTab ?? graph.router.tab] ?? []).isEmpty
     }
 }
 
@@ -80,26 +93,29 @@ struct RootView: View {
 /// 底栏，真机出现双底栏。改保活 ZStack：页签首次打开才创建，之后只
 /// 显隐，导航栈与滚动位置保留；页签切换由壳底栏经 router.tab 驱动。
 private struct HomeTabs: View {
+    var fixedTab: AppTab?
     @Environment(AppGraph.self) private var graph
     @State private var searching = false
     @State private var noticeKind: NoticeKind = .comments
     @State private var width: CGFloat = 0
     @State private var visited: Set<AppTab> = [.home]
 
+    private var effectiveTab: AppTab { fixedTab ?? graph.router.tab }
+
     var body: some View {
         ZStack {
-            ForEach(AppTab.allCases, id: \.self) { tab in
+            ForEach(fixedTab.map { [$0] } ?? AppTab.allCases, id: \.self) { tab in
                 if visited.contains(tab), tab != .notifications || graph.session.state.uid != nil {
                     TabRoot(tab: tab) { page(tab) }
-                        .opacity(graph.router.tab == tab ? 1 : 0)
-                        .allowsHitTesting(graph.router.tab == tab)
-                        .accessibilityHidden(graph.router.tab != tab)
-                        .zIndex(graph.router.tab == tab ? 1 : 0)
+                        .opacity(effectiveTab == tab ? 1 : 0)
+                        .allowsHitTesting(effectiveTab == tab)
+                        .accessibilityHidden(effectiveTab != tab)
+                        .zIndex(effectiveTab == tab ? 1 : 0)
                 }
             }
         }
         .onChange(of: graph.router.tab) { _, tab in visited.insert(tab) }
-        .onAppear { visited.insert(graph.router.tab) }
+        .onAppear { visited.insert(effectiveTab) }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { homeToolbar }
@@ -121,7 +137,7 @@ private struct HomeTabs: View {
     }
 
     private var title: String {
-        switch graph.router.tab {
+        switch effectiveTab {
         case .home: ""
         case .search: "搜索"
         case .notifications: "通知"
@@ -130,8 +146,8 @@ private struct HomeTabs: View {
     }
 
     @ToolbarContentBuilder private var homeToolbar: some ToolbarContent {
-        if graph.router.tab == .home { TimelineToolbar() }
-        if graph.router.tab == .search, graph.session.account != nil {
+        if effectiveTab == .home { TimelineToolbar() }
+        if effectiveTab == .search, graph.session.account != nil {
             ToolbarItem(placement: .primaryAction) {
                 Button(searching ? "取消搜索" : "搜索微博", systemImage: searching ? "xmark" : "magnifyingglass") {
                     searching.toggle()
@@ -139,7 +155,7 @@ private struct HomeTabs: View {
                 .labelStyle(.iconOnly)
             }
         }
-        if graph.router.tab == .notifications, graph.session.account != nil {
+        if effectiveTab == .notifications, graph.session.account != nil {
             ToolbarItem(placement: .principal) {
                 NotificationKindBar(kind: $noticeKind).frame(width: min(max(width - 32, 0), 400))
             }
@@ -152,22 +168,24 @@ private struct HomeTabs: View {
 /// 壳层聚合详情宿主（ShellBridge）复用同一套呈现，故非 private。
 struct Presentations: ViewModifier {
     let media: Namespace.ID
+    /// 路线 A 多页签根并存时，只有激活根呈现，避免隐藏页签抢 sheet。
+    var enabled = true
     @Environment(AppGraph.self) private var graph
 
     func body(content: Content) -> some View {
         @Bindable var router = graph.router
         let context = router.presentationAccount.flatMap { graph.forAccount($0) } ?? graph
         content
-            .sheet(isPresented: $router.showingLogin) { LoginFlowPage() }
-            .sheet(isPresented: $router.showingCompose) { ComposePage().environment(context) }
-            .sheet(item: $router.repost) { RepostSheet(request: $0).environment(context) }
-            .sheet(item: $router.commentComposer) { CommentComposer(request: $0).environment(context) }
-            .sheet(item: $router.web, onDismiss: {}) { WebSheet(request: $0).environment(context) }
-            .fullScreenCover(item: $router.viewer) { request in
+            .sheet(isPresented: gated($router.showingLogin)) { LoginFlowPage() }
+            .sheet(isPresented: gated($router.showingCompose)) { ComposePage().environment(context) }
+            .sheet(item: gated($router.repost)) { RepostSheet(request: $0).environment(context) }
+            .sheet(item: gated($router.commentComposer)) { CommentComposer(request: $0).environment(context) }
+            .sheet(item: gated($router.web), onDismiss: {}) { WebSheet(request: $0).environment(context) }
+            .fullScreenCover(item: gated($router.viewer)) { request in
                 ImageViewer(request: request).environment(context)
                     .modifier(ZoomTransition(sourceID: request.sourceID, namespace: media))
             }
-            .fullScreenCover(item: $router.video) { VideoPlayerPage(request: $0).environment(context) }
+            .fullScreenCover(item: gated($router.video)) { VideoPlayerPage(request: $0).environment(context) }
             .confirmationDialog(
                 "确定删除这条微博吗？", isPresented: deleting, titleVisibility: .visible,
                 presenting: router.deletion
@@ -176,26 +194,52 @@ struct Presentations: ViewModifier {
             }
     }
 
+    private func gated(_ binding: Binding<Bool>) -> Binding<Bool> {
+        Binding(
+            get: { enabled && binding.wrappedValue },
+            set: { binding.wrappedValue = $0 })
+    }
+
+    private func gated<T>(_ binding: Binding<T?>) -> Binding<T?> {
+        Binding(
+            get: { enabled ? binding.wrappedValue : nil },
+            set: { binding.wrappedValue = $0 })
+    }
+
     private var deleting: Binding<Bool> {
-        Binding(get: { graph.router.deletion != nil }, set: { if !$0 { graph.router.deletion = nil } })
+        Binding(
+            get: { enabled && graph.router.deletion != nil },
+            set: { if !$0 { graph.router.deletion = nil } })
     }
 }
 
 /// Pushes every secondary page over the entire home, including its tab bar.
 /// The system owns both the push transition and interactive back navigation.
 struct AppNavigation<Root: View>: View {
+    var tab: AppTab
     @ViewBuilder let root: () -> Root
     @Environment(AppGraph.self) private var graph
 
     var body: some View {
-        NavigationStack(path: graph.router.path(graph.router.tab)) {
+        NavigationStack(path: graph.router.path(tab)) {
             root()
                 .navigationDestination(for: Route.self) { route in
                     RouteView(route: route)
                         .environment(
-                            \.isCurrentNavigationPage, graph.router.paths[graph.router.tab]?.last == route
+                            \.isCurrentNavigationPage, graph.router.paths[tab]?.last == route
                         )
                 }
+        }
+    }
+}
+
+extension AppTab {
+    var shellName: String {
+        switch self {
+        case .home: "home"
+        case .search: "search"
+        case .notifications: "notifications"
+        case .settings: "settings"
         }
     }
 }
@@ -208,7 +252,7 @@ private struct TabRoot<Root: View>: View {
 
     var body: some View {
         root().environment(
-            \.isCurrentNavigationPage, graph.router.tab == tab && graph.router.paths[tab, default: []].isEmpty
+            \.isCurrentNavigationPage, graph.router.paths[tab, default: []].isEmpty
         )
     }
 }

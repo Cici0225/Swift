@@ -11,45 +11,63 @@ import WeiboModule
 @MainActor
 @Observable
 final class WeiboUnifiedModel {
-  var path: [UnifiedPost] = []
-  var scrollToken = 0
+  /// 路线 A 原生 TabView：每页签独立导航栈；登录/发布 sheet
+  /// 由壳层统一呈现（避免多页签根重复呈现）。
+  var paths: [ShellTab: [UnifiedPost]] = [:]
+  var scrollTokens: [ShellTab: Int] = [:]
   var showingLogin = false
   var showingCompose = false
 
-  func reselect() {
-    if path.isEmpty {
-      scrollToken += 1
+  func pathBinding(_ tab: ShellTab) -> Binding<[UnifiedPost]> {
+    Binding(get: { self.paths[tab] ?? [] }, set: { self.paths[tab] = $0 })
+  }
+
+  func reselect(tab: ShellTab) {
+    if (paths[tab] ?? []).isEmpty {
+      scrollTokens[tab, default: 0] += 1
     } else {
-      path.removeAll()
+      paths[tab] = []
+    }
+  }
+
+  /// 右上 + 发微博：壳层经此唤起（未登录改登录）。
+  func requestCompose() {
+    if WeiboEntry.isWeiboLoggedIn {
+      showingCompose = true
+    } else {
+      showingLogin = true
     }
   }
 }
 
-struct WeiboUnifiedRootView: View {
+/// 微博每页签根（原生 TabView 的一个页签内容）。
+struct WeiboUnifiedTabView: View {
   let controller: WeiboShellController
-  @State private var model = WeiboUnifiedModel()
+  let model: WeiboUnifiedModel
+  let tab: ShellTab
+  /// 当前平台+页签是否激活（隐藏变体不报详情状态）。
+  var isActive = true
 
   var body: some View {
-    NavigationStack(path: $model.path) {
+    NavigationStack(path: model.pathBinding(tab)) {
       Group {
-        switch controller.selected {
+        switch tab {
         case .home:
-          WeiboFeedListView(scrollToken: model.scrollToken) { post in
-            model.path.append(post)
+          WeiboFeedListView(scrollToken: model.scrollTokens[.home] ?? 0) { post in
+            model.paths[.home, default: []].append(post)
           }
         case .following:
           WeiboNoticesView(onLogin: { model.showingLogin = true }) { post in
-            model.path.append(post)
+            model.paths[.following, default: []].append(post)
           }
         case .search:
           WeiboSearchUnifiedView(controller: controller) { post in
-            model.path.append(post)
+            model.paths[.search, default: []].append(post)
           }
-        case .account:
+        case .mine:
           if WeiboEntry.isWeiboLoggedIn {
             CachedHostedViewController(make: { WeiboEntry.makeAccountsViewController() })
               .padding(.top, 52)
-              .padding(.bottom, 84)
           } else {
             ContentUnavailableView {
               Label("未登录微博", systemImage: "person.crop.circle.badge.questionmark")
@@ -61,7 +79,6 @@ struct WeiboUnifiedRootView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.top, 52)
-            .padding(.bottom, 84)
           }
         }
       }
@@ -69,37 +86,24 @@ struct WeiboUnifiedRootView: View {
       .toolbar(.hidden, for: .navigationBar)
       .navigationDestination(for: UnifiedPost.self) { post in
         UnifiedWeiboDetailView(post: post) { related in
-          model.path.append(related)
+          model.paths[tab, default: []].append(related)
         }
+        .toolbar(.hidden, for: .tabBar)
       }
     }
     .onAppear {
-      controller.reselectHandler = { [model] in model.reselect() }
-      controller.onDetailVisibilityChanged?(!model.path.isEmpty)
+      if isActive {
+        controller.onDetailVisibilityChanged?(!(model.paths[tab] ?? []).isEmpty)
+      }
       WeiboEntry.refreshUnread()
     }
-    .onChange(of: model.path) { _, path in
-      controller.onDetailVisibilityChanged?(!path.isEmpty)
+    .onChange(of: model.paths[tab] ?? []) { _, path in
+      if isActive { controller.onDetailVisibilityChanged?(!path.isEmpty) }
     }
-    .onChange(of: controller.composeRequest) { _, _ in
-      requestCompose()
-    }
-    .sheet(isPresented: $model.showingLogin) {
-      CachedHostedViewController(make: { WeiboEntry.makeLoginViewController(feed: "weibo") })
-        .ignoresSafeArea()
-    }
-    .sheet(isPresented: $model.showingCompose) {
-      CachedHostedViewController(make: { WeiboEntry.makeComposeViewController() })
-        .ignoresSafeArea()
-    }
-  }
-
-  /// 右上 + 发微博：壳层经此唤起（未登录改登录）。
-  func requestCompose() {
-    if WeiboEntry.isWeiboLoggedIn {
-      model.showingCompose = true
-    } else {
-      model.showingLogin = true
+    .onChange(of: isActive) { _, active in
+      if active {
+        controller.onDetailVisibilityChanged?(!(model.paths[tab] ?? []).isEmpty)
+      }
     }
   }
 }
@@ -200,8 +204,7 @@ struct WeiboFeedListView: View {
         .padding(.top, 64)
         .padding(.bottom, 96)
       }
-      .shellScrollCollapse()
-      .refreshable {
+            .refreshable {
         await model.refresh()
         WeiboEntry.refreshUnread()
       }
@@ -330,8 +333,7 @@ struct WeiboSearchUnifiedView: View {
       .padding(.horizontal, 16)
       .padding(.bottom, 96)
     }
-    .shellScrollCollapse()
-    .refreshable { await loadHot() }
+        .refreshable { await loadHot() }
   }
 
   private var searchContent: some View {
@@ -416,8 +418,7 @@ struct WeiboSearchUnifiedView: View {
         .padding(.horizontal, 16)
         .padding(.bottom, 96)
       }
-      .shellScrollCollapse()
-    }
+          }
   }
 
   private func search(_ raw: String) {
@@ -531,8 +532,7 @@ struct WeiboNoticesView: View {
           .padding(.horizontal, 16)
           .padding(.bottom, 96)
         }
-        .shellScrollCollapse()
-        .refreshable { await load(reset: true) }
+                .refreshable { await load(reset: true) }
       }
     }
     .task(id: kind) {
