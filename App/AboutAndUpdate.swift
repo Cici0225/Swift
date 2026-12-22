@@ -325,7 +325,11 @@ enum UpstreamCatalog {
         licenseName: "GPL-3.0",
         licenseURL: URL(
           string: "https://github.com/leonfox28/tidemeld/blob/main/LICENSE")!,
-        licenseText: { WeiboEntry.aboutTexts().license }),
+        // 与 WeiboEntry.aboutTexts().license 同一份随包文件
+        // （主包根 LICENSE）；直接读文件避开 @MainActor 隔离。
+        licenseText: {
+          bundledText(bundleIdentifier: nil, resource: "LICENSE", ext: nil)
+        }),
       UpstreamProject(
         id: "swift-protobuf",
         name: "SwiftProtobuf 1.38.1",
