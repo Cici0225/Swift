@@ -99,6 +99,15 @@ public final class TiebaShellController {
         enqueue(.thread(id: id))
     }
 
+    /// 打开指定帖子详情并带宿主已知的作者/吧名（统一 chrome 占位）。
+    public func openThread(
+        id: Int64, authorName: String?, authorAvatarURL: URL?, forumName: String?
+    ) {
+        enqueue(.thread(
+            id: id, authorName: authorName,
+            authorAvatarURL: authorAvatarURL, forumName: forumName))
+    }
+
     private func enqueue(_ route: TiebaShellRoute) {
         if let handler = openRouteHandlers[selected] ?? openRouteHandlers.values.first {
             handler(route)
@@ -112,7 +121,11 @@ public final class TiebaShellController {
 enum TiebaShellRoute: Equatable {
     case settings
     case forum(name: String, id: Int64)
-    case thread(id: Int64)
+    /// authorName/authorAvatarURL/forumName 为宿主已知信息，
+    /// 供统一详情 chrome 加载前占位（加载后以接口为准）。
+    case thread(
+        id: Int64, authorName: String? = nil,
+        authorAvatarURL: URL? = nil, forumName: String? = nil)
 }
 
 // MARK: - 壳层 DTO
@@ -894,8 +907,13 @@ private struct TiebaRouteRootView: View {
         NavigationStack {
             content
                 .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("关闭", action: onClose)
+                    // 帖子详情自带统一 chrome 左胶囊返回（onClose），
+                    // 不再叠系统关闭按钮；设置/进吧保留关闭。
+                    if case .thread = route {
+                    } else {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("关闭", action: onClose)
+                        }
                     }
                 }
         }
@@ -919,8 +937,13 @@ private struct TiebaRouteRootView: View {
                     threadCount: 0
                 )
             )
-        case let .thread(id):
-            ThreadDetailView(account: runtime.account, threadID: id)
+        case let .thread(id, authorName, authorAvatarURL, forumName):
+            ThreadDetailView(
+                account: runtime.account, threadID: id,
+                unifiedChrome: true, onClose: onClose,
+                initialAuthorName: authorName,
+                initialAuthorAvatarURL: authorAvatarURL,
+                initialForumName: forumName)
         }
     }
 }
@@ -1171,11 +1194,15 @@ extension TiebaEntry {
     /// 原位置；帖内进吧/进用户走同一栈的 navigationDestination。
     @MainActor
     public static func makeThreadDetailViewController(
-        id: Int64, onClose: @escaping @MainActor () -> Void
+        id: Int64, onClose: @escaping @MainActor () -> Void,
+        authorName: String? = nil, authorAvatarURL: URL? = nil,
+        forumName: String? = nil
     ) -> UIViewController {
         let runtime = TiebaRuntime.shared
         let root = TiebaRouteRootView(
-            route: .thread(id: id),
+            route: .thread(
+                id: id, authorName: authorName,
+                authorAvatarURL: authorAvatarURL, forumName: forumName),
             runtime: runtime,
             readingPreferencesStore: runtime.readingPreferencesStore,
             onClose: onClose)

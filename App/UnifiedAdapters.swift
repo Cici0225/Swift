@@ -103,6 +103,7 @@ struct ZhihuUnifiedAdapter: UnifiedPlatformAdapter {
     UnifiedPost(
       id: UnifiedPostID(platform: .zhihu, rawID: item.id),
       author: UnifiedAuthor(
+        id: item.authorProfileKey ?? item.authorID,
         name: item.authorName, handle: item.authorHeadline,
         avatarURL: item.avatarURL, badgeText: item.authorBadgeText),
       createdAt: item.date,
@@ -233,6 +234,7 @@ extension ZhihuUnifiedAdapter {
     var post = UnifiedPost(
       id: UnifiedPostID(platform: .zhihu, rawID: item.id),
       author: UnifiedAuthor(
+        id: item.authorProfileKey ?? item.authorID,
         name: item.authorName, handle: item.authorHeadline,
         avatarURL: item.avatarURL, badgeText: item.authorBadgeText),
       createdAt: item.date,
@@ -266,6 +268,7 @@ extension ZhihuUnifiedAdapter {
     UnifiedComment(
       id: UnifiedPostID(platform: .zhihu, rawID: item.id),
       author: UnifiedAuthor(
+        id: item.authorProfileKey ?? item.authorID,
         name: item.authorName,
         handle: item.authorTag,
         avatarURL: item.avatarURL),
@@ -394,4 +397,122 @@ extension WeiboUnifiedAdapter {
 
 extension String {
   fileprivate var nilIfEmpty: String? { isEmpty ? nil : self }
+}
+
+// MARK: - 作者主页适配（第二包 C 组）
+
+extension WeiboUnifiedAdapter {
+  /// 作者主页首屏：资料 + 帖子第一页（by uid 或 by screenName）。
+  func authorPage(uid: String?, screenName: String?, cursor: String?)
+    async throws -> (profile: UnifiedAuthorProfile, page: UnifiedPage)
+  {
+    let result = try await WeiboEntry.authorPage(
+      uid: uid, screenName: screenName, cursor: cursor)
+    let dto = result.profile
+    let profile = UnifiedAuthorProfile(
+      author: UnifiedAuthor(
+        id: dto.id, name: dto.name, avatarURL: dto.avatarURL,
+        isVerified: dto.verified, badgeText: dto.verifiedReason),
+      description: dto.description, location: dto.location,
+      coverURL: dto.coverURL, followersCount: dto.followersCount,
+      followingCount: dto.friendsCount, postsCount: dto.statusesCount,
+      isFollowing: dto.following, followsMe: dto.followsMe)
+    return (
+      profile,
+      UnifiedPage(
+        items: result.items.map(Self.post(from:)),
+        nextCursor: result.nextCursor, hasMore: result.hasMore))
+  }
+
+  func authorPostsPage(uid: String, cursor: String?) async throws -> UnifiedPage {
+    let page = try await WeiboEntry.authorPostsPage(uid: uid, cursor: cursor)
+    return UnifiedPage(
+      items: page.items.map(Self.post(from:)),
+      nextCursor: page.nextCursor, hasMore: page.hasMore)
+  }
+
+  /// 发评论 / 回复评论（用户点击触发），返回新评论（接口未回显时 nil）。
+  func postComment(statusID: String, text: String, replyToCommentID: String?)
+    async throws -> UnifiedComment?
+  {
+    let created = try await WeiboEntry.postComment(
+      statusID: statusID, text: text, replyToCommentID: replyToCommentID)
+    return created.map(Self.comment(from:))
+  }
+}
+
+extension ZhihuUnifiedAdapter {
+  func authorProfile(profileKey: String) async throws -> UnifiedAuthorProfile {
+    let dto = try await ZhihuEntry.authorProfile(profileKey: profileKey)
+    return UnifiedAuthorProfile(
+      author: UnifiedAuthor(
+        id: dto.profileKey, name: dto.name,
+        handle: dto.headline.isEmpty ? nil : dto.headline,
+        avatarURL: dto.avatarURL),
+      description: dto.description.isEmpty ? nil : dto.description,
+      coverURL: dto.coverURL, followersCount: dto.followerCount,
+      followingCount: dto.followingCount, answersCount: dto.answerCount,
+      articlesCount: dto.articleCount, voteupCount: dto.voteupCount,
+      isFollowing: dto.isFollowing)
+  }
+
+  func authorContentPage(profileKey: String, articles: Bool, cursor: String?)
+    async throws -> UnifiedPage
+  {
+    let page = try await ZhihuEntry.authorContentPage(
+      profileKey: profileKey, kind: articles ? .articles : .answers, cursor: cursor)
+    return UnifiedPage(
+      items: page.items.map(Self.post(from:)),
+      nextCursor: page.nextCursor, hasMore: page.hasMore)
+  }
+}
+
+// MARK: - 本地收藏夹（微博 / X 无收藏真接口）
+
+/// 微博模块/API 无 favorites create/destroy、X 无 bookmark 接口
+/// （第二包 C 组核查），收藏走本地持久化：UserDefaults 存
+/// UnifiedPost 快照（Codable），按 platform:rawID 索引。
+/// UI 必须标注「本地收藏」，不冒充平台收藏；知乎/贴吧走真接口不用此店。
+enum LocalCollectionStore {
+  private static let key = "shell.localCollections.v1"
+
+  static func isCollected(_ post: UnifiedPost) -> Bool {
+    load()[post.id.key] != nil
+  }
+
+  /// 切换收藏，返回切换后的状态。存快照而非仅 id，
+  /// 后续本地收藏夹列表可直接渲染卡片。
+  @discardableResult
+  static func toggle(_ post: UnifiedPost) -> Bool {
+    var all = load()
+    if all[post.id.key] != nil {
+      all.removeValue(forKey: post.id.key)
+      save(all)
+      return false
+    }
+    all[post.id.key] = post
+    save(all)
+    return true
+  }
+
+  static func all() -> [UnifiedPost] {
+    load().values.sorted {
+      ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast)
+    }
+  }
+
+  private static func load() -> [String: UnifiedPost] {
+    guard let data = UserDefaults.standard.data(forKey: key),
+      let decoded = try? JSONDecoder().decode([String: UnifiedPost].self, from: data)
+    else { return [:] }
+    return decoded
+  }
+
+  private static func save(_ all: [String: UnifiedPost]) {
+    if all.isEmpty {
+      UserDefaults.standard.removeObject(forKey: key)
+    } else if let data = try? JSONEncoder().encode(all) {
+      UserDefaults.standard.set(data, forKey: key)
+    }
+  }
 }

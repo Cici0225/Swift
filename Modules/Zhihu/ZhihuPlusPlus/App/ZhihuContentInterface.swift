@@ -94,7 +94,7 @@ extension ZhihuEntry {
         }
         let hasMore = !loader.isEnd
         return ZhihuAggregatePage(
-            items: visibleItems.map(aggregateItem(from:)),
+            items: visibleItems.map(enrichedItem(from:)),
             nextCursor: hasMore ? String(loader.items.count) : nil,
             hasMore: hasMore)
     }
@@ -129,7 +129,7 @@ extension ZhihuEntry {
             switch result {
             case .content(let item):
                 aggregateItemsByID[item.id] = item
-                items.append(aggregateItem(from: item))
+                items.append(enrichedItem(from: item))
             case .people(let author):
                 people.append(ZhihuPersonSummary(
                     id: author.id, name: author.name, headline: author.headline,
@@ -155,7 +155,7 @@ extension ZhihuEntry {
         case .answer, .article:
             let detail = try await ZhihuAPI.contentDetail(kind: kind, id: rawID)
             ReadingHistory.shared.record(detail)
-            return ZhihuDetailItem(
+            var item = ZhihuDetailItem(
                 id: id, kindLabel: kind.label, title: detail.title,
                 bodyText: bodyText(fromHTML: detail.html),
                 imageURLs: imageURLs(fromHTML: detail.html, cover: detail.titleImage),
@@ -172,9 +172,15 @@ extension ZhihuEntry {
                 isLoggedIn: AccountStore.shared.isLoggedIn,
                 shareURL: detail.shareURL, relatedItems: [],
                 isFavorited: detail.isFavorited == true, favoriteCount: detail.favoriteCount)
+            item.authorID = detail.author?.id ?? ""
+            item.authorProfileKey = detail.author?.profileKey
+            // 回答右胶囊是问题标题（非话题）：带 questionID 点进问题详情，
+            // topics 保持空——详情接口未返回所属问题的话题，不冒充。
+            item.questionID = detail.questionID
+            return item
         case .pin:
             let pin = try await ZhihuAPI.pin(rawID)
-            return ZhihuDetailItem(
+            var item = ZhihuDetailItem(
                 id: id, kindLabel: kind.label, title: "",
                 bodyText: bodyText(fromHTML: pin.html),
                 imageURLs: imageURLs(fromHTML: pin.html, cover: nil),
@@ -190,6 +196,9 @@ extension ZhihuEntry {
                 isLoggedIn: AccountStore.shared.isLoggedIn,
                 shareURL: URL(string: "https://www.zhihu.com/pin/\(rawID)"),
                 relatedItems: [])
+            item.authorID = pin.author?.id ?? ""
+            item.authorProfileKey = pin.author?.profileKey
+            return item
         case .question:
             let question = try await ZhihuAPI.question(rawID)
             // 问题详情下方带回答列表（第一页），点开走统一详情。
@@ -202,10 +211,10 @@ extension ZhihuEntry {
                     options: .init(quality: false))
                 for item in answers where item.filterReason == nil {
                     aggregateItemsByID[item.id] = item
-                    related.append(aggregateItem(from: item))
+                    related.append(enrichedItem(from: item))
                 }
             }
-            return ZhihuDetailItem(
+            var item = ZhihuDetailItem(
                 id: id, kindLabel: kind.label, title: question.title,
                 bodyText: bodyText(fromHTML: question.detailHTML),
                 imageURLs: imageURLs(fromHTML: question.detailHTML, cover: nil),
@@ -219,9 +228,83 @@ extension ZhihuEntry {
                 voteState: 0, isLoggedIn: AccountStore.shared.isLoggedIn,
                 shareURL: URL(string: "https://www.zhihu.com/question/\(rawID)"),
                 relatedItems: related)
+            item.authorID = question.author?.id ?? ""
+            item.authorProfileKey = question.author?.profileKey
+            // 真话题来源：问题详情 topics 字段（questionInclude 含 topics）。
+            item.topics = question.topics
+            return item
         default:
             throw ZhihuError(message: "暂不支持打开该知乎内容")
         }
+    }
+
+    // MARK: 作者主页（第二包 C 组：people / memberContent 真接入）
+
+    /// 作者资料。profileKey 为 url_token（或 member id），
+    /// 来自详情/评论 DTO 的 authorProfileKey 或搜索 people 结果。
+    public static func authorProfile(profileKey: String) async throws -> ZhihuAuthorDTO {
+        await primeIfNeeded()
+        let key = profileKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty, key != "0" else {
+            throw ZhihuError(message: "该作者没有可打开的主页（匿名或缺少标识）")
+        }
+        let profile = try await ZhihuAPI.people(key)
+        return ZhihuAuthorDTO(
+            id: profile.id,
+            profileKey: profile.urlToken.isEmpty ? key : profile.urlToken,
+            name: profile.name, headline: profile.headline,
+            description: profile.description, avatarURL: profile.avatarURL,
+            coverURL: profile.coverURL, followerCount: profile.followerCount,
+            followingCount: profile.followingCount,
+            answerCount: profile.answerCount, articleCount: profile.articleCount,
+            voteupCount: profile.voteupCount, isFollowing: profile.isFollowing)
+    }
+
+    /// 作者回答/文章分页。cursor 为上一页 paging.next（不透明），
+    /// nil 取第一页；解析与原生 PeopleView 同一 include/FeedParser。
+    public static func authorContentPage(
+        profileKey: String, kind: ZhihuAuthorContentKind, cursor: String?
+    ) async throws -> ZhihuAuthorContentPage {
+        await primeIfNeeded()
+        let key = profileKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty, key != "0" else {
+            throw ZhihuError(message: "该作者没有可打开的主页（匿名或缺少标识）")
+        }
+        let url = cursor ?? ZhihuAPI.memberContentURL(
+            key, kind: kind == .articles ? .article : .answer)
+        let json = try await ZhihuClient.shared.json(
+            .get, url,
+            include: "data[*].excerpt,voteup_count,comment_count,created_time,updated_time,question,author")
+        let parsed = FeedParser.items(from: json["data"].array)
+            .filter { $0.filterReason == nil }
+        for item in parsed {
+            aggregateItemsByID[item.id] = item
+        }
+        let next = json["paging"]["next"].nonEmptyString
+        let isEnd = json["paging"]["is_end"].bool ?? (next == nil)
+        return ZhihuAuthorContentPage(
+            items: parsed.map(enrichedItem(from:)),
+            nextCursor: isEnd ? nil : next,
+            hasMore: !isEnd && next != nil)
+    }
+
+    /// aggregateItem + 作者标识补齐（aggregateItem 本体在
+    /// ZhihuPlusPlusApp.swift，本组不改该文件，在此重组 DTO）。
+    static func enrichedItem(from item: FeedItem) -> ZhihuAggregateItem {
+        let base = aggregateItem(from: item)
+        return ZhihuAggregateItem(
+            id: base.id, authorName: base.authorName, title: base.title,
+            text: base.text, sourceLabel: base.sourceLabel,
+            avatarURL: base.avatarURL, date: base.date,
+            imageURLs: base.imageURLs, kindLabel: base.kindLabel,
+            authorHeadline: base.authorHeadline,
+            authorBadgeText: base.authorBadgeText,
+            voteupCount: base.voteupCount, commentCount: base.commentCount,
+            answerCount: base.answerCount, followerCount: base.followerCount,
+            actionText: base.actionText, metricText: base.metricText,
+            authorID: item.target.author?.id ?? "",
+            authorProfileKey: item.target.author?.profileKey,
+            topics: [])
     }
 
     // MARK: 收藏（第 7 步补齐：详情收藏星接真接口）
@@ -295,7 +378,7 @@ extension ZhihuEntry {
     }
 
     private static func commentItem(from comment: Comment) -> ZhihuCommentItem {
-        ZhihuCommentItem(
+        let item = ZhihuCommentItem(
             id: comment.id,
             authorName: comment.author?.name ?? "知乎用户",
             avatarURL: comment.author?.avatarURL,
@@ -306,6 +389,9 @@ extension ZhihuEntry {
             replyToName: comment.replyToName, authorTag: comment.authorTag,
             childCount: comment.childCommentCount,
             children: comment.childComments.map(commentItem(from:)))
+        item.authorID = comment.author?.id ?? ""
+        item.authorProfileKey = comment.author?.profileKey
+        return item
     }
 
     // MARK: 工具

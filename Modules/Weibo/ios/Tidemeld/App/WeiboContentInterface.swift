@@ -254,6 +254,63 @@ public struct WeiboHotItemDTO: Sendable, Identifiable, Hashable {
     }
 }
 
+/// 作者主页资料 DTO（第二包 C 组：统一作者主页用）。
+/// 数据来自模块已有 `fetchProfile(uid:screenName:)`，不新增接口猜测。
+public struct WeiboAuthorDTO: Sendable, Identifiable {
+    public let id: String
+    public let name: String
+    public let avatarURL: URL?
+    public let verified: Bool
+    public let description: String?
+    public let location: String?
+    public let verifiedReason: String?
+    public let coverURL: URL?
+    public let followersCount: Int?
+    public let friendsCount: Int?
+    public let statusesCount: Int?
+    public let following: Bool
+    public let followsMe: Bool
+
+    public init(
+        id: String, name: String, avatarURL: URL?, verified: Bool,
+        description: String?, location: String?, verifiedReason: String?,
+        coverURL: URL?, followersCount: Int?, friendsCount: Int?,
+        statusesCount: Int?, following: Bool, followsMe: Bool
+    ) {
+        self.id = id
+        self.name = name
+        self.avatarURL = avatarURL
+        self.verified = verified
+        self.description = description
+        self.location = location
+        self.verifiedReason = verifiedReason
+        self.coverURL = coverURL
+        self.followersCount = followersCount
+        self.friendsCount = friendsCount
+        self.statusesCount = statusesCount
+        self.following = following
+        self.followsMe = followsMe
+    }
+}
+
+/// 作者主页一页：资料 + 帖子分页（cursor 为页码字符串）。
+public struct WeiboAuthorPageDTO: Sendable {
+    public let profile: WeiboAuthorDTO
+    public let items: [WeiboPostDTO]
+    public let nextCursor: String?
+    public let hasMore: Bool
+
+    public init(
+        profile: WeiboAuthorDTO, items: [WeiboPostDTO],
+        nextCursor: String?, hasMore: Bool
+    ) {
+        self.profile = profile
+        self.items = items
+        self.nextCursor = nextCursor
+        self.hasMore = hasMore
+    }
+}
+
 // MARK: - 内容接口
 
 extension WeiboEntry {
@@ -426,6 +483,66 @@ extension WeiboEntry {
         try await ensureGraph().api.likeComment(id, liked: liked)
     }
 
+    /// 作者主页：by uid（详情左胶囊/评论作者）或 by screenName
+    /// （正文 @提及只带名字）。先解析资料拿到 uid，再拉帖子一页；
+    /// cursor 为页码字符串，nil 取第一页。
+    public static func authorPage(
+        uid: String?, screenName: String?, cursor: String?
+    ) async throws -> WeiboAuthorPageDTO {
+        let graph = ensureGraph()
+        let cleanUID = uid?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanName = screenName?
+            .trimmingCharacters(in: CharacterSet(charactersIn: "@ \t\n"))
+        guard (cleanUID?.isEmpty == false) || (cleanName?.isEmpty == false) else {
+            throw WeiboError.api("缺少作者标识")
+        }
+        let profile = try await graph.api.fetchProfile(
+            uid: cleanUID?.isEmpty == false ? cleanUID : nil,
+            screenName: cleanUID?.isEmpty == false ? nil : cleanName)
+        let page = try await authorPostsPage(
+            uid: profile.user.id, cursor: cursor)
+        return WeiboAuthorPageDTO(
+            profile: dto(of: profile), items: page.items,
+            nextCursor: page.nextCursor, hasMore: page.hasMore)
+    }
+
+    /// 作者帖子分页（已知 uid 时续拉，不重复拉资料）。
+    public static func authorPostsPage(uid: String, cursor: String?)
+        async throws -> WeiboPostPage
+    {
+        let graph = ensureGraph()
+        let pageNumber = max(1, Int(cursor ?? "1") ?? 1)
+        let page = try await graph.api.fetchUserStatuses(uid: uid, page: pageNumber)
+        cacheAggregateStatuses(page.items)
+        let owner = graph.session.state.uid.map { "weibo:\($0)" } ?? ""
+        return WeiboPostPage(
+            items: page.items.map { dto(of: $0, owner: owner) },
+            nextCursor: page.nextCursor, hasMore: page.nextCursor != nil)
+    }
+
+    /// 发评论 / 回复评论（用户点击触发；模块已有 postComment）。
+    /// 未登录直接抛错由壳层如实提示，不自动登录、不重试发送。
+    public static func postComment(
+        statusID: String, text: String, replyToCommentID: String?
+    ) async throws -> WeiboCommentDTO? {
+        let graph = ensureGraph()
+        guard graph.session.state.uid != nil else {
+            throw WeiboError.api("登录微博后可评论")
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw WeiboError.api("评论内容为空")
+        }
+        let comment = try await graph.api.postComment(
+            statusId: statusID, text: trimmed, replyTo: replyToCommentID)
+        return comment.map(dto(of:))
+    }
+
+    // 接口实况（第二包 C 组核查）：模块/API 内无微博收藏
+    // favorites create/destroy 或等价端点（只有点赞 setLike/cancelLike
+    // 与 X 的 FavoriteTweet，那是点赞不是收藏）。不猜未验证端点，
+    // 壳层走本地收藏夹持久化并标注「本地收藏」。
+
     /// 未读角标刷新（统一微博页/壳层在打开与回前台时调用；
     /// 原生 RootView 不再是微博入口，不能只靠它驱动）。
     public static func refreshUnread() {
@@ -477,6 +594,20 @@ extension WeiboEntry {
         case .mentionComments: .mentionComments
         case .likes: .likes
         }
+    }
+
+    private static func dto(of profile: UserProfile) -> WeiboAuthorDTO {
+        WeiboAuthorDTO(
+            id: profile.user.id, name: profile.user.screenName,
+            avatarURL: profile.user.avatarURL.flatMap { URL(string: $0) },
+            verified: profile.user.verifiedType != nil,
+            description: profile.description, location: profile.location,
+            verifiedReason: profile.verifiedReason,
+            coverURL: profile.coverURL.flatMap { URL(string: $0) },
+            followersCount: profile.followersCount.map { Int(clamping: $0) },
+            friendsCount: profile.friendsCount.map { Int(clamping: $0) },
+            statusesCount: profile.statusesCount.map { Int(clamping: $0) },
+            following: profile.following, followsMe: profile.followsMe)
     }
 
     private static func dto(of item: HotSearchItem, pinned: Bool) -> WeiboHotItemDTO {

@@ -24,6 +24,11 @@ extension UnifiedPlatform {
 
 struct UnifiedPostCard: View {
   let post: UnifiedPost
+  /// 正文/引用正文 #话题# 点按回调，参数为规范化话题名（无 #）。
+  /// nil 时话题段只高亮不挂链接，整卡点击（外层 Button）不受影响。
+  var onTopic: ((String) -> Void)? = nil
+  /// 正文/引用正文 @提及 点按回调，参数为提及名（无 @）。
+  var onMention: ((String) -> Void)? = nil
   @AppStorage(UnifiedSettings.showSensitiveMediaKey)
   private var showSensitiveMedia = false
   @State private var revealedSensitive = false
@@ -212,15 +217,77 @@ struct UnifiedPostCard: View {
     return items
   }
 
-  private func richText(_ rich: RichText) -> Text {
-    rich.segments.reduce(Text("")) { partial, segment in
-      switch segment {
-      case .link, .mention, .topic:
-        return partial + Text(segment.text).foregroundColor(.accentColor)
-      case .plain, .emoticon:
-        return partial + Text(segment.text)
+  /// 富文本：链接/话题/@提及高亮；可点段走 AttributedString link +
+  /// openURL 环境拦截（自定义 scheme 回调、http(s) 原样交系统打开）。
+  /// 话题/@ 仅在对应回调非 nil 时挂链接：列表里卡片常包在 Button
+  /// label 内，无回调时不抢整卡点击；详情主卡不在 Button 内，
+  /// 传回调即可点。lineLimit 由调用处照常控制。
+  private func richText(_ rich: RichText) -> some View {
+    Text(attributed(rich))
+      .environment(\.openURL, richTextOpenURLAction)
+  }
+
+  private var richTextOpenURLAction: OpenURLAction {
+    OpenURLAction { url in
+      let name = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+        .queryItems?.first(where: { $0.name == "name" })?.value ?? ""
+      switch url.scheme {
+      case Self.topicLinkScheme:
+        guard let onTopic, !name.isEmpty else { return .discarded }
+        onTopic(name)
+        return .handled
+      case Self.mentionLinkScheme:
+        guard let onMention, !name.isEmpty else { return .discarded }
+        onMention(name)
+        return .handled
+      default:
+        return .systemAction
       }
     }
+  }
+
+  private static let topicLinkScheme = "swift-topic"
+  private static let mentionLinkScheme = "swift-mention"
+
+  private func attributed(_ rich: RichText) -> AttributedString {
+    var result = AttributedString()
+    for segment in rich.segments {
+      var piece = AttributedString(segment.text)
+      switch segment {
+      case .link(_, let url):
+        piece.foregroundColor = .accentColor
+        if let url { piece.link = url }
+      case .topic(let text):
+        piece.foregroundColor = .accentColor
+        let name = UnifiedTopicRoute.normalizedName(text)
+        if onTopic != nil, !name.isEmpty,
+          let url = Self.callbackURL(scheme: Self.topicLinkScheme, name: name)
+        {
+          piece.link = url
+        }
+      case .mention(let text):
+        piece.foregroundColor = .accentColor
+        let name = text.hasPrefix("@") ? String(text.dropFirst()) : text
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if onMention != nil, !trimmed.isEmpty,
+          let url = Self.callbackURL(scheme: Self.mentionLinkScheme, name: trimmed)
+        {
+          piece.link = url
+        }
+      case .plain, .emoticon:
+        break
+      }
+      result += piece
+    }
+    return result
+  }
+
+  private static func callbackURL(scheme: String, name: String) -> URL? {
+    var components = URLComponents()
+    components.scheme = scheme
+    components.host = "open"
+    components.queryItems = [URLQueryItem(name: "name", value: name)]
+    return components.url
   }
 
   static func format(_ value: Int) -> String {

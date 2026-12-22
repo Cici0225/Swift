@@ -3,7 +3,10 @@
 // 首页关注流 / 搜索（热搜+发现）/ 消息通知 / 详情 / 评论全部走
 // 统一模型 + 统一卡片（贴吧 UI），微博模块只提供内容接口 DTO 与
 // 登录/账号/发布宿主。X 独立页本步不动（仍走模块 RootView）。
-// 用户纯看不发言：阅读优先，写评论/转发入口不做（点赞保留）。
+// 用户纯看不发言但评论/收藏可用（第二包 C 组）：评论可写可发可回复
+// （模块 postComment 真接口，用户点击触发）；微博无收藏真接口，
+// 收藏走本地收藏夹持久化并标注「本地收藏」。话题进 combined 话题页，
+// 作者进统一作者主页（by uid / @提及 by screenName）。
 import AVKit
 import SwiftUI
 import WeiboModule
@@ -642,6 +645,14 @@ struct UnifiedWeiboDetailView: View {
   @State private var hotOrder = true
   @State private var expandedChildren: Set<String> = []
   @State private var playingVideo: URL?
+  @State private var topicRoute: UnifiedTopicRoute?
+  @State private var authorRoute: UnifiedAuthorRoute?
+  @State private var composerText = ""
+  @State private var replyTarget: UnifiedComment?
+  @State private var showingComposer = false
+  @State private var sendingComment = false
+  @State private var postedCommentDelta = 0
+  @State private var localCollected = false
   @Environment(\.dismiss) private var dismiss
 
   private var shown: UnifiedPost { detail ?? post }
@@ -651,7 +662,12 @@ struct UnifiedWeiboDetailView: View {
     ScrollView {
       LazyVStack(alignment: .leading, spacing: 14) {
         if !shown.body.isEmpty {
-          Text(shown.body.plainText)
+          UnifiedRichTextView(
+            rich: shown.body,
+            onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .combined) },
+            onMention: {
+              authorRoute = .mention(platform: .weibo, name: $0, owner: shown.routeOwner)
+            })
             .font(.body)
             .lineSpacing(5)
             .textSelection(.enabled)
@@ -688,25 +704,73 @@ struct UnifiedWeiboDetailView: View {
         rightTitle: shown.topics.first,
         rightTopics: shown.topics,
         onBack: { if let onClose { onClose() } else { dismiss() } },
-        onAuthor: { actionError = "微博用户主页接口尚未接入统一页" },
-        onRight: { openUnifiedSearch($0) })
+        onAuthor: { authorRoute = UnifiedAuthorRoute(post: shown) },
+        onRight: { topicRoute = UnifiedTopicRoute(name: $0, scope: .combined) })
     }
     .safeAreaInset(edge: .bottom) {
-      UnifiedDetailBottomBar(
-        commentCount: shown.counts.comments ?? comments.count,
-        likeCount: likeCount, liked: liked,
-        onComment: {},
-        onLike: { Task { await toggleLike() } },
-        onShowComments: { withAnimation { proxy.scrollTo("comments", anchor: .top) } })
+      VStack(spacing: 2) {
+        UnifiedDetailBottomBar(
+          commentCount: (shown.counts.comments ?? comments.count) + postedCommentDelta,
+          likeCount: likeCount, liked: liked,
+          commentEnabled: true,  // 未登录点按走守卫报错，不静默禁用
+          onComment: {
+            if WeiboEntry.isWeiboLoggedIn {
+              replyTarget = nil
+              showingComposer = true
+            } else {
+              actionError = "登录微博后可评论"
+            }
+          },
+          onLike: { Task { await toggleLike() } },
+          onShowComments: { withAnimation { proxy.scrollTo("comments", anchor: .top) } },
+          collected: localCollected,
+          onCollect: { localCollected = LocalCollectionStore.toggle(shown) })
+        Text(localCollected ? "已加入本地收藏（微博无收藏接口，仅存本机）" : "收藏为本地收藏（微博无收藏接口）")
+          .font(.caption2).foregroundStyle(.secondary)
+      }
     }
     }
     .task { await load() }
+    .onAppear { localCollected = LocalCollectionStore.isCollected(post) }
+    .navigationDestination(item: $topicRoute) { route in
+      UnifiedTopicDestinationView(route: route)
+    }
+    .navigationDestination(item: $authorRoute) { route in
+      UnifiedAuthorDestinationView(route: route)
+    }
     .alert("操作失败", isPresented: Binding(
       get: { actionError != nil }, set: { if !$0 { actionError = nil } }
     )) {
       Button("好", role: .cancel) {}
     } message: {
       Text(actionError ?? "")
+    }
+    .sheet(isPresented: $showingComposer) {
+      NavigationStack {
+        Form {
+          TextField(
+            replyTarget.map { "回复 @\($0.author.name)" } ?? "写评论…",
+            text: $composerText, axis: .vertical)
+            .lineLimit(6...12)
+        }
+        .navigationTitle(replyTarget == nil ? "写评论" : "回复评论")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+          ToolbarItem(placement: .cancellationAction) {
+            Button("取消") { showingComposer = false }
+              .disabled(sendingComment)
+          }
+          ToolbarItem(placement: .confirmationAction) {
+            Button(sendingComment ? "发送中…" : "发送") {
+              Task { await sendComment() }
+            }
+            .disabled(
+              sendingComment
+                || composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+          }
+        }
+      }
+      .presentationDetents([.medium, .large])
     }
     .fullScreenCover(item: Binding(
       get: { playingVideo.map { IdentifiedURL(url: $0) } },
@@ -889,11 +953,22 @@ struct UnifiedWeiboDetailView: View {
       ForEach(comments) { comment in
         UnifiedCommentRow(
           comment: comment, isChild: false,
-          isLoggedIn: false,
+          isLoggedIn: WeiboEntry.isWeiboLoggedIn,
           expanded: expandedChildren.contains(comment.id.rawID),
           onLike: { target in Task { await toggleCommentLike(target) } },
-          onReply: { _ in },
-          onExpand: { target in Task { await expandChildren(target) } })
+          onReply: { target in
+            replyTarget = target
+            showingComposer = true
+          },
+          onExpand: { target in Task { await expandChildren(target) } },
+          onAuthor: { target in
+            authorRoute = UnifiedAuthorRoute(
+              platform: .weibo, author: target.author, owner: shown.routeOwner)
+          },
+          onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .combined) },
+          onMention: {
+            authorRoute = .mention(platform: .weibo, name: $0, owner: shown.routeOwner)
+          })
       }
       if commentsLoaded, comments.isEmpty, commentsError == nil {
         Text("还没有评论").font(.footnote).foregroundStyle(.secondary)
@@ -959,6 +1034,46 @@ struct UnifiedWeiboDetailView: View {
       if let index = comments.firstIndex(where: { $0.id == comment.id }) {
         comments[index].children = page.items.map(UnifiedCommentBox.init)
       }
+    } catch {
+      actionError = error.localizedDescription
+    }
+  }
+
+  /// 发评论 / 回复（用户点击发送触发；失败如实报错且保留输入）。
+  private func sendComment() async {
+    let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty, !sendingComment else { return }
+    guard WeiboEntry.isWeiboLoggedIn else {
+      actionError = "登录微博后可评论"
+      return
+    }
+    sendingComment = true
+    defer { sendingComment = false }
+    do {
+      let created = try await WeiboUnifiedAdapter().postComment(
+        statusID: post.id.rawID, text: text,
+        replyToCommentID: replyTarget?.id.rawID)
+      postedCommentDelta += 1
+      if let created {
+        if let replyTarget,
+          let index = comments.firstIndex(where: { $0.id == replyTarget.id })
+        {
+          comments[index].children.append(UnifiedCommentBox(created))
+          comments[index].childCount += 1
+          expandedChildren.insert(replyTarget.id.rawID)
+        } else if replyTarget == nil {
+          comments.insert(created, at: 0)
+        } else {
+          // 回复的是楼中楼子评论：父级不在顶层列表时刷新评论区回读。
+          await loadComments(reset: true)
+        }
+      } else {
+        // 接口成功但未回显新评论：刷新回读，不编造本地条目。
+        await loadComments(reset: true)
+      }
+      composerText = ""
+      replyTarget = nil
+      showingComposer = false
     } catch {
       actionError = error.localizedDescription
     }

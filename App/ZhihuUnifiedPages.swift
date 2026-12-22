@@ -269,6 +269,7 @@ struct ZhihuSearchUnifiedView: View {
   @State private var searching = false
   @State private var searchCursor: String?
   @State private var searchHasMore = false
+  @State private var authorRoute: UnifiedAuthorRoute?
   @AppStorage("zhihu.searchHistory") private var historyRaw = ""
 
   private var history: [String] { historyRaw.split(separator: "\n").map(String.init) }
@@ -302,6 +303,9 @@ struct ZhihuSearchUnifiedView: View {
             .allowsHitTesting(segment == .search)
         }
       }
+    }
+    .navigationDestination(item: $authorRoute) { route in
+      UnifiedAuthorDestinationView(route: route)
     }
     .onChange(of: segment) { _, newValue in visited.insert(newValue) }
     .onAppear { consumePendingQuery() }
@@ -385,6 +389,12 @@ struct ZhihuSearchUnifiedView: View {
               .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
             }
             ForEach(people) { person in
+              Button {
+                authorRoute = UnifiedAuthorRoute(
+                  platform: .zhihu, authorID: person.profileKey ?? person.id,
+                  name: person.name, handle: person.headline.isEmpty ? nil : person.headline,
+                  avatarURL: person.avatarURL)
+              } label: {
               HStack(spacing: 12) {
                 AsyncImage(url: person.avatarURL) { image in
                   image.resizable().scaledToFill()
@@ -404,6 +414,8 @@ struct ZhihuSearchUnifiedView: View {
               }
               .padding(12)
               .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+              }
+              .buttonStyle(.plain)
             }
             ForEach(results) { item in
               Button { onOpen(item) } label: { UnifiedPostCard(post: item) }
@@ -491,9 +503,22 @@ struct UnifiedZhihuDetailView: View {
   @State private var collected = false
   @State private var showingFavorites = false
   @State private var expandedChildren: Set<String> = []
+  @State private var topicRoute: UnifiedTopicRoute?
+  @State private var authorRoute: UnifiedAuthorRoute?
   @Environment(\.dismiss) private var dismiss
 
   private var fontSize: Double { ZhihuEntry.settingsSnapshot().fontSize }
+
+  /// 右胶囊：真话题（问题详情 topics）优先；回答无话题时显示问题
+  /// 标题、点进问题详情（不冒充话题）；文章/想法无话题无问题则不显示。
+  private var rightCapsuleTitle: String? {
+    if let topic = raw?.topics.first, !topic.isEmpty { return topic }
+    if raw?.questionID != nil {
+      let title = (detail ?? post).title
+      return title?.isEmpty == false ? title : nil
+    }
+    return nil
+  }
 
   var body: some View {
     ScrollViewReader { proxy in
@@ -504,7 +529,10 @@ struct UnifiedZhihuDetailView: View {
             Text(title).font(.title3.weight(.bold))
           }
           ForEach(Array(paragraphs(detail.body.plainText).enumerated()), id: \.offset) { _, paragraph in
-            Text(paragraph)
+            UnifiedRichTextView(
+              parsing: paragraph,
+              onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .combined) },
+              onMention: { authorRoute = .mention(platform: .zhihu, name: $0) })
               .font(.system(size: fontSize))
               .lineSpacing(6)
               .textSelection(.enabled)
@@ -522,7 +550,12 @@ struct UnifiedZhihuDetailView: View {
           if !related.isEmpty {
             Text("全部回答").font(.headline).padding(.top, 8)
             ForEach(related) { item in
-              Button { onOpenRelated(item) } label: { UnifiedPostCard(post: item) }
+              Button { onOpenRelated(item) } label: {
+                UnifiedPostCard(
+                  post: item,
+                  onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .combined) },
+                  onMention: { authorRoute = .mention(platform: .zhihu, name: $0) })
+              }
                 .buttonStyle(.plain)
             }
           }
@@ -551,11 +584,22 @@ struct UnifiedZhihuDetailView: View {
     .overlay(alignment: .top) {
       UnifiedDetailTopBar(
         author: (detail ?? post).author, platformLabel: "知乎",
-        rightTitle: (detail ?? post).topics.first ?? (detail ?? post).title ?? post.kindLabel,
-        rightTopics: (detail ?? post).topics,
+        rightTitle: rightCapsuleTitle,
+        rightTopics: raw?.topics ?? [],
         onBack: { if let onClose { onClose() } else { dismiss() } },
-        onAuthor: { actionError = "知乎用户主页接口尚未接入统一页" },
-        onRight: { openUnifiedSearch($0) })
+        onAuthor: { openAuthor() },
+        onRight: { name in
+          if raw?.topics.contains(name) == true {
+            topicRoute = UnifiedTopicRoute(name: name, scope: .combined)
+          } else if let questionID = raw?.questionID {
+            // 问题标题不是话题：点进问题详情（相关回答在该页）。
+            onOpenRelated(UnifiedPost(
+              id: UnifiedPostID(platform: .zhihu, rawID: "question:\(questionID)"),
+              author: (detail ?? post).author,
+              title: (detail ?? post).title,
+              body: RichText(plain: "")))
+          }
+        })
     }
     .safeAreaInset(edge: .bottom) {
       UnifiedDetailBottomBar(
@@ -576,6 +620,12 @@ struct UnifiedZhihuDetailView: View {
     }
     }
     .task { await load() }
+    .navigationDestination(item: $topicRoute) { route in
+      UnifiedTopicDestinationView(route: route)
+    }
+    .navigationDestination(item: $authorRoute) { route in
+      UnifiedAuthorDestinationView(route: route)
+    }
     .alert("操作失败", isPresented: Binding(
       get: { actionError != nil }, set: { if !$0 { actionError = nil } }
     )) {
@@ -610,6 +660,17 @@ struct UnifiedZhihuDetailView: View {
         collected = isCollected
       }
       .presentationDetents([.medium, .large])
+    }
+  }
+
+  private func openAuthor() {
+    let author = (detail ?? post).author
+    if !author.id.isEmpty, author.id != "0" {
+      authorRoute = UnifiedAuthorRoute(platform: .zhihu, author: author)
+    } else if !author.name.isEmpty, author.name != "知乎用户" {
+      authorRoute = .mention(platform: .zhihu, name: author.name)
+    } else {
+      actionError = "该作者为匿名用户，没有可打开的主页"
     }
   }
 
@@ -709,7 +770,16 @@ struct UnifiedZhihuDetailView: View {
             replyTarget = target
             showingComposer = true
           },
-          onExpand: { target in Task { await expandChildren(target) } })
+          onExpand: { target in Task { await expandChildren(target) } },
+          onAuthor: { target in
+            if !target.author.id.isEmpty, target.author.id != "0" {
+              authorRoute = UnifiedAuthorRoute(platform: .zhihu, author: target.author)
+            } else {
+              actionError = "该作者为匿名用户，没有可打开的主页"
+            }
+          },
+          onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .combined) },
+          onMention: { authorRoute = .mention(platform: .zhihu, name: $0) })
       }
       if commentsLoaded, comments.isEmpty, commentsError == nil {
         Text("还没有评论").font(.footnote).foregroundStyle(.secondary)
@@ -888,20 +958,34 @@ struct UnifiedCommentRow: View {
   let onLike: (UnifiedComment) -> Void
   let onReply: (UnifiedComment) -> Void
   let onExpand: (UnifiedComment) -> Void
+  /// 点评论作者头像/名字进主页；正文话题/@可点（第二包 C 组）。
+  var onAuthor: ((UnifiedComment) -> Void)? = nil
+  var onTopic: ((String) -> Void)? = nil
+  var onMention: ((String) -> Void)? = nil
 
   var body: some View {
   VStack(alignment: .leading, spacing: 6) {
     HStack(spacing: 8) {
-      AsyncImage(url: comment.author.avatarURL) { image in
-        image.resizable().scaledToFill()
-      } placeholder: {
-        Image(systemName: "person.crop.circle.fill").foregroundStyle(.secondary)
+      Button { onAuthor?(comment) } label: {
+        AsyncImage(url: comment.author.avatarURL) { image in
+          image.resizable().scaledToFill()
+        } placeholder: {
+          Image(systemName: "person.crop.circle.fill").foregroundStyle(.secondary)
+        }
+        .frame(width: isChild ? 24 : 30, height: isChild ? 24 : 30)
+        .clipShape(Circle())
       }
-      .frame(width: isChild ? 24 : 30, height: isChild ? 24 : 30)
-      .clipShape(Circle())
+      .buttonStyle(.plain)
+      .disabled(onAuthor == nil)
+      .accessibilityLabel("\(comment.author.name)主页")
       VStack(alignment: .leading, spacing: 0) {
         HStack(spacing: 4) {
-          Text(comment.author.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+          Button { onAuthor?(comment) } label: {
+            Text(comment.author.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+          }
+          .buttonStyle(.plain)
+          .disabled(onAuthor == nil)
+          .foregroundStyle(.primary)
           if let tag = comment.author.handle, !tag.isEmpty {
             Text(tag).font(.caption2).foregroundStyle(.secondary)
           }
@@ -925,7 +1009,8 @@ struct UnifiedCommentRow: View {
       .foregroundStyle(comment.isLiked ? .red : .secondary)
     }
     if !comment.body.isEmpty {
-      Text(comment.body.plainText).font(.body).textSelection(.enabled)
+      UnifiedRichTextView(rich: comment.body, onTopic: onTopic, onMention: onMention)
+        .font(.body).textSelection(.enabled)
     }
     ForEach(comment.media) { media in
       AsyncImage(url: media.displayURL) { image in
@@ -955,7 +1040,8 @@ struct UnifiedCommentRow: View {
         ForEach(comment.children.map(\.comment)) { child in
           UnifiedCommentRow(
               comment: child, isChild: true, isLoggedIn: isLoggedIn,
-              expanded: true, onLike: onLike, onReply: onReply, onExpand: onExpand)
+              expanded: true, onLike: onLike, onReply: onReply, onExpand: onExpand,
+              onAuthor: onAuthor, onTopic: onTopic, onMention: onMention)
         }
       }
       .padding(.leading, 18)

@@ -23,6 +23,16 @@ struct ThreadDetailView: View {
     private let openSearchInParent: ((SearchScope) -> Void)?
     private let openUserInParent: ((UserSummary) -> Void)?
     private let openForumInParent: ((Forum) -> Void)?
+    /// 统一详情 chrome（第二包 C 组）：左胶囊返回+楼主、右胶囊进吧、
+    /// 底部固定评论+点赞+收藏+看评论，与微博/知乎/X 同形态。
+    /// 默认开启（首页 push 进详情也统一）；onClose 为聚合/模态宿主的
+    /// 关闭回调，nil 时走系统 dismiss/pop。initial* 为宿主已知的
+    /// 作者/吧名，加载完成前胶囊占位，加载后以接口数据为准。
+    private let unifiedChrome: Bool
+    private let onClose: (() -> Void)?
+    private let initialAuthorName: String?
+    private let initialAuthorAvatarURL: URL?
+    private let initialForumName: String?
 
     @State private var threadPage: ThreadPage?
     @State private var posts: [Post] = []
@@ -90,6 +100,7 @@ struct ThreadDetailView: View {
     @State private var ownThreadDeletionNotice: OwnThreadDeletionNotice?
     @State private var isPageVisible = false
     @State private var dismissAfterOwnThreadDeletionWhenVisible = false
+    @State private var unifiedRepliesScrollRequest = 0
     @State private var isSavingLocally = false
     @State private var localSaveTask: Task<Void, Never>?
     @State private var localSaveMessage: String?
@@ -107,7 +118,12 @@ struct ThreadDetailView: View {
         onOwnThreadDeletionNeedsRefresh: (() -> Void)? = nil,
         openSearchInParent: ((SearchScope) -> Void)? = nil,
         openUserInParent: ((UserSummary) -> Void)? = nil,
-        openForumInParent: ((Forum) -> Void)? = nil
+        openForumInParent: ((Forum) -> Void)? = nil,
+        unifiedChrome: Bool = true,
+        onClose: (() -> Void)? = nil,
+        initialAuthorName: String? = nil,
+        initialAuthorAvatarURL: URL? = nil,
+        initialForumName: String? = nil
     ) {
         self.account = account
         self.threadID = threadID
@@ -121,6 +137,11 @@ struct ThreadDetailView: View {
         self.openSearchInParent = openSearchInParent
         self.openUserInParent = openUserInParent
         self.openForumInParent = openForumInParent
+        self.unifiedChrome = unifiedChrome
+        self.onClose = onClose
+        self.initialAuthorName = initialAuthorName
+        self.initialAuthorAvatarURL = initialAuthorAvatarURL
+        self.initialForumName = initialForumName
         _pendingInitialPostID = State(initialValue: initialPostID)
         _pendingInitialDestination = State(initialValue: initialDestination)
     }
@@ -150,7 +171,11 @@ struct ThreadDetailView: View {
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if threadPage != nil,
+                if unifiedChrome {
+                    if selectedSubpostPost == nil {
+                        unifiedBottomBar
+                    }
+                } else if threadPage != nil,
                    selectedSubpostPost == nil,
                    contentSubmissionSettingsStore.repliesEnabled {
                     ContentReplyEntryBar(
@@ -158,6 +183,11 @@ struct ThreadDetailView: View {
                         accessibilityIdentifier: "thread-compose-reply-button",
                         action: openThreadReplyComposer
                     )
+                }
+            }
+            .overlay(alignment: .top) {
+                if unifiedChrome {
+                    unifiedTopBar
                 }
             }
             .overlay(alignment: .top) {
@@ -174,7 +204,12 @@ struct ThreadDetailView: View {
             }
             .navigationTitle(threadNavigationTitle)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { navigationToolbar }
+            .toolbar(unifiedChrome ? .hidden : .automatic, for: .navigationBar)
+            .toolbar {
+                if unifiedChrome == false {
+                    navigationToolbar
+                }
+            }
     }
 
     private var navigationContent: some View {
@@ -537,6 +572,9 @@ struct ThreadDetailView: View {
     private var loadedPostContent: some View {
         refreshablePostScrollView {
             LazyVStack(spacing: 0) {
+                if unifiedChrome {
+                    Color.clear.frame(height: 56)
+                }
                 mainPostContent
                 replySection
                 Color.clear
@@ -756,6 +794,197 @@ struct ThreadDetailView: View {
         }
     }
 
+    // MARK: 统一详情 chrome（与壳层 UnifiedDetailTopBar/BottomBar 同形态；
+    // 本模块不 import 壳层类型，形态参数在此对齐：胶囊高 44/底栏 48、
+    // glassEffect capsule、左右 12 边距。楼层/楼中楼/分页/收藏真接口
+    // 全部沿用原实现，只换承载控件。）
+
+    private var unifiedAuthor: UserSummary? {
+        mainPost?.author ?? threadPage?.thread.author
+    }
+
+    private var unifiedTopBar: some View {
+        HStack(alignment: .top, spacing: 10) {
+            HStack(spacing: 8) {
+                Button {
+                    if let onClose {
+                        onClose()
+                    } else {
+                        dismiss()
+                    }
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.body.weight(.semibold))
+                        .frame(width: 28, height: 36)
+                }
+                .accessibilityLabel("返回")
+                Button {
+                    if let author = unifiedAuthor {
+                        openUser(author)
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        AsyncImage(
+                            url: unifiedAuthor?.portraitURL ?? initialAuthorAvatarURL
+                        ) { image in
+                            image.resizable().scaledToFill()
+                        } placeholder: {
+                            Image(systemName: "person.crop.circle.fill")
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(width: 30, height: 30)
+                        .clipShape(Circle())
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(
+                                unifiedAuthor?.displayNameResolved
+                                    ?? initialAuthorName ?? "贴吧"
+                            )
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            if let levelName = unifiedAuthor?.levelName,
+                               levelName.isEmpty == false {
+                                Text(levelName)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                }
+                .disabled(unifiedAuthor == nil)
+                .accessibilityLabel(
+                    "\(unifiedAuthor?.displayNameResolved ?? initialAuthorName ?? "楼主")主页"
+                )
+            }
+            .foregroundStyle(.primary)
+            .padding(.leading, 6)
+            .padding(.trailing, 14)
+            .frame(height: 44)
+            .glassEffect(.regular.interactive(), in: .capsule)
+
+            Spacer(minLength: 0)
+
+            if let forum = threadPage?.forum {
+                Button {
+                    openForum(forum)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "text.bubble")
+                            .font(.caption.weight(.bold))
+                        Text(forum.displayName)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 14)
+                    .frame(height: 44)
+                    .glassEffect(.regular.interactive(), in: .capsule)
+                }
+                .accessibilityLabel("进入\(forum.displayName)")
+            } else if let initialForumName, initialForumName.isEmpty == false {
+                HStack(spacing: 4) {
+                    Image(systemName: "text.bubble")
+                        .font(.caption.weight(.bold))
+                    Text(initialForumName)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 14)
+                .frame(height: 44)
+                .glassEffect(.regular, in: .capsule)
+            }
+
+            // 原导航栏的更多菜单（刷新/本地保存/复制/分享/删帖/搜本吧）
+            // 收进右上圆钮，不因统一 chrome 丢失功能。
+            moreToolbarMenu
+                .foregroundStyle(.primary)
+                .frame(width: 44, height: 44)
+                .glassEffect(.regular.interactive(), in: Capsule())
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+    }
+
+    private var unifiedBottomBar: some View {
+        HStack(spacing: 10) {
+            Button(action: openThreadReplyComposer) {
+                HStack(spacing: 6) {
+                    Image(systemName: "square.and.pencil")
+                    Text("说点什么…")
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 14)
+                .frame(height: 48)
+                .glassEffect(.regular.interactive(), in: .capsule)
+            }
+            .accessibilityLabel("回复帖子")
+            .accessibilityIdentifier("thread-compose-reply-button")
+
+            HStack(spacing: 18) {
+                Button {
+                    if let mainPost, mainPost.id > 0 {
+                        if contentSubmissionSettingsStore.likesEnabled {
+                            toggleLike(for: mainPost, objectType: .thread)
+                        } else {
+                            likeActionError = "请先在设置中开启“允许点赞”。"
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(
+                            systemName: mainPost?.isLiked == true
+                                ? "heart.fill" : "heart"
+                        )
+                        Text(Self.unifiedCountText(
+                            mainPost?.likeCount ?? threadPage?.thread.likeCount ?? 0))
+                    }
+                    .foregroundStyle(mainPost?.isLiked == true ? .red : .primary)
+                }
+                .disabled(mainPost == nil || (mainPost?.id ?? 0) == 0)
+                .accessibilityLabel("点赞")
+                Button(action: toggleCollection) {
+                    Image(systemName: isCollected ? "star.fill" : "star")
+                        .foregroundStyle(isCollected ? .orange : .primary)
+                }
+                .disabled(
+                    threadPage == nil || isUpdatingCollection
+                        || (mainPost?.id ?? 0) == 0
+                )
+                .accessibilityLabel(isCollected ? "取消收藏帖子" : "收藏帖子")
+                .accessibilityValue(isCollected ? "已收藏" : "未收藏")
+                .accessibilityHint(favoriteAccessibilityHint)
+                .accessibilityIdentifier("thread-favorite-button")
+                Button {
+                    unifiedRepliesScrollRequest += 1
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "bubble.right")
+                        Text(Self.unifiedCountText(threadPage?.thread.replyCount ?? 0))
+                    }
+                    .foregroundStyle(.primary)
+                }
+                .accessibilityLabel("看评论")
+            }
+            .font(.subheadline.weight(.semibold))
+            .padding(.horizontal, 18)
+            .frame(height: 48)
+            .glassEffect(.regular.interactive(), in: .capsule)
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 6)
+    }
+
+    private static func unifiedCountText(_ value: Int) -> String {
+        if value >= 10000 {
+            return String(format: "%.1f万", Double(value) / 10000)
+        }
+        return "\(value)"
+    }
+
     private var favoriteToolbarButton: some View {
         Button(action: toggleCollection) {
             Image(systemName: isCollected ? "star.fill" : "star")
@@ -784,6 +1013,9 @@ struct ThreadDetailView: View {
 
     private var moreToolbarMenu: some View {
         Menu {
+            Button(action: openThreadSearch) {
+                Label("搜索本吧", systemImage: "magnifyingglass")
+            }
             Button(action: requestMenuRefresh) {
                 Label("刷新", systemImage: "arrow.clockwise")
             }
@@ -1246,6 +1478,11 @@ struct ThreadDetailView: View {
             .onChange(of: scrollRequest) { request in
                 guard let request else { return }
                 performScrollRequest(request, proxy: scrollProxy)
+            }
+            .onChange(of: unifiedRepliesScrollRequest) { _ in
+                withAnimation {
+                    scrollProxy.scrollTo(ThreadDetailScrollTarget.replies, anchor: .top)
+                }
             }
             .onChange(of: initialDestinationScrollRequest) { _ in
                 performInitialDestinationScroll(proxy: scrollProxy)

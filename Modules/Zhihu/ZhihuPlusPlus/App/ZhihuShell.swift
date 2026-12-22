@@ -62,6 +62,14 @@ public struct ZhihuAggregateItem: Identifiable, Sendable {
     public let actionText: String?
     /// 热榜热度文本（如“1101 万热度”），非热榜为 nil。
     public let metricText: String?
+    /// 作者标识（第二包 C 组补）：authorID 为知乎 member id，
+    /// authorProfileKey 为 url_token（主页路由键，匿名用户为 nil）。
+    /// 旧构造点不传时为空/nil，内容接口在 feed/搜索/相关回答处补齐。
+    public let authorID: String
+    public let authorProfileKey: String?
+    /// 话题名（仅问题详情 topics 字段有来源；feed 条目无话题数据时为空，
+    /// 不拿问题标题冒充话题）。
+    public let topics: [String]
 
     public init(
         id: String,
@@ -80,7 +88,10 @@ public struct ZhihuAggregateItem: Identifiable, Sendable {
         answerCount: Int = 0,
         followerCount: Int = 0,
         actionText: String? = nil,
-        metricText: String? = nil
+        metricText: String? = nil,
+        authorID: String = "",
+        authorProfileKey: String? = nil,
+        topics: [String] = []
     ) {
         self.id = id
         self.authorName = authorName
@@ -99,6 +110,9 @@ public struct ZhihuAggregateItem: Identifiable, Sendable {
         self.followerCount = followerCount
         self.actionText = actionText
         self.metricText = metricText
+        self.authorID = authorID
+        self.authorProfileKey = authorProfileKey
+        self.topics = topics
     }
 }
 
@@ -189,6 +203,46 @@ public struct ZhihuDetailItem: Sendable {
     /// 收藏状态（第 7 步接真接口；想法/问题无收藏接口时恒 false/0）。
     public var isFavorited: Bool = false
     public var favoriteCount: Int = 0
+    /// 作者标识（第二包 C 组补）：主页路由键优先 profileKey（url_token），
+    /// 匿名用户（id "0"）两者皆空，壳层如实提示无主页。
+    public var authorID: String = ""
+    public var authorProfileKey: String? = nil
+    /// 真话题名：仅问题详情的 topics 字段（questionInclude 含 topics）。
+    /// 回答/文章详情接口未返回所属问题话题，保持空，右胶囊不冒充话题；
+    /// 回答改带 questionID，右胶囊显示问题标题、点进问题详情。
+    public var topics: [String] = []
+    /// 回答所属问题 id（右胶囊问题标题路由），其余形态为 nil。
+    public var questionID: String? = nil
+}
+
+/// 作者主页资料 DTO（第二包 C 组：统一作者主页用，
+/// 数据来自模块已有 ZhihuAPI.people / memberContentURL）。
+public struct ZhihuAuthorDTO: Sendable, Identifiable {
+    public let id: String
+    public let profileKey: String
+    public let name: String
+    public let headline: String
+    public let description: String
+    public let avatarURL: URL?
+    public let coverURL: URL?
+    public let followerCount: Int
+    public let followingCount: Int
+    public let answerCount: Int
+    public let articleCount: Int
+    public let voteupCount: Int
+    public let isFollowing: Bool
+}
+
+/// 作者主页内容面：回答 / 文章分页。
+public enum ZhihuAuthorContentKind: String, Sendable, CaseIterable {
+    case answers
+    case articles
+}
+
+public struct ZhihuAuthorContentPage: Sendable {
+    public let items: [ZhihuAggregateItem]
+    public let nextCursor: String?
+    public let hasMore: Bool
 }
 
 /// 收藏夹 DTO（统一详情收藏面板用）。
@@ -214,6 +268,9 @@ public final class ZhihuCommentItem: Identifiable, @unchecked Sendable {
     public let authorTag: String?
     public let childCount: Int
     public var children: [ZhihuCommentItem]
+    /// 评论作者标识（第二包 C 组补，点头像进主页用）。
+    public var authorID: String = ""
+    public var authorProfileKey: String? = nil
 
     public init(
         id: String, authorName: String, avatarURL: URL?, text: String,

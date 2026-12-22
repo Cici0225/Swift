@@ -253,7 +253,9 @@ struct UnifiedXDetailView: View {
   @State private var repostCount = 0
   @State private var actionError: String?
   @State private var playingVideo: URL?
-  @State private var showingAuthorPosts = false
+  @State private var topicRoute: UnifiedTopicRoute?
+  @State private var authorRoute: UnifiedAuthorRoute?
+  @State private var localCollected = false
   @AppStorage(UnifiedSettings.showSensitiveMediaKey)
   private var showSensitiveMedia = false
   @State private var revealedSensitive = false
@@ -269,7 +271,10 @@ struct UnifiedXDetailView: View {
             Text("回复链").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             ForEach(ancestors) { ancestor in
               Button { onOpenRelated(ancestor) } label: {
-                UnifiedPostCard(post: ancestor)
+                UnifiedPostCard(
+                  post: ancestor,
+                  onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .x) },
+                  onMention: { openMention($0) })
               }
               .buttonStyle(.plain)
             }
@@ -279,7 +284,10 @@ struct UnifiedXDetailView: View {
             Text(action).font(.caption).foregroundStyle(.secondary)
           }
           if !shown.body.isEmpty {
-            Text(shown.body.plainText)
+            UnifiedRichTextView(
+              rich: shown.body,
+              onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .x) },
+              onMention: { openMention($0) })
               .font(.body)
               .lineSpacing(5)
               .textSelection(.enabled)
@@ -287,7 +295,10 @@ struct UnifiedXDetailView: View {
           mediaSection(shown.media)
           if let quoted = shown.quoted?.post {
             Button { onOpenRelated(quoted) } label: {
-              UnifiedPostCard(post: quoted)
+              UnifiedPostCard(
+                post: quoted,
+                onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .x) },
+                onMention: { openMention($0) })
                 .overlay(
                   RoundedRectangle(cornerRadius: 16)
                     .stroke(Color(.separator), lineWidth: 0.5))
@@ -346,21 +357,34 @@ struct UnifiedXDetailView: View {
             if shown.author.id.isEmpty {
               actionError = "作者主页接口缺少作者 id"
             } else {
-              showingAuthorPosts = true
+              authorRoute = UnifiedAuthorRoute(post: shown)
             }
           },
-          onRight: { openUnifiedSearch($0) })
+          onRight: { topicRoute = UnifiedTopicRoute(name: $0, scope: .x) })
       }
       .safeAreaInset(edge: .bottom) {
-        UnifiedDetailBottomBar(
-          commentCount: shown.counts.comments ?? replies.count,
-          likeCount: likeCount, liked: liked,
-          onComment: {},
-          onLike: { Task { await toggleLike() } },
-          onShowComments: { withAnimation { proxy.scrollTo("replies", anchor: .top) } })
+        VStack(spacing: 2) {
+          UnifiedDetailBottomBar(
+            commentCount: shown.counts.comments ?? replies.count,
+            likeCount: likeCount, liked: liked,
+            onComment: {},
+            onLike: { Task { await toggleLike() } },
+            onShowComments: { withAnimation { proxy.scrollTo("replies", anchor: .top) } },
+            collected: localCollected,
+            onCollect: { localCollected = LocalCollectionStore.toggle(shown) })
+          Text(localCollected ? "已加入本地收藏（X 无 bookmark 接口，仅存本机）" : "收藏为本地收藏（X 无 bookmark 接口）")
+            .font(.caption2).foregroundStyle(.secondary)
+        }
       }
     }
     .task { await load() }
+    .onAppear { localCollected = LocalCollectionStore.isCollected(post) }
+    .navigationDestination(item: $topicRoute) { route in
+      UnifiedTopicDestinationView(route: route)
+    }
+    .navigationDestination(item: $authorRoute) { route in
+      UnifiedAuthorDestinationView(route: route)
+    }
     .alert("操作失败", isPresented: Binding(
       get: { actionError != nil }, set: { if !$0 { actionError = nil } }
     )) {
@@ -380,21 +404,6 @@ struct UnifiedXDetailView: View {
             .buttonStyle(.glass)
         }
     }
-    .sheet(isPresented: $showingAuthorPosts) {
-      NavigationStack {
-        XAuthorPostsView(author: shown.author, owner: shown.routeOwner) { related in
-          showingAuthorPosts = false
-          onOpenRelated(related)
-        }
-        .navigationTitle(shown.author.name)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-          ToolbarItem(placement: .cancellationAction) {
-            Button("关闭") { showingAuthorPosts = false }
-          }
-        }
-      }
-    }
   }
 
   private struct IdentifiedURL: Identifiable {
@@ -410,7 +419,12 @@ struct UnifiedXDetailView: View {
         Text("暂无回复").font(.footnote).foregroundStyle(.secondary)
       }
       ForEach(replies) { reply in
-        Button { onOpenRelated(reply) } label: { UnifiedPostCard(post: reply) }
+        Button { onOpenRelated(reply) } label: {
+          UnifiedPostCard(
+            post: reply,
+            onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .x) },
+            onMention: { openMention($0) })
+        }
           .buttonStyle(.plain)
           .onAppear {
             if reply.id.key == replies.last?.id.key {
@@ -476,6 +490,21 @@ struct UnifiedXDetailView: View {
     }
   }
 
+  /// 正文 @提及：与已知作者（焦点帖/引用/祖先/回复）handle 匹配时
+  /// 进其主页；X 接口未暴露按 handle 查作者，其余如实提示不猜。
+  private func openMention(_ rawName: String) {
+    let handle = rawName.trimmingCharacters(in: CharacterSet(charactersIn: "@"))
+    let candidates = [shown, shown.quoted?.post].compactMap { $0 } + ancestors + replies
+    if let match = candidates.first(where: {
+      ($0.author.handle ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "@"))
+        .caseInsensitiveCompare(handle) == .orderedSame && !$0.author.id.isEmpty
+    }) {
+      authorRoute = UnifiedAuthorRoute(post: match)
+    } else {
+      actionError = "X @\(handle) 主页需要作者 id，按 handle 查询的接口未暴露"
+    }
+  }
+
   private func load() async {
     liked = post.viewerState.isLiked
     likeCount = post.counts.likes ?? 0
@@ -537,96 +566,6 @@ struct UnifiedXDetailView: View {
     } catch {
       actionError = error.localizedDescription
     }
-  }
-}
-
-// MARK: - 作者主页（UserTweets）
-
-struct XAuthorPostsView: View {
-  let author: UnifiedAuthor
-  let owner: String
-  let onOpen: (UnifiedPost) -> Void
-  @State private var items: [UnifiedPost] = []
-  @State private var cursor: String?
-  @State private var hasMore = true
-  @State private var loaded = false
-  @State private var error: String?
-
-  var body: some View {
-    ScrollView {
-      LazyVStack(spacing: 12) {
-        HStack(spacing: 12) {
-          AsyncImage(url: author.avatarURL) { image in
-            image.resizable().scaledToFill()
-          } placeholder: {
-            Image(systemName: "person.crop.circle.fill").foregroundStyle(.secondary)
-          }
-          .frame(width: 52, height: 52)
-          .clipShape(Circle())
-          VStack(alignment: .leading, spacing: 2) {
-            Text(author.name).font(.headline)
-            if let handle = author.handle {
-              Text(handle).font(.subheadline).foregroundStyle(.secondary)
-            }
-          }
-          Spacer()
-        }
-        if let error {
-          HStack(spacing: 8) {
-            Text("主页加载失败：\(error)").font(.footnote).lineLimit(2)
-            Spacer()
-            Button("重试") { Task { await load(reset: true) } }
-              .font(.footnote.weight(.semibold))
-          }
-          .padding(12)
-          .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
-        }
-        ForEach(items) { item in
-          Button { onOpen(item) } label: { UnifiedPostCard(post: item) }
-            .buttonStyle(.plain)
-            .onAppear {
-              if item.id.key == items.last?.id.key {
-                Task { await load(reset: false) }
-              }
-            }
-        }
-        if !loaded {
-          ProgressView().padding(.vertical, 16)
-        } else if items.isEmpty, error == nil {
-          ContentUnavailableView("暂无帖子", systemImage: "xmark")
-            .padding(.top, 32)
-        }
-      }
-      .padding(.horizontal, 16)
-      .padding(.vertical, 12)
-    }
-    .refreshable { await load(reset: true) }
-    .task { await load(reset: true) }
-  }
-
-  private func load(reset: Bool) async {
-    if reset {
-      cursor = nil
-      hasMore = true
-    }
-    guard hasMore else { return }
-    do {
-      let page = try await XUnifiedAdapter().authorPostsPage(
-        authorID: author.id, owner: owner, cursor: cursor)
-      if reset {
-        items = page.items
-      } else {
-        var seen = Set(items.map(\.id.key))
-        items += page.items.filter { seen.insert($0.id.key).inserted }
-      }
-      cursor = page.nextCursor
-      hasMore = page.hasMore
-      error = nil
-    } catch {
-      self.error = error.localizedDescription
-      hasMore = false
-    }
-    loaded = true
   }
 }
 
