@@ -158,6 +158,14 @@ public struct TiebaAggregateItem: Identifiable, Sendable {
     public let text: String
     public let imageURLs: [URL]
     public let sourceLabel: String
+    // 统一模型字段（2026-12-22 统一架构第 1 步补齐）。
+    public let forumName: String?
+    public let authorLevelName: String?
+    public let replyCount: Int
+    public let viewCount: Int
+    public let likeCount: Int
+    public let isLiked: Bool
+    public let hasVideo: Bool
 
     public init(
         id: String,
@@ -167,7 +175,14 @@ public struct TiebaAggregateItem: Identifiable, Sendable {
         title: String,
         text: String,
         imageURLs: [URL],
-        sourceLabel: String
+        sourceLabel: String,
+        forumName: String? = nil,
+        authorLevelName: String? = nil,
+        replyCount: Int = 0,
+        viewCount: Int = 0,
+        likeCount: Int = 0,
+        isLiked: Bool = false,
+        hasVideo: Bool = false
     ) {
         self.id = id
         self.authorName = authorName
@@ -177,6 +192,13 @@ public struct TiebaAggregateItem: Identifiable, Sendable {
         self.text = text
         self.imageURLs = imageURLs
         self.sourceLabel = sourceLabel
+        self.forumName = forumName
+        self.authorLevelName = authorLevelName
+        self.replyCount = replyCount
+        self.viewCount = viewCount
+        self.likeCount = likeCount
+        self.isLiked = isLiked
+        self.hasVideo = hasVideo
     }
 }
 
@@ -642,7 +664,14 @@ final class TiebaRuntime: ObservableObject {
                         }
                         return nil
                     },
-                    sourceLabel: "贴吧"
+                    sourceLabel: "贴吧",
+                    forumName: thread.forumDisplayNameResolved,
+                    authorLevelName: thread.author.levelName,
+                    replyCount: thread.replyCount,
+                    viewCount: thread.viewCount,
+                    likeCount: thread.likeCount,
+                    isLiked: thread.isLiked,
+                    hasVideo: thread.hasVideo
                 )
             }
         let hasMore = threads.isEmpty == false

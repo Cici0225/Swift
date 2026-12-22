@@ -12,12 +12,7 @@ import UIKit
 import WeiboModule
 import ZhihuModule
 
-// MARK: - 聚合统一卡片模型
-//
-// 三平台适配器（各模块门面）把微博关注流 / 贴吧关注吧动态 / 知乎推荐流
-// 投影成同一形状，壳层在此混排。统一卡片组件按贴吧设计语言
-// （间距 / 圆角 / 字号层级 / 图片网格 / 玻璃材质）用 SwiftUI 实现，
-// 先在聚合页落地；后续替换微博/知乎/X 列表卡片时复用同一组件。
+// MARK: - 平台枚举（壳层导航用；内容模型见 UnifiedModel.swift）
 
 enum ShellPlatform: String, CaseIterable {
   case aggregate = "聚合"
@@ -47,135 +42,22 @@ enum ShellPlatform: String, CaseIterable {
   }
 }
 
-struct ShellFeedItem: Identifiable, Hashable {
-  let id: String  // "<platform>:<rawID>"
-  let platform: ShellPlatform
-  let rawID: String
-  let owner: String  // 微博多账号详情路由需要，其余为空
-  let authorName: String
-  let avatarURL: URL?
-  let date: Date?
-  let title: String
-  let text: String
-  let imageURLs: [URL]
-  let sourceLabel: String
-  var seq: Int = 0  // 拉取顺序，时间缺失时保持稳定排序
-}
-
-/// 统一卡片：作者行 + 来源标记 + 标题/正文 + 图片网格。
-struct ShellFeedCard: View {
-  let item: ShellFeedItem
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      HStack(spacing: 10) {
-        AsyncImage(url: item.avatarURL) { image in
-          image.resizable().scaledToFill()
-        } placeholder: {
-          Image(systemName: "person.crop.circle.fill")
-            .resizable()
-            .foregroundStyle(.secondary)
-        }
-        .frame(width: 36, height: 36)
-        .clipShape(Circle())
-
-        VStack(alignment: .leading, spacing: 1) {
-          Text(item.authorName.isEmpty ? item.sourceLabel : item.authorName)
-            .font(.subheadline.weight(.semibold))
-            .lineLimit(1)
-          if let date = item.date {
-            Text(date, style: .relative)
-              .font(.caption)
-              .foregroundStyle(.secondary)
-          }
-        }
-        Spacer()
-        Text(item.sourceLabel)
-          .font(.caption2.weight(.semibold))
-          .padding(.horizontal, 8)
-          .padding(.vertical, 3)
-          .background(item.platform.tint.opacity(0.14), in: Capsule())
-          .foregroundStyle(item.platform.tint)
-      }
-
-      if !item.title.isEmpty {
-        Text(item.title)
-          .font(.headline)
-          .lineLimit(3)
-      }
-      if !item.text.isEmpty, item.text != item.title {
-        Text(item.text)
-          .font(.body)
-          .foregroundStyle(.primary.opacity(0.88))
-          .lineLimit(item.title.isEmpty ? 6 : 3)
-      }
-
-      if !item.imageURLs.isEmpty {
-        ShellImageGrid(urls: item.imageURLs)
-      }
-    }
-    .padding(14)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
-    .clipped()
-  }
-}
-
-struct ShellImageGrid: View {
-  let urls: [URL]
-
-  var body: some View {
-    let shown = Array(urls.prefix(9))
-    if shown.count == 1 {
-      image(shown[0], aspect: 16.0 / 9.0)
-    } else {
-      let columns = shown.count == 2 || shown.count == 4 ? 2 : 3
-      LazyVGrid(
-        columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: columns),
-        spacing: 4
-      ) {
-        ForEach(Array(shown.enumerated()), id: \.offset) { _, url in
-          image(url, aspect: 1)
-        }
-      }
-    }
-  }
-
-  private func image(_ url: URL, aspect: CGFloat) -> some View {
-    // 先用透明占位定死宽高比再叠图片：AsyncImage 直接 scaledToFill
-    // 会按图片原始尺寸撑开卡片（横向溢出），且加载前后高度跳变
-    // 导致快速滑动时卡片残影重叠。占位定高后两者都消失。
-    Color.clear
-      .aspectRatio(aspect, contentMode: .fit)
-      .frame(maxWidth: .infinity)
-      .overlay {
-        AsyncImage(url: url) { image in
-          image.resizable().scaledToFill()
-        } placeholder: {
-          Color(.tertiarySystemFill)
-        }
-      }
-      .clipShape(RoundedRectangle(cornerRadius: 10))
-      .clipped()
-  }
-}
-
 // MARK: - 聚合混排流
 
 @MainActor
 @Observable
 final class AggregateFeedModel {
-  private(set) var items: [ShellFeedItem] = []
-  private(set) var errors: [ShellPlatform: String] = [:]
+  private(set) var items: [UnifiedPost] = []
+  private(set) var errors: [UnifiedPlatform: String] = [:]
   private(set) var isLoading = false
   private(set) var hasLoaded = false
 
-  private var cursors: [ShellPlatform: String?] = [:]
-  private var hasMore: [ShellPlatform: Bool] = [:]
+  private var cursors: [UnifiedPlatform: String?] = [:]
+  private var hasMore: [UnifiedPlatform: Bool] = [:]
   private var seq = 0
-  private let sources: [ShellPlatform] = [.weibo, .tieba, .zhihu]
+  private let adapters = UnifiedAdapters.aggregate
 
-  var canLoadMore: Bool { sources.contains { hasMore[$0] == true } }
+  var canLoadMore: Bool { adapters.contains { hasMore[$0.platform] == true } }
 
   func loadIfNeeded() async {
     guard !hasLoaded else { return }
@@ -186,24 +68,26 @@ final class AggregateFeedModel {
     guard !isLoading else { return }
     isLoading = true
     defer { isLoading = false; hasLoaded = true }
-    var collected: [ShellFeedItem] = []
-    var newErrors: [ShellPlatform: String] = [:]
-    await withTaskGroup(of: (ShellPlatform, Result<([ShellFeedItem], String?, Bool), Error>).self) { group in
-      for source in sources {
-        group.addTask { @MainActor in
-          do { return (source, .success(try await self.fetch(source, cursor: nil))) }
-          catch { return (source, .failure(error)) }
+    var collected: [UnifiedPost] = []
+    var newErrors: [UnifiedPlatform: String] = [:]
+    await withTaskGroup(
+      of: (UnifiedPlatform, Result<UnifiedPage, Error>).self
+    ) { group in
+      for adapter in adapters {
+        group.addTask {
+          do { return (adapter.platform, .success(try await adapter.page(cursor: nil))) }
+          catch { return (adapter.platform, .failure(error)) }
         }
       }
-      for await (source, result) in group {
+      for await (platform, result) in group {
         switch result {
-        case .success(let (pageItems, cursor, more)):
-          collected += pageItems
-          cursors[source] = cursor
-          hasMore[source] = more
+        case .success(let page):
+          collected += page.items
+          cursors[platform] = page.nextCursor
+          hasMore[platform] = page.hasMore
         case .failure(let error):
-          newErrors[source] = error.localizedDescription
-          hasMore[source] = false
+          newErrors[platform] = error.localizedDescription
+          hasMore[platform] = false
         }
       }
     }
@@ -216,45 +100,51 @@ final class AggregateFeedModel {
     isLoading = true
     defer { isLoading = false }
     var collected = items
-    await withTaskGroup(of: (ShellPlatform, Result<([ShellFeedItem], String?, Bool), Error>).self) { group in
-      for source in sources where hasMore[source] == true {
-        let cursor = cursors[source] ?? nil
-        group.addTask { @MainActor in
-          do { return (source, .success(try await self.fetch(source, cursor: cursor))) }
-          catch { return (source, .failure(error)) }
+    await withTaskGroup(
+      of: (UnifiedPlatform, Result<UnifiedPage, Error>).self
+    ) { group in
+      for adapter in adapters where hasMore[adapter.platform] == true {
+        let cursor = cursors[adapter.platform] ?? nil
+        group.addTask {
+          do { return (adapter.platform, .success(try await adapter.page(cursor: cursor))) }
+          catch { return (adapter.platform, .failure(error)) }
         }
       }
-      for await (source, result) in group {
+      for await (platform, result) in group {
         switch result {
-        case .success(let (pageItems, cursor, more)):
-          collected += pageItems
-          cursors[source] = cursor
-          hasMore[source] = more
-          errors[source] = nil
+        case .success(let page):
+          collected += page.items
+          cursors[platform] = page.nextCursor
+          hasMore[platform] = page.hasMore
+          errors[platform] = nil
         case .failure(let error):
-          errors[source] = error.localizedDescription
-          hasMore[source] = false
+          errors[platform] = error.localizedDescription
+          hasMore[platform] = false
         }
       }
     }
     items = merged(collected)
   }
 
-  func retry(_ source: ShellPlatform) async {
-    errors[source] = nil
-    hasMore[source] = true
-    if items.contains(where: { $0.platform == source }) {
+  func retry(_ platform: UnifiedPlatform) async {
+    errors[platform] = nil
+    hasMore[platform] = true
+    if items.contains(where: { $0.id.platform == platform }) {
       await loadMore()
     } else {
       await refresh()
     }
   }
 
-  private func merged(_ all: [ShellFeedItem]) -> [ShellFeedItem] {
+  private func merged(_ all: [UnifiedPost]) -> [UnifiedPost] {
     var seen = Set<String>()
-    let deduped = all.filter { seen.insert($0.id).inserted }
+    var deduped = all.filter { seen.insert($0.id.key).inserted }
+    for index in deduped.indices where deduped[index].seq == 0 {
+      seq += 1
+      deduped[index].seq = seq
+    }
     return deduped.sorted {
-      switch ($0.date, $1.date) {
+      switch ($0.createdAt, $1.createdAt) {
       case let (a?, b?): return a > b
       case (_?, nil): return true
       case (nil, _?): return false
@@ -262,49 +152,10 @@ final class AggregateFeedModel {
       }
     }
   }
-
-  private func fetch(
-    _ source: ShellPlatform, cursor: String?
-  ) async throws -> ([ShellFeedItem], String?, Bool) {
-    switch source {
-    case .weibo:
-      let page = try await WeiboEntry.aggregatePage(cursor: cursor)
-      return (page.items.map { item in
-        seq += 1
-        return ShellFeedItem(
-          id: "weibo:\(item.id)", platform: .weibo, rawID: item.id, owner: item.owner,
-          authorName: item.authorName, avatarURL: item.avatarURL, date: item.date,
-          title: item.title, text: item.text, imageURLs: item.imageURLs,
-          sourceLabel: item.sourceLabel, seq: seq)
-      }, page.nextCursor, page.hasMore)
-    case .tieba:
-      let page = try await TiebaEntry.aggregatePage(cursor: cursor)
-      return (page.items.map { item in
-        seq += 1
-        return ShellFeedItem(
-          id: "tieba:\(item.id)", platform: .tieba, rawID: item.id, owner: "",
-          authorName: item.authorName, avatarURL: item.avatarURL, date: item.date,
-          title: item.title, text: item.text, imageURLs: item.imageURLs,
-          sourceLabel: item.sourceLabel, seq: seq)
-      }, page.nextCursor, page.hasMore)
-    case .zhihu:
-      let page = try await ZhihuEntry.aggregatePage(cursor: cursor)
-      return (page.items.map { item in
-        seq += 1
-        return ShellFeedItem(
-          id: "zhihu:\(item.id)", platform: .zhihu, rawID: item.id, owner: "",
-          authorName: item.authorName, avatarURL: item.avatarURL, date: item.date,
-          title: item.title, text: item.text, imageURLs: item.imageURLs,
-          sourceLabel: item.sourceLabel, seq: seq)
-      }, page.nextCursor, page.hasMore)
-    case .aggregate, .x:
-      return ([], nil, false)
-    }
-  }
 }
 
 struct AggregateFeedView: View {
-  let onOpen: (ShellFeedItem) -> Void
+  let onOpen: (UnifiedPost) -> Void
   @State private var model = AggregateFeedModel()
   @State private var showingZhihuVerification = false
 
@@ -330,10 +181,10 @@ struct AggregateFeedView: View {
         }
 
         ForEach(model.items) { item in
-          Button { onOpen(item) } label: { ShellFeedCard(item: item) }
+          Button { onOpen(item) } label: { UnifiedPostCard(post: item) }
             .buttonStyle(.plain)
             .onAppear {
-              if item.id == model.items.last?.id {
+              if item.id.key == model.items.last?.id.key {
                 Task { await model.loadMore() }
               }
             }
@@ -708,6 +559,8 @@ struct UnifiedSettingsView: View {
 
   @Environment(\.dismiss) private var dismiss
   @AppStorage("shell.themeMode") private var themeMode = "system"
+  @AppStorage(UnifiedSettings.showSensitiveMediaKey)
+  private var showSensitiveMedia = false
   @State private var weibo = WeiboEntry.settingsSnapshot()
   @State private var zhihu = ZhihuEntry.settingsSnapshot()
   @State private var tiebaAutoSign = TiebaEntry.automaticSignEnabled
@@ -775,6 +628,7 @@ struct UnifiedSettingsView: View {
         }
 
         Section("内容过滤") {
+          Toggle("显示被标记为敏感内容的媒体", isOn: $showSensitiveMedia)
           Toggle("知乎质量过滤", isOn: zhihuBoolBinding(\.qualityFilter))
           Toggle("屏蔽知乎盐选付费内容", isOn: zhihuBoolBinding(\.blockPaidContent))
           Toggle("显示被屏蔽内容占位", isOn: zhihuBoolBinding(\.showFilteredPlaceholder))

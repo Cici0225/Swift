@@ -155,7 +155,16 @@ extension ZhihuEntry {
             sourceLabel: "知乎",
             avatarURL: target.author?.avatarURL,
             date: target.createdTime > 0 ? Date(timeIntervalSince1970: TimeInterval(target.createdTime)) : nil,
-            imageURLs: target.thumbnail.map { [$0] } ?? []
+            imageURLs: target.thumbnail.map { [$0] } ?? [],
+            kindLabel: target.kind.label,
+            authorHeadline: target.author?.headline.isEmpty == false
+                ? target.author?.headline : nil,
+            authorBadgeText: target.author?.badgeText,
+            voteupCount: target.voteupCount,
+            commentCount: target.commentCount,
+            answerCount: target.answerCount,
+            followerCount: target.followerCount,
+            actionText: item.actionText
         )
     }
 }

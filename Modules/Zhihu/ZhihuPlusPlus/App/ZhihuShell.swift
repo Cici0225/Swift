@@ -49,6 +49,15 @@ public struct ZhihuAggregateItem: Identifiable, Sendable {
     public let avatarURL: URL?
     public let date: Date?
     public let imageURLs: [URL]
+    // 统一模型字段（2026-12-22 统一架构第 1 步补齐）。
+    public let kindLabel: String
+    public let authorHeadline: String?
+    public let authorBadgeText: String?
+    public let voteupCount: Int
+    public let commentCount: Int
+    public let answerCount: Int
+    public let followerCount: Int
+    public let actionText: String?
 
     public init(
         id: String,
@@ -58,7 +67,15 @@ public struct ZhihuAggregateItem: Identifiable, Sendable {
         sourceLabel: String,
         avatarURL: URL?,
         date: Date?,
-        imageURLs: [URL]
+        imageURLs: [URL],
+        kindLabel: String = "",
+        authorHeadline: String? = nil,
+        authorBadgeText: String? = nil,
+        voteupCount: Int = 0,
+        commentCount: Int = 0,
+        answerCount: Int = 0,
+        followerCount: Int = 0,
+        actionText: String? = nil
     ) {
         self.id = id
         self.authorName = authorName
@@ -68,6 +85,14 @@ public struct ZhihuAggregateItem: Identifiable, Sendable {
         self.avatarURL = avatarURL
         self.date = date
         self.imageURLs = imageURLs
+        self.kindLabel = kindLabel
+        self.authorHeadline = authorHeadline
+        self.authorBadgeText = authorBadgeText
+        self.voteupCount = voteupCount
+        self.commentCount = commentCount
+        self.answerCount = answerCount
+        self.followerCount = followerCount
+        self.actionText = actionText
     }
 }
 

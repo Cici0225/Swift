@@ -3,6 +3,19 @@ import SwiftUI
 import UIKit
 
 /// 聚合流里的一条微博，壳层只读展示；点开走 openAggregateItem(id:owner:)。
+/// 转发原文的一层投影（统一模型 quoted 用；更深链在详情页展开）。
+public struct WeiboAggregateQuote: Sendable {
+    public let id: String
+    public let authorName: String
+    public let text: String
+    public let avatarURL: URL?
+    public let date: Date?
+    public let imageURLs: [URL]
+    public let repostsCount: Int
+    public let commentsCount: Int
+    public let likesCount: Int
+}
+
 public struct WeiboAggregateItem: Identifiable, Sendable {
     public let id: String
     /// 来源账号 id（"weibo:<uid>"）；游客为 ""。
@@ -14,10 +27,23 @@ public struct WeiboAggregateItem: Identifiable, Sendable {
     public let avatarURL: URL?
     public let date: Date?
     public let imageURLs: [URL]
+    // 统一模型字段（2026-12-22 统一架构第 1 步补齐）。
+    public let authorID: String
+    public let authorVerified: Bool
+    public let repostsCount: Int
+    public let commentsCount: Int
+    public let likesCount: Int
+    public let liked: Bool
+    public let quoted: WeiboAggregateQuote?
+    public let videoCoverURL: URL?
 
     public init(
         id: String, owner: String, authorName: String, title: String, text: String,
-        sourceLabel: String, avatarURL: URL?, date: Date?, imageURLs: [URL]
+        sourceLabel: String, avatarURL: URL?, date: Date?, imageURLs: [URL],
+        authorID: String = "", authorVerified: Bool = false,
+        repostsCount: Int = 0, commentsCount: Int = 0, likesCount: Int = 0,
+        liked: Bool = false, quoted: WeiboAggregateQuote? = nil,
+        videoCoverURL: URL? = nil
     ) {
         self.id = id
         self.owner = owner
@@ -28,6 +54,14 @@ public struct WeiboAggregateItem: Identifiable, Sendable {
         self.avatarURL = avatarURL
         self.date = date
         self.imageURLs = imageURLs
+        self.authorID = authorID
+        self.authorVerified = authorVerified
+        self.repostsCount = repostsCount
+        self.commentsCount = commentsCount
+        self.likesCount = likesCount
+        self.liked = liked
+        self.quoted = quoted
+        self.videoCoverURL = videoCoverURL
     }
 }
 
@@ -197,7 +231,29 @@ extension WeiboEntry {
                 date: status.createdAt,
                 imageURLs: (status.pics + status.mixedPics).compactMap {
                     URL(string: $0.variant(for: 400).url)
-                })
+                },
+                authorID: status.user?.id ?? "",
+                authorVerified: status.user?.verifiedType != nil,
+                repostsCount: status.repostsCount,
+                commentsCount: status.commentsCount,
+                likesCount: status.likesCount,
+                liked: status.liked,
+                quoted: status.retweeted.map { quoted in
+                    WeiboAggregateQuote(
+                        id: quoted.id,
+                        authorName: quoted.user?.screenName ?? "",
+                        text: plainStatusText(quoted.text),
+                        avatarURL: quoted.user?.avatarURL.flatMap { URL(string: $0) },
+                        date: quoted.createdAt,
+                        imageURLs: (quoted.pics + quoted.mixedPics).compactMap {
+                            URL(string: $0.variant(for: 400).url)
+                        },
+                        repostsCount: quoted.repostsCount,
+                        commentsCount: quoted.commentsCount,
+                        likesCount: quoted.likesCount)
+                },
+                videoCoverURL: (status.video ?? status.mixedVideos.first)?
+                    .coverURL.flatMap { URL(string: $0) })
         }
         return WeiboAggregatePage(
             items: items, nextCursor: page.nextCursor, hasMore: page.nextCursor != nil)

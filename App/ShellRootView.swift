@@ -286,19 +286,19 @@ final class ShellModel {
   /// 聚合详情宿主：详情推在壳层呈现的独立导航栈上，三平台同一
   /// 全屏转场；关闭后回到聚合原位置（聚合页状态不销毁）。
   func makeAggregateDetailViewController(
-    _ item: ShellFeedItem, onClose: @escaping @MainActor () -> Void
+    _ post: UnifiedPost, onClose: @escaping @MainActor () -> Void
   ) -> UIViewController? {
-    switch item.platform {
+    switch post.id.platform {
     case .weibo:
       return WeiboEntry.makeAggregateDetailViewController(
-        id: item.rawID, owner: item.owner, onClose: onClose)
+        id: post.id.rawID, owner: post.routeOwner, onClose: onClose)
     case .tieba:
-      guard let id = Int64(item.rawID) else { return nil }
+      guard let id = Int64(post.id.rawID) else { return nil }
       return TiebaEntry.makeThreadDetailViewController(id: id, onClose: onClose)
     case .zhihu:
       return ZhihuEntry.makeAggregateDetailViewController(
-        id: item.rawID, onClose: onClose)
-    case .aggregate, .x:
+        id: post.id.rawID, onClose: onClose)
+    case .x:
       return nil
     }
   }
@@ -342,7 +342,7 @@ final class ShellModel {
 struct ShellRootView: View {
   @State private var model = ShellModel()
   @Namespace private var bottomPill
-  @State private var presentedDetail: ShellFeedItem?
+  @State private var presentedDetail: UnifiedPost?
   @AppStorage("shell.themeMode") private var themeMode = "system"
 
   var body: some View {
@@ -373,8 +373,8 @@ struct ShellRootView: View {
       themeMode == "light" ? .light : themeMode == "dark" ? .dark : nil)
     .fullScreenCover(item: $presentedDetail, onDismiss: {
       model.clearAggregateDetail()
-    }) { item in
-      AggregateDetailCover(item: item, model: model) {
+    }) { post in
+      AggregateDetailCover(post: post, model: model) {
         presentedDetail = nil
       }
     }
@@ -384,7 +384,7 @@ struct ShellRootView: View {
   private func contentView(_ content: ShellContent) -> some View {
     switch content {
     case .aggregateHome:
-      AggregateFeedView { item in presentedDetail = item }
+      AggregateFeedView { post in presentedDetail = post }
     case .aggregateFollowing:
       AggregateFollowingView { target in model.openAggregateFollowing(target) }
     case .aggregateSearch:
@@ -507,7 +507,7 @@ private struct HostedViewController: UIViewControllerRepresentable {
 
 /// 聚合详情全屏宿主：VC 只创建一次，视图重渲染不重置详情导航栈。
 private struct AggregateDetailCover: View {
-  let item: ShellFeedItem
+  let post: UnifiedPost
   let model: ShellModel
   let onClose: @MainActor () -> Void
   @State private var controller: UIViewController?
@@ -531,7 +531,7 @@ private struct AggregateDetailCover: View {
     }
     .onAppear {
       guard controller == nil, !failed else { return }
-      controller = model.makeAggregateDetailViewController(item, onClose: onClose)
+      controller = model.makeAggregateDetailViewController(post, onClose: onClose)
       failed = controller == nil
     }
   }
