@@ -2,7 +2,7 @@
 //
 // 首页推荐单流 / 搜索（热榜+发现精选+搜索）/ 详情 / 评论全部走
 // 统一模型 + 统一卡片（贴吧 UI），知乎模块只提供内容接口 DTO。
-// 关注页保持通知接口缺席占位；账号页仍用模块账号宿主（登录/收藏）。
+// 消息页保持通知接口缺席占位；账号页仍用模块账号宿主（登录/收藏）。
 import SwiftUI
 import ZhihuModule
 
@@ -35,7 +35,7 @@ struct ZhihuUnifiedRootView: View {
           }
         case .following:
           ContentUnavailableView {
-            Label("关注", systemImage: "bell.slash")
+            Label("消息", systemImage: "bell.slash")
           } description: {
             Text("知乎暂无通知接口，关注的人的新动态暂时无法在这里显示。")
           }
@@ -199,6 +199,7 @@ struct ZhihuFeedListView: View {
         .padding(.top, topPadding)
         .padding(.bottom, 96)
       }
+      .shellScrollCollapse()
       .refreshable { await model.refresh() }
       .task { await model.loadIfNeeded() }
       .onChange(of: scrollToken) { _, _ in

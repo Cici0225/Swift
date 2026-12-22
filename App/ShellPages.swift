@@ -1,4 +1,4 @@
-// 壳层共用页面：聚合混排流 / 聚合关注 / 聚合搜索 / 共用「我的」。
+// 壳层共用页面：聚合混排流 / 聚合消息 / 聚合搜索 / 共用「我的」。
 // 自旧壳 TiebaLite/ShellPages.swift 复制，适配新贴吧模块：
 // import TiebaNative -> TiebaModule、TiebaShellBridge -> TiebaEntry、
 // accountSummary() 改为 async；一键签到经 onSignAll 回调走
@@ -205,6 +205,7 @@ struct AggregateFeedView: View {
       .padding(.top, 64)
       .padding(.bottom, 96)
     }
+    .shellScrollCollapse()
     .background(Color(.systemBackground))
     .refreshable { await model.refresh() }
     .task { await model.loadIfNeeded() }
@@ -226,14 +227,14 @@ struct HostedShellViewController: UIViewControllerRepresentable {
   func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}
 }
 
-// MARK: - 聚合关注（通知汇总入口）
+// MARK: - 聚合消息（通知汇总入口）
 
 struct AggregateFollowingView: View {
   let onOpen: (ShellPlatform) -> Void
 
   var body: some View {
     List {
-      Section("通知") {
+      Section("消息") {
         row(.weibo, subtitle: "微博通知")
         row(.tieba, subtitle: "贴吧消息")
         HStack(spacing: 12) {

@@ -54,7 +54,7 @@ final class UnreadNoticesController {
             guard generation == self.generation else { return true }
             // Loading a list marks it read on Weibo's side, so a tab opened
             // since the check went out is up to date.
-            state = UnreadNotices(kinds: state.kinds.union(unread.kinds).subtracting(readDuringCheck))
+            state = state.merging(unread, excluding: readDuringCheck)
         } catch {
             devLog("unread notices: \(WeiboError.of(error))")
         }

@@ -25,24 +25,52 @@ enum NoticeKind: Int, Sendable, Hashable, CaseIterable, Identifiable {
 
 /// Which [NoticeKind]s have something the user hasn't seen.
 struct UnreadNotices: Sendable, Hashable {
-    var kinds: Set<NoticeKind> = []
+    /// Per-kind unread counts as reported by `remind/push_count`
+    /// (only kinds with something unread are present).
+    var counts: [NoticeKind: Int] = [:]
 
-    var any: Bool { !kinds.isEmpty }
+    var kinds: Set<NoticeKind> { Set(counts.keys) }
+    var any: Bool { !counts.isEmpty }
+    /// Total unread across kinds, for the shell's 消息 badge.
+    var total: Int { counts.values.reduce(0, +) }
 
-    func has(_ kind: NoticeKind) -> Bool { kinds.contains(kind) }
+    func has(_ kind: NoticeKind) -> Bool { counts[kind] != nil }
 
-    func without(_ kind: NoticeKind) -> UnreadNotices { UnreadNotices(kinds: kinds.subtracting([kind])) }
+    func without(_ kind: NoticeKind) -> UnreadNotices {
+        var counts = counts
+        counts[kind] = nil
+        return UnreadNotices(counts: counts)
+    }
+
+    /// A check only adds marks: keep the larger count per kind, then drop
+    /// kinds read while the check was out.
+    func merging(_ newer: UnreadNotices, excluding read: Set<NoticeKind>) -> UnreadNotices {
+        var merged = counts
+        for (kind, count) in newer.counts {
+            merged[kind] = max(merged[kind] ?? 0, count)
+        }
+        for kind in read { merged[kind] = nil }
+        return UnreadNotices(counts: merged)
+    }
 
     /// Reads the counts of `remind/push_count`, which sit at the top level and
-    /// may leave out the ones that are 0 (PLAN §8).
+    /// may leave out the ones that are 0 (PLAN §8). `mention_*` and
+    /// `all_mention_*` describe the same mentions, so take the larger rather
+    /// than summing both.
     static func from(_ json: JSON) -> UnreadNotices {
-        func counts(_ keys: String...) -> Bool { keys.contains { (json[$0]?.int ?? 0) > 0 } }
-        var kinds: Set<NoticeKind> = []
-        if counts("cmt") { kinds.insert(.comments) }
-        if counts("mention_status", "all_mention_status") { kinds.insert(.mentionStatuses) }
-        if counts("mention_cmt", "all_mention_cmt") { kinds.insert(.mentionComments) }
-        if counts("attitude") { kinds.insert(.likes) }
-        return UnreadNotices(kinds: kinds)
+        func count(_ keys: String...) -> Int {
+            keys.map { max(0, Int(json[$0]?.int ?? 0)) }.max() ?? 0
+        }
+        var counts: [NoticeKind: Int] = [:]
+        let comments = count("cmt")
+        if comments > 0 { counts[.comments] = comments }
+        let mentionStatuses = count("mention_status", "all_mention_status")
+        if mentionStatuses > 0 { counts[.mentionStatuses] = mentionStatuses }
+        let mentionComments = count("mention_cmt", "all_mention_cmt")
+        if mentionComments > 0 { counts[.mentionComments] = mentionComments }
+        let likes = count("attitude")
+        if likes > 0 { counts[.likes] = likes }
+        return UnreadNotices(counts: counts)
     }
 }
 

@@ -10,10 +10,10 @@ public enum WeiboEntry {
     static var graph: AppGraph?
     static var rootViewController: UIViewController?
     static var chromeVisibilityChanged: ((Bool) -> Void)?
-    static var unreadChange: ((Bool) -> Void)?
+    static var unreadChange: ((Int) -> Void)?
     /// 最近一次上报的壳栏可见性 / 未读状态，供回调后设置时补发。
     static var lastChromeVisibility: Bool?
-    static var lastUnread: Bool?
+    static var lastUnread: Int?
     /// aggregatePage 取回的 Status 缓存（id -> Status），供详情页 initial。
     static var aggregateStatuses: [String: Status] = [:]
     static var aggregateStatusOrder: [String] = []

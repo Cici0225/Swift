@@ -58,12 +58,12 @@ struct RootView: View {
             // onAppear 补初始值（也是壳切回本平台时的再同步）。
             .onAppear {
                 WeiboEntry.notifyChromeVisibility(chromeVisible)
-                WeiboEntry.notifyUnread(graph.unread.state.any)
+                WeiboEntry.notifyUnread(graph.unread.state.total)
             }
             .onChange(of: chromeVisible) { _, visible in
                 WeiboEntry.notifyChromeVisibility(visible)
             }
-            .onChange(of: graph.unread.state.any) { _, unread in
+            .onChange(of: graph.unread.state.total) { _, unread in
                 WeiboEntry.notifyUnread(unread)
             }
     }

@@ -103,8 +103,9 @@ extension WeiboEntry {
         }
     }
 
-    /// 微博通知未读状态变化；设置时同样补发最近状态（如有）。
-    public static var onUnreadChange: ((Bool) -> Void)? {
+    /// 微博通知未读总数变化（remind/push_count 四类计数之和）；
+    /// 设置时同样补发最近状态（如有）。
+    public static var onUnreadChange: ((Int) -> Void)? {
         get { unreadChange }
         set {
             unreadChange = newValue
@@ -117,7 +118,7 @@ extension WeiboEntry {
         chromeVisibilityChanged?(visible)
     }
 
-    static func notifyUnread(_ unread: Bool) {
+    static func notifyUnread(_ unread: Int) {
         lastUnread = unread
         unreadChange?(unread)
     }
@@ -187,6 +188,22 @@ extension WeiboEntry {
         let graph = ensureGraph()
         guard graph.router.paths[graph.router.tab]?.last != .accounts else { return }
         graph.router.push(.accounts)
+    }
+
+    /// 打开发现布页（"weibo" / "x" 按 feed 选账号）。呈现挂在根视图上，
+    /// 壳层须先切到微博/X 平台根容器再调用；未登录时改唤起登录。
+    public static func showCompose(feed: String) {
+        setFeed(feed)
+        let graph = ensureGraph()
+        let isX = feed.lowercased() == "x"
+        let signedIn = isX
+            ? graph.accounts.accounts.contains { $0.platform == .x && !$0.expired }
+            : graph.session.state.uid != nil
+        if signedIn {
+            graph.router.showingCompose = true
+        } else {
+            showLogin(feed: feed)
+        }
     }
 
     /// 打开登录 sheet 并直达对应平台（"weibo" / "x"；其它值进平台选择页）。

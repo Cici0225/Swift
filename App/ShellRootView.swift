@@ -7,14 +7,15 @@ import ZhihuModule
 
 // MARK: - 壳状态
 //
-// 顶栏五项平台（聚合/微博/贴吧/知乎/X）+ 全平台统一底栏
-// （首页/关注/我的/搜索，悬浮玻璃胶囊）。各模块根 VC 经
+// 顶栏五项平台（聚合/微博/贴吧/知乎/X，右上 + 发布/添加平台）+
+// XHSNative 形态底栏（左宽胶囊 首页+消息/中胶囊 我的/右圆钮 搜索，
+// 系统液态玻璃，滚动收起）。各模块根 VC 经
 // UIViewControllerRepresentable 嵌入并缓存保活：平台/页签切换
 // 只显隐内容，不销毁，导航栈与列表状态保留。
 //
 // 底栏映射：
 //   首页 -> 各平台 home（聚合为混排流）
-//   关注 -> 微博/X notifications、贴吧 following（消息）、
+//   消息 -> 微博/X notifications、贴吧 following（消息）、
 //           知乎 following、聚合通知汇总页
 //   我的 -> 共用 MyPageView（全平台同一页）
 //   搜索 -> 微博/X search、贴吧 search、知乎 search、聚合搜索汇总页
@@ -23,7 +24,7 @@ import ZhihuModule
 
 enum ShellTab: Int, CaseIterable {
   case home, following, mine, search
-  var title: String { ["首页", "关注", "我的", "搜索"][rawValue] }
+  var title: String { ["首页", "消息", "我的", "搜索"][rawValue] }
   var icon: String { ["house", "bell", "person", "magnifyingglass"][rawValue] }
   /// magnifyingglass 无 .fill 变体，选中态保持原图靠胶囊高亮区分。
   var selectedIcon: String {
@@ -46,8 +47,11 @@ final class ShellModel {
   var platformOverride = false
   /// 各平台是否停在详情页（详情时收起壳层顶/底栏）。
   var detailVisible: [ShellPlatform: Bool] = [:]
-  /// 微博通知未读（底栏「关注」红点）。
-  var weiboUnread = false
+  /// 微博通知未读总数（底栏「消息」角标；贴吧/知乎无未读计数接口，
+  /// 角标只反映微博真实计数，无数据不编造）。
+  var weiboUnreadCount = 0
+  /// 滚动收起：向下滚内容时底栏缩小，上滚/切页签恢复。
+  var bottomBarCollapsed = false
   private(set) var createdContents: Set<ShellContent> = [.aggregateHome]
 
   let tiebaController = TiebaShellController()
@@ -67,7 +71,7 @@ final class ShellModel {
       self?.detailVisible[.x] = !atRoot
     }
     WeiboEntry.onUnreadChange = { [weak self] unread in
-      self?.weiboUnread = unread
+      self?.weiboUnreadCount = unread
     }
   }
 
@@ -104,6 +108,7 @@ final class ShellModel {
   // MARK: 平台 / 页签切换
 
   func switchPlatform(_ next: ShellPlatform) {
+    bottomBarCollapsed = false
     platform = next
     platformOverride = false
     markCreated()
@@ -111,6 +116,7 @@ final class ShellModel {
   }
 
   func selectTab(_ next: ShellTab) {
+    bottomBarCollapsed = false
     if next == tab, !platformOverride {
       reselectCurrentTab()
       return
@@ -333,6 +339,54 @@ final class ShellModel {
     markCreated()
     applySelection()
   }
+
+  // MARK: 右上 + 发布（接各平台现有入口，不深做）
+
+  /// 发微博 / 发 X 帖：切到对应平台根容器后唤起模块发现布页
+  /// （未登录时模块改唤起登录）。
+  func openCompose(_ target: ShellPlatform) {
+    let feed = target == .x ? "x" : "weibo"
+    showPlatformRoot(target, tab: .home) {
+      WeiboEntry.setFeed(feed)
+      _ = WeiboEntry.selectTab("home")
+      WeiboEntry.showCompose(feed: feed)
+    }
+  }
+}
+
+// MARK: - 滚动收起底栏（壳层 SwiftUI 页上报）
+//
+// 聚合/知乎统一页的 ScrollView 经环境回调上报滚动方向；
+// 托管模块页（微博/贴吧）内部滚动不经壳层，底栏保持展开，
+// 详情收起行为不变。
+
+struct ShellScrollCollapseKey: EnvironmentKey {
+  static let defaultValue: @MainActor (CGFloat, CGFloat) -> Void = { _, _ in }
+}
+
+extension EnvironmentValues {
+  var shellScrollCollapse: @MainActor (CGFloat, CGFloat) -> Void {
+    get { self[ShellScrollCollapseKey.self] }
+    set { self[ShellScrollCollapseKey.self] = newValue }
+  }
+}
+
+extension View {
+  /// 向下滚（内容上移）收起底栏，上滚或回到顶部恢复。
+  func shellScrollCollapse() -> some View {
+    modifier(ShellScrollCollapseModifier())
+  }
+}
+
+private struct ShellScrollCollapseModifier: ViewModifier {
+  @Environment(\.shellScrollCollapse) private var report
+
+  func body(content: Content) -> some View {
+    content.onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.y }) {
+      old, new in
+      report(old, new)
+    }
+  }
 }
 
 // MARK: - 根视图
@@ -341,6 +395,8 @@ struct ShellRootView: View {
   @State private var model = ShellModel()
   @Namespace private var bottomPill
   @State private var presentedDetail: UnifiedPost?
+  @State private var showingAddPlatform = false
+  @State private var showingTiebaComposePicker = false
   @AppStorage("shell.themeMode") private var themeMode = "system"
 
   var body: some View {
@@ -369,6 +425,20 @@ struct ShellRootView: View {
     }
     .preferredColorScheme(
       themeMode == "light" ? .light : themeMode == "dark" ? .dark : nil)
+    .environment(\.shellScrollCollapse) { old, new in
+      if new > 80, new - old > 6 {
+        model.bottomBarCollapsed = true
+      } else if old - new > 6 || new <= 0 {
+        model.bottomBarCollapsed = false
+      }
+    }
+    .sheet(isPresented: $showingAddPlatform) { AddPlatformView() }
+    .sheet(isPresented: $showingTiebaComposePicker) {
+      TiebaComposeForumPicker { forum in
+        showingTiebaComposePicker = false
+        model.openForum(forum)
+      }
+    }
     .fullScreenCover(item: $presentedDetail, onDismiss: {
       model.clearAggregateDetail()
     }) { post in
@@ -406,9 +476,24 @@ struct ShellRootView: View {
     }
   }
 
-  // MARK: 顶栏：中央悬浮玻璃胶囊平台菜单
+  // MARK: 顶栏：中央悬浮玻璃胶囊平台菜单 + 右上 +（发布/添加平台）
 
   private var topBar: some View {
+    ZStack {
+      platformMenu
+      HStack {
+        Spacer()
+        plusMenu
+      }
+      .padding(.horizontal, 16)
+    }
+    .padding(.top, 4)
+    .opacity(model.chromeHidden ? 0 : 1)
+    .offset(y: model.chromeHidden ? -56 : 0)
+    .allowsHitTesting(!model.chromeHidden)
+  }
+
+  private var platformMenu: some View {
     Menu {
       ForEach(ShellPlatform.allCases, id: \.self) { candidate in
         Button {
@@ -436,61 +521,162 @@ struct ShellRootView: View {
       .frame(height: 40)
       .glassEffect(.regular.interactive(), in: .capsule)
     }
-    .padding(.top, 4)
-    .opacity(model.chromeHidden ? 0 : 1)
-    .offset(y: model.chromeHidden ? -56 : 0)
-    .allowsHitTesting(!model.chromeHidden)
     .accessibilityLabel("切换平台，当前\(model.platform.rawValue)")
   }
 
-  // MARK: 底栏：悬浮玻璃胶囊四项，选中胶囊滑动高亮
+  /// 右上 +：发布（按当前平台接现有入口）与添加平台。
+  /// 聚合无单一平台，给微博/贴吧两个发布入口；知乎无发布接口，置灰说明。
+  private var plusMenu: some View {
+    Menu {
+      Section("发布") {
+        switch model.platform {
+        case .aggregate:
+          Button {
+            model.openCompose(.weibo)
+          } label: {
+            Label("发微博", systemImage: "square.and.pencil")
+          }
+          Button {
+            showingTiebaComposePicker = true
+          } label: {
+            Label("发贴吧帖子", systemImage: "text.bubble")
+          }
+        case .weibo:
+          Button {
+            model.openCompose(.weibo)
+          } label: {
+            Label("发微博", systemImage: "square.and.pencil")
+          }
+        case .x:
+          Button {
+            model.openCompose(.x)
+          } label: {
+            Label("发帖子", systemImage: "square.and.pencil")
+          }
+        case .tieba:
+          Button {
+            showingTiebaComposePicker = true
+          } label: {
+            Label("发帖子（选吧）", systemImage: "text.bubble")
+          }
+        case .zhihu:
+          Button {
+          } label: {
+            Label("知乎暂无发布入口", systemImage: "questionmark.bubble")
+          }
+          .disabled(true)
+        }
+      }
+      Section {
+        Button {
+          showingAddPlatform = true
+        } label: {
+          Label("添加平台", systemImage: "plus.app")
+        }
+      }
+    } label: {
+      Image(systemName: "plus")
+        .font(.body.weight(.semibold))
+        .foregroundStyle(.primary)
+        .frame(width: 40, height: 40)
+        .glassEffect(.regular.interactive(), in: Circle())
+    }
+    .accessibilityLabel("发布或添加平台")
+  }
+
+  // MARK: 底栏：XHSNative 形态（左宽胶囊 首页+消息 / 中胶囊 我的 / 右圆钮 搜索）
+  //
+  // 系统液态玻璃，参数量级照调研：胶囊高 56、组间 gap 10、
+  // 左右留白 16、底边距 10；滚动收起时整体缩小（壳层页上报，
+  // 见 ShellScrollCollapseModifier），详情时整栏收起（chromeHidden）。
 
   private var bottomBar: some View {
-    HStack(spacing: 0) {
-      ForEach(ShellTab.allCases, id: \.self) { tab in
-        Button {
-          model.selectTab(tab)
-        } label: {
-          VStack(spacing: 2) {
-            Image(systemName: tab == model.tab ? tab.selectedIcon : tab.icon)
-              .font(.system(size: 20))
-              .overlay(alignment: .topTrailing) {
-                if tab == .following, model.weiboUnread {
-                  Circle()
-                    .fill(.red)
-                    .frame(width: 8, height: 8)
-                    .offset(x: 6, y: -2)
-                }
-              }
-            Text(tab.title)
-              .font(.system(size: 10, weight: .medium))
-          }
-          .foregroundStyle(tab == model.tab ? .primary : .secondary)
-          .frame(maxWidth: .infinity)
-          .frame(height: 52)
+    HStack(spacing: 10) {
+      // 左宽胶囊：首页 + 消息（带未读角标）
+      HStack(spacing: 0) {
+        bottomTabButton(.home)
+        bottomTabButton(.following)
+      }
+      .padding(4)
+      .glassEffect(.regular, in: .capsule)
+      .shadow(color: .black.opacity(0.12), radius: 16, y: 4)
+
+      // 中胶囊：我的
+      bottomTabButton(.mine)
+        .frame(width: 76)
+        .padding(4)
+        .glassEffect(.regular, in: .capsule)
+        .shadow(color: .black.opacity(0.12), radius: 16, y: 4)
+
+      // 右独立圆形搜索钮
+      Button {
+        model.selectTab(.search)
+      } label: {
+        Image(systemName: "magnifyingglass")
+          .font(.system(size: 20, weight: .semibold))
+          .foregroundStyle(model.tab == .search ? .primary : .secondary)
+          .frame(width: 56, height: 56)
           .background {
-            if tab == model.tab {
-              Capsule()
-                .fill(Color.primary.opacity(0.10))
-                .matchedGeometryEffect(id: "bottomPill", in: bottomPill)
+            if model.tab == .search {
+              Circle().fill(Color.primary.opacity(0.10))
             }
           }
-          .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(tab.title)
-        .accessibilityAddTraits(tab == model.tab ? .isSelected : [])
+          .contentShape(Circle())
       }
+      .buttonStyle(.plain)
+      .glassEffect(.regular.interactive(), in: Circle())
+      .shadow(color: .black.opacity(0.12), radius: 16, y: 4)
+      .accessibilityLabel("搜索")
+      .accessibilityAddTraits(model.tab == .search ? .isSelected : [])
     }
-    .padding(5)
-    .glassEffect(.regular, in: .capsule)
-    .shadow(color: .black.opacity(0.12), radius: 16, y: 4)
-    .padding(.horizontal, 24)
-    .padding(.bottom, 6)
+    .padding(.horizontal, 16)
+    .padding(.bottom, 10)
+    .scaleEffect(model.bottomBarCollapsed ? 0.82 : 1, anchor: .bottom)
     .opacity(model.chromeHidden ? 0 : 1)
-    .offset(y: model.chromeHidden ? 90 : 0)
+    .offset(y: model.chromeHidden ? 90 : (model.bottomBarCollapsed ? 6 : 0))
     .allowsHitTesting(!model.chromeHidden)
     .animation(.spring(duration: 0.38, bounce: 0.18), value: model.tab)
+    .animation(.spring(duration: 0.35, bounce: 0.15), value: model.bottomBarCollapsed)
+  }
+
+  private func bottomTabButton(_ tab: ShellTab) -> some View {
+    Button {
+      model.selectTab(tab)
+    } label: {
+      VStack(spacing: 2) {
+        Image(systemName: tab == model.tab ? tab.selectedIcon : tab.icon)
+          .font(.system(size: 20))
+          .overlay(alignment: .topTrailing) {
+            if tab == .following, model.weiboUnreadCount > 0 {
+              Text(model.weiboUnreadCount > 99 ? "99+" : "\(model.weiboUnreadCount)")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 4)
+                .frame(minWidth: 16, minHeight: 16)
+                .background(Color.red, in: Capsule())
+                .offset(x: 14, y: -6)
+            }
+          }
+        Text(tab.title)
+          .font(.system(size: 10, weight: .medium))
+      }
+      .foregroundStyle(tab == model.tab ? .primary : .secondary)
+      .frame(maxWidth: .infinity)
+      .frame(height: 48)
+      .background {
+        if tab == model.tab {
+          Capsule()
+            .fill(Color.primary.opacity(0.10))
+            .matchedGeometryEffect(id: "bottomPill", in: bottomPill)
+        }
+      }
+      .contentShape(Capsule())
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel(
+      tab == .following && model.weiboUnreadCount > 0
+        ? "消息，\(model.weiboUnreadCount) 条未读" : tab.title)
+    .accessibilityAddTraits(tab == model.tab ? .isSelected : [])
   }
 }
 
@@ -536,6 +722,105 @@ private struct AggregateDetailCover: View {
       guard post.id.platform != .zhihu, controller == nil, !failed else { return }
       controller = model.makeAggregateDetailViewController(post, onClose: onClose)
       failed = controller == nil
+    }
+  }
+}
+
+// MARK: - 右上 + 的两个页面
+
+/// 添加平台：暂无新平台可加，给空状态说明（已接入的五项列明）。
+private struct AddPlatformView: View {
+  @Environment(\.dismiss) private var dismiss
+
+  var body: some View {
+    NavigationStack {
+      List {
+        Section("已接入") {
+          ForEach(ShellPlatform.allCases, id: \.self) { platform in
+            HStack(spacing: 12) {
+              Image(systemName: platform.icon)
+                .frame(width: 32, height: 32)
+                .background(platform.tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+                .foregroundStyle(platform.tint)
+              Text(platform.rawValue)
+              Spacer()
+              Image(systemName: "checkmark").foregroundStyle(.secondary)
+            }
+          }
+        }
+        Section {
+          ContentUnavailableView(
+            "暂无可添加的平台", systemImage: "plus.app",
+            description: Text("后续接入新平台时，会从这里添加。"))
+        }
+      }
+      .navigationTitle("添加平台")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .confirmationAction) {
+          Button("完成") { dismiss() }
+        }
+      }
+    }
+  }
+}
+
+/// 贴吧发帖先选吧：进吧后用吧内现有发帖入口（用户纯看不发言，
+/// 入口接现有即可）。未登录/无关注吧时给说明。
+private struct TiebaComposeForumPicker: View {
+  let onPick: (TiebaForumSummary) -> Void
+  @Environment(\.dismiss) private var dismiss
+  @State private var forums: [TiebaForumSummary] = []
+  @State private var loadError: String?
+  @State private var loaded = false
+
+  var body: some View {
+    NavigationStack {
+      List {
+        if let loadError {
+          Text("关注的吧加载失败：\(loadError)")
+            .font(.footnote).foregroundStyle(.secondary)
+        } else if loaded, forums.isEmpty {
+          ContentUnavailableView(
+            "暂无关注的吧", systemImage: "text.bubble",
+            description: Text("登录贴吧并关注贴吧后，可在这里选吧发帖。"))
+        }
+        ForEach(forums) { forum in
+          Button { onPick(forum) } label: {
+            HStack(spacing: 12) {
+              AsyncImage(url: forum.avatarURL) { image in
+                image.resizable().scaledToFill()
+              } placeholder: {
+                Image(systemName: "text.bubble")
+                  .frame(width: 36, height: 36)
+                  .background(Color.blue.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+                  .foregroundStyle(.blue)
+              }
+              .frame(width: 36, height: 36)
+              .clipShape(RoundedRectangle(cornerRadius: 8))
+              Text(forum.name.hasSuffix("吧") ? forum.name : forum.name + "吧")
+                .foregroundStyle(.primary)
+              Spacer()
+              Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
+            }
+          }
+        }
+      }
+      .navigationTitle("选吧发帖")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button("取消") { dismiss() }
+        }
+      }
+      .task {
+        do {
+          forums = try await TiebaEntry.followedForums()
+        } catch {
+          loadError = error.localizedDescription
+        }
+        loaded = true
+      }
     }
   }
 }
