@@ -222,10 +222,7 @@ final class ShellModel {
     case .tiebaRoot:
       viewController = TiebaEntry.makeRootViewController(controller: tiebaController)
       viewController.additionalSafeAreaInsets.bottom = 84
-    case .zhihuRoot:
-      // 知乎模块内部已预留底栏安全区（MainTabView 84pt），不再叠加。
-      viewController = ZhihuEntry.makeRootViewController(controller: zhihuController)
-    case .aggregateHome, .aggregateFollowing, .aggregateSearch, .mine:
+    case .zhihuRoot, .aggregateHome, .aggregateFollowing, .aggregateSearch, .mine:
       preconditionFailure("SwiftUI 内容不走根 VC 缓存: \(content)")
     }
     rootViewControllers[content] = viewController
@@ -243,9 +240,9 @@ final class ShellModel {
     platformOverride = true
     markCreated()
     switch currentContent {
-    case .weiboRoot, .tiebaRoot, .zhihuRoot:
+    case .weiboRoot, .tiebaRoot:
       _ = rootViewController(for: currentContent)
-    case .aggregateHome, .aggregateFollowing, .aggregateSearch, .mine:
+    case .zhihuRoot, .aggregateHome, .aggregateFollowing, .aggregateSearch, .mine:
       break
     }
     Task { @MainActor in action() }
@@ -296,8 +293,8 @@ final class ShellModel {
       guard let id = Int64(post.id.rawID) else { return nil }
       return TiebaEntry.makeThreadDetailViewController(id: id, onClose: onClose)
     case .zhihu:
-      return ZhihuEntry.makeAggregateDetailViewController(
-        id: post.id.rawID, onClose: onClose)
+      // 知乎聚合详情走壳层统一详情（ZhihuAggregateDetailCover），不经模块 VC。
+      return nil
     case .x:
       return nil
     }
@@ -328,10 +325,11 @@ final class ShellModel {
     }
   }
 
-  func openZhihuSearch() {
+  func openZhihuSearch(word: String? = nil) {
     platform = .zhihu
     tab = .search
     platformOverride = false
+    if let word { zhihuController.pendingSearchQuery = word }
     markCreated()
     applySelection()
   }
@@ -391,7 +389,7 @@ struct ShellRootView: View {
       AggregateSearchView(
         onOpenWeiboSearch: { word in model.openWeiboSearch(word) },
         onOpenTiebaSearch: { word in model.openTiebaSearch(word) },
-        onOpenZhihuSearch: { model.openZhihuSearch() })
+        onOpenZhihuSearch: { word in model.openZhihuSearch(word: word) })
     case .mine:
       MyPageView(
         onOpenAccount: { target, isLoggedIn in
@@ -399,7 +397,10 @@ struct ShellRootView: View {
         },
         onOpenForum: { forum in model.openForum(forum) },
         onSignAll: { TiebaEntry.startSignAll() })
-    case .weiboRoot, .tiebaRoot, .zhihuRoot:
+    case .zhihuRoot:
+      // 知乎已拆：独立页为壳层统一 UI，模块只提供内容接口。
+      ZhihuUnifiedRootView(controller: model.zhihuController)
+    case .weiboRoot, .tiebaRoot:
       HostedViewController(viewController: model.rootViewController(for: content))
         .ignoresSafeArea(.container, edges: .bottom)
     }
@@ -515,7 +516,9 @@ private struct AggregateDetailCover: View {
 
   var body: some View {
     Group {
-      if let controller {
+      if post.id.platform == .zhihu {
+        ZhihuAggregateDetailCover(post: post, onClose: onClose)
+      } else if let controller {
         HostedShellViewController(viewController: controller)
           .ignoresSafeArea(.container, edges: .bottom)
       } else if failed {
@@ -530,7 +533,7 @@ private struct AggregateDetailCover: View {
       }
     }
     .onAppear {
-      guard controller == nil, !failed else { return }
+      guard post.id.platform != .zhihu, controller == nil, !failed else { return }
       controller = model.makeAggregateDetailViewController(post, onClose: onClose)
       failed = controller == nil
     }

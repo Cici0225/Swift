@@ -1,0 +1,925 @@
+// 知乎统一页（统一架构第 2 步：知乎拆）。
+//
+// 首页推荐单流 / 搜索（热榜+发现精选+搜索）/ 详情 / 评论全部走
+// 统一模型 + 统一卡片（贴吧 UI），知乎模块只提供内容接口 DTO。
+// 关注页保持通知接口缺席占位；账号页仍用模块账号宿主（登录/收藏）。
+import SwiftUI
+import ZhihuModule
+
+@MainActor
+@Observable
+final class ZhihuUnifiedModel {
+  var path: [UnifiedPost] = []
+  var scrollToken = 0
+
+  func reselect() {
+    if path.isEmpty {
+      scrollToken += 1
+    } else {
+      path.removeAll()
+    }
+  }
+}
+
+struct ZhihuUnifiedRootView: View {
+  let controller: ZhihuShellController
+  @State private var model = ZhihuUnifiedModel()
+
+  var body: some View {
+    NavigationStack(path: $model.path) {
+      Group {
+        switch controller.selected {
+        case .home:
+          ZhihuFeedListView(surface: .home, scrollToken: model.scrollToken) { post in
+            model.path.append(post)
+          }
+        case .following:
+          ContentUnavailableView {
+            Label("关注", systemImage: "bell.slash")
+          } description: {
+            Text("知乎暂无通知接口，关注的人的新动态暂时无法在这里显示。")
+          }
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .padding(.top, 52)
+          .padding(.bottom, 84)
+        case .search:
+          ZhihuSearchUnifiedView(controller: controller) { post in
+            model.path.append(post)
+          }
+        case .account:
+          CachedHostedViewController(make: { ZhihuEntry.makeAccountViewController() })
+            .padding(.top, 52)
+            .padding(.bottom, 84)
+        }
+      }
+      .background(Color(.systemBackground))
+      .toolbar(.hidden, for: .navigationBar)
+      .navigationDestination(for: UnifiedPost.self) { post in
+        UnifiedZhihuDetailView(post: post) { related in
+          model.path.append(related)
+        }
+      }
+    }
+    .onAppear {
+      controller.reselectHandler = { [model] in model.reselect() }
+      controller.onDetailVisibilityChanged?(!model.path.isEmpty)
+    }
+    .onChange(of: model.path) { _, path in
+      controller.onDetailVisibilityChanged?(!path.isEmpty)
+    }
+  }
+}
+
+// MARK: - 统一 feed 列表（首页 / 发现 / 热榜共用）
+
+@MainActor
+@Observable
+final class ZhihuFeedModel {
+  private(set) var items: [UnifiedPost] = []
+  private(set) var error: String?
+  private(set) var isLoading = false
+  private(set) var hasLoaded = false
+  private(set) var hasMore = true
+  private var cursor: String?
+  private let surface: ZhihuFeedSurface
+  private let adapter = ZhihuUnifiedAdapter()
+
+  init(surface: ZhihuFeedSurface) { self.surface = surface }
+
+  func loadIfNeeded() async {
+    guard !hasLoaded else { return }
+    await refresh()
+  }
+
+  func refresh() async {
+    guard !isLoading else { return }
+    isLoading = true
+    defer { isLoading = false; hasLoaded = true }
+    do {
+      let page = try await adapter.feedPage(surface: surface, cursor: nil)
+      items = page.items
+      cursor = page.nextCursor
+      hasMore = page.hasMore
+      error = nil
+    } catch {
+      self.error = error.localizedDescription
+    }
+  }
+
+  func loadMore() async {
+    guard !isLoading, hasMore, hasLoaded else { return }
+    isLoading = true
+    defer { isLoading = false }
+    do {
+      let page = try await adapter.feedPage(surface: surface, cursor: cursor)
+      var seen = Set(items.map(\.id.key))
+      items += page.items.filter { seen.insert($0.id.key).inserted }
+      cursor = page.nextCursor
+      hasMore = page.hasMore
+      error = nil
+    } catch {
+      self.error = error.localizedDescription
+      hasMore = false
+    }
+  }
+}
+
+struct ZhihuFeedListView: View {
+  let surface: ZhihuFeedSurface
+  var scrollToken = 0
+  var topPadding: CGFloat = 64
+  let onOpen: (UnifiedPost) -> Void
+  @State private var model: ZhihuFeedModel
+  @State private var showingVerification = false
+
+  init(
+    surface: ZhihuFeedSurface, scrollToken: Int = 0, topPadding: CGFloat = 64,
+    onOpen: @escaping (UnifiedPost) -> Void
+  ) {
+    self.surface = surface
+    self.scrollToken = scrollToken
+    self.topPadding = topPadding
+    self.onOpen = onOpen
+    _model = State(initialValue: ZhihuFeedModel(surface: surface))
+  }
+
+  var body: some View {
+    ScrollViewReader { proxy in
+      ScrollView {
+        LazyVStack(spacing: 12) {
+          Color.clear.frame(height: 0).id("zhihu-feed-top")
+          if let error = model.error {
+            HStack(spacing: 8) {
+              Image(systemName: "exclamationmark.triangle")
+              Text("知乎加载失败：\(error)").font(.footnote).lineLimit(2)
+              Spacer()
+              if ZhihuEntry.pendingVerificationURL != nil {
+                Button("去验证") { showingVerification = true }
+                  .font(.footnote.weight(.semibold))
+              }
+              Button("重试") { Task { await model.refresh() } }
+                .font(.footnote.weight(.semibold))
+            }
+            .padding(12)
+            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+          }
+          ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
+            Button { onOpen(item) } label: {
+              if surface == .hot {
+                HStack(alignment: .top, spacing: 10) {
+                  Text("\(index + 1)")
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(index < 3 ? .orange : .secondary)
+                    .frame(width: 28)
+                  UnifiedPostCard(post: item)
+                }
+              } else {
+                UnifiedPostCard(post: item)
+              }
+            }
+            .buttonStyle(.plain)
+            .onAppear {
+              if item.id.key == model.items.last?.id.key {
+                Task { await model.loadMore() }
+              }
+            }
+          }
+          if model.isLoading {
+            ProgressView().padding(.vertical, 16)
+          } else if model.hasLoaded, model.items.isEmpty, model.error == nil {
+            ContentUnavailableView(
+              "暂无内容", systemImage: "questionmark.bubble",
+              description: Text("下拉刷新试试"))
+              .padding(.top, 40)
+          } else if model.hasLoaded, !model.hasMore, !model.items.isEmpty {
+            Text("没有更多了").font(.footnote).foregroundStyle(.secondary).padding(.vertical, 12)
+          }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, topPadding)
+        .padding(.bottom, 96)
+      }
+      .refreshable { await model.refresh() }
+      .task { await model.loadIfNeeded() }
+      .onChange(of: scrollToken) { _, _ in
+        withAnimation { proxy.scrollTo("zhihu-feed-top", anchor: .top) }
+      }
+      .sheet(isPresented: $showingVerification, onDismiss: {
+        Task { await model.refresh() }
+      }) {
+        if let controller = ZhihuEntry.makeVerificationViewController() {
+          HostedShellViewController(viewController: controller).ignoresSafeArea()
+        }
+      }
+    }
+  }
+}
+
+// MARK: - 搜索（热榜 / 发现精选 / 搜索三段）
+
+struct ZhihuSearchUnifiedView: View {
+  let controller: ZhihuShellController
+  let onOpen: (UnifiedPost) -> Void
+
+  private enum Segment: String, CaseIterable, Hashable {
+    case hot = "热榜"
+    case discover = "发现"
+    case search = "搜索"
+  }
+
+  @State private var segment: Segment = .hot
+  @State private var visited: Set<Segment> = [.hot]
+  @State private var query = ""
+  @State private var submitted = ""
+  @State private var hotWords: [String] = []
+  @State private var results: [UnifiedPost] = []
+  @State private var people: [ZhihuPersonSummary] = []
+  @State private var searchError: String?
+  @State private var searching = false
+  @State private var searchCursor: String?
+  @State private var searchHasMore = false
+  @AppStorage("zhihu.searchHistory") private var historyRaw = ""
+
+  private var history: [String] { historyRaw.split(separator: "\n").map(String.init) }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      Picker("知乎搜索", selection: $segment) {
+        ForEach(Segment.allCases, id: \.self) { segment in
+          Text(segment.rawValue).tag(segment)
+        }
+      }
+      .pickerStyle(.segmented)
+      .padding(.horizontal, 16)
+      .padding(.top, 60)
+      .padding(.bottom, 8)
+
+      ZStack {
+        if visited.contains(.hot) {
+          ZhihuFeedListView(surface: .hot, topPadding: 8, onOpen: onOpen)
+            .opacity(segment == .hot ? 1 : 0)
+            .allowsHitTesting(segment == .hot)
+        }
+        if visited.contains(.discover) {
+          ZhihuFeedListView(surface: .discover, topPadding: 8, onOpen: onOpen)
+            .opacity(segment == .discover ? 1 : 0)
+            .allowsHitTesting(segment == .discover)
+        }
+        if visited.contains(.search) {
+          searchContent
+            .opacity(segment == .search ? 1 : 0)
+            .allowsHitTesting(segment == .search)
+        }
+      }
+    }
+    .onChange(of: segment) { _, newValue in visited.insert(newValue) }
+    .onAppear { consumePendingQuery() }
+    .onChange(of: controller.pendingSearchQuery) { _, _ in consumePendingQuery() }
+    .task {
+      if hotWords.isEmpty {
+        hotWords = (try? await ZhihuEntry.hotSearchWords()) ?? []
+      }
+    }
+  }
+
+  private func consumePendingQuery() {
+    guard let pending = controller.pendingSearchQuery, !pending.isEmpty else { return }
+    controller.pendingSearchQuery = nil
+    segment = .search
+    visited.insert(.search)
+    search(pending)
+  }
+
+  private var searchContent: some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 8) {
+        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+        TextField("搜索知乎内容", text: $query)
+          .submitLabel(.search)
+          .onSubmit { search(query) }
+        if !query.isEmpty {
+          Button {
+            query = ""
+            submitted = ""
+            results = []
+            people = []
+          } label: {
+            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+          }
+        }
+      }
+      .padding(10)
+      .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+      .padding(.horizontal, 16)
+      .padding(.bottom, 8)
+
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: 12) {
+          if submitted.isEmpty {
+            if !history.isEmpty {
+              HStack {
+                Text("搜索历史").font(.headline)
+                Spacer()
+                Button("清除") { historyRaw = "" }.font(.footnote)
+              }
+              ForEach(history, id: \.self) { word in
+                Button(word) { search(word) }
+                  .foregroundStyle(.primary)
+              }
+            }
+            if !hotWords.isEmpty {
+              Text("知乎热搜").font(.headline).padding(.top, 8)
+              ForEach(Array(hotWords.enumerated()), id: \.offset) { index, word in
+                Button { search(word) } label: {
+                  HStack(spacing: 12) {
+                    Text("\(index + 1)")
+                      .font(.subheadline.weight(.semibold))
+                      .foregroundStyle(index < 3 ? .orange : .secondary)
+                      .frame(width: 24, alignment: .trailing)
+                    Text(word).foregroundStyle(.primary).lineLimit(1)
+                    Spacer()
+                  }
+                }
+              }
+            }
+          } else {
+            if let searchError {
+              HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle")
+                Text("搜索失败：\(searchError)").font(.footnote).lineLimit(2)
+                Spacer()
+                Button("重试") { search(submitted) }.font(.footnote.weight(.semibold))
+              }
+              .padding(12)
+              .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+            }
+            ForEach(people) { person in
+              HStack(spacing: 12) {
+                AsyncImage(url: person.avatarURL) { image in
+                  image.resizable().scaledToFill()
+                } placeholder: {
+                  Image(systemName: "person.crop.circle.fill").foregroundStyle(.secondary)
+                }
+                .frame(width: 44, height: 44)
+                .clipShape(Circle())
+                VStack(alignment: .leading, spacing: 2) {
+                  Text(person.name).font(.headline).lineLimit(1)
+                  if !person.headline.isEmpty {
+                    Text(person.headline).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                  }
+                }
+                Spacer()
+                Text("用户").font(.caption2).foregroundStyle(.secondary)
+              }
+              .padding(12)
+              .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+            }
+            ForEach(results) { item in
+              Button { onOpen(item) } label: { UnifiedPostCard(post: item) }
+                .buttonStyle(.plain)
+                .onAppear {
+                  if item.id.key == results.last?.id.key, searchHasMore {
+                    Task { await loadMoreSearch() }
+                  }
+                }
+            }
+            if searching {
+              ProgressView().frame(maxWidth: .infinity).padding(.vertical, 16)
+            } else if results.isEmpty, people.isEmpty, searchError == nil {
+              ContentUnavailableView(
+                "没有找到相关内容", systemImage: "magnifyingglass")
+                .padding(.top, 40)
+            }
+          }
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 96)
+      }
+    }
+  }
+
+  private func search(_ raw: String) {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return }
+    query = trimmed
+    submitted = trimmed
+    historyRaw = ([trimmed] + history.filter { $0 != trimmed }).prefix(20).joined(separator: "\n")
+    Task { await runSearch(cursor: nil) }
+  }
+
+  private func loadMoreSearch() async {
+    guard !searching, searchHasMore else { return }
+    await runSearch(cursor: searchCursor)
+  }
+
+  private func runSearch(cursor: String?) async {
+    searching = true
+    defer { searching = false }
+    do {
+      let page = try await ZhihuUnifiedAdapter().searchPage(query: submitted, cursor: cursor)
+      if cursor == nil {
+        results = page.items
+        people = page.people
+      } else {
+        var seen = Set(results.map(\.id.key))
+        results += page.items.filter { seen.insert($0.id.key).inserted }
+        people += page.people
+      }
+      searchCursor = page.nextCursor
+      searchHasMore = page.hasMore
+      searchError = nil
+    } catch {
+      searchError = error.localizedDescription
+      searchHasMore = false
+    }
+  }
+}
+
+// MARK: - 统一详情（回答 / 文章 / 想法 / 问题）
+
+struct UnifiedZhihuDetailView: View {
+  let post: UnifiedPost
+  var onClose: (() -> Void)?
+  let onOpenRelated: (UnifiedPost) -> Void
+
+  @State private var detail: UnifiedPost?
+  @State private var related: [UnifiedPost] = []
+  @State private var raw: ZhihuDetailItem?
+  @State private var loadError: String?
+  @State private var voteState = 0
+  @State private var voteupCount = 0
+  @State private var actionError: String?
+  @State private var comments: [UnifiedComment] = []
+  @State private var commentsCursor: String?
+  @State private var commentsHasMore = false
+  @State private var commentsLoaded = false
+  @State private var commentsError: String?
+  @State private var composerText = ""
+  @State private var replyTarget: UnifiedComment?
+  @State private var showingComposer = false
+  @State private var expandedChildren: Set<String> = []
+
+  private var fontSize: Double { ZhihuEntry.settingsSnapshot().fontSize }
+
+  var body: some View {
+    ScrollView {
+      LazyVStack(alignment: .leading, spacing: 14) {
+        if let detail {
+          detailHeader(detail)
+          if let title = detail.title, !title.isEmpty {
+            Text(title).font(.title3.weight(.bold))
+          }
+          ForEach(Array(paragraphs(detail.body.plainText).enumerated()), id: \.offset) { _, paragraph in
+            Text(paragraph)
+              .font(.system(size: fontSize))
+              .lineSpacing(6)
+              .textSelection(.enabled)
+          }
+          ForEach(detail.media) { media in
+            AsyncImage(url: media.displayURL) { image in
+              image.resizable().scaledToFit()
+            } placeholder: {
+              Color(.tertiarySystemFill).aspectRatio(16.0 / 9.0, contentMode: .fit)
+            }
+            .frame(maxWidth: .infinity)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+          }
+          countsBar(detail)
+          if !related.isEmpty {
+            Text("全部回答").font(.headline).padding(.top, 8)
+            ForEach(related) { item in
+              Button { onOpenRelated(item) } label: { UnifiedPostCard(post: item) }
+                .buttonStyle(.plain)
+            }
+          }
+          commentsSection
+        } else if let loadError {
+          ContentUnavailableView {
+            Label("加载失败", systemImage: "exclamationmark.triangle")
+          } description: {
+            Text(loadError)
+          } actions: {
+            Button("重试") { Task { await load() } }
+          }
+          .padding(.top, 80)
+        } else {
+          // 先用列表卡片数据占位，详情到达后替换正文。
+          UnifiedPostCard(post: post)
+          ProgressView().frame(maxWidth: .infinity).padding(.vertical, 24)
+        }
+      }
+      .padding(.horizontal, 16)
+      .padding(.top, 12)
+      .padding(.bottom, 40)
+    }
+    .background(Color(.systemBackground))
+    .navigationTitle(post.kindLabel ?? "知乎")
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbar {
+      if let onClose {
+        ToolbarItem(placement: .topBarLeading) {
+          Button("关闭") { onClose() }
+        }
+      }
+      if let shareURL = raw?.shareURL {
+        ToolbarItem(placement: .topBarTrailing) {
+          ShareLink(item: shareURL)
+        }
+      }
+    }
+    .task { await load() }
+    .alert("操作失败", isPresented: Binding(
+      get: { actionError != nil }, set: { if !$0 { actionError = nil } }
+    )) {
+      Button("好", role: .cancel) {}
+    } message: {
+      Text(actionError ?? "")
+    }
+    .sheet(isPresented: $showingComposer) {
+      NavigationStack {
+        Form {
+          TextField(
+            replyTarget.map { "回复 \($0.author.name)" } ?? "友善评论，理性发言",
+            text: $composerText, axis: .vertical)
+            .lineLimit(6...12)
+        }
+        .navigationTitle(replyTarget == nil ? "写评论" : "回复")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+          ToolbarItem(placement: .cancellationAction) {
+            Button("取消") { showingComposer = false }
+          }
+          ToolbarItem(placement: .confirmationAction) {
+            Button("发送") { Task { await sendComment() } }
+              .disabled(composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+          }
+        }
+      }
+      .presentationDetents([.medium, .large])
+    }
+  }
+
+  private func paragraphs(_ text: String) -> [String] {
+    text.components(separatedBy: "\n")
+      .map { $0.trimmingCharacters(in: .whitespaces) }
+      .filter { !$0.isEmpty }
+  }
+
+  private func detailHeader(_ detail: UnifiedPost) -> some View {
+    HStack(spacing: 10) {
+      AsyncImage(url: detail.author.avatarURL) { image in
+        image.resizable().scaledToFill()
+      } placeholder: {
+        Image(systemName: "person.crop.circle.fill").foregroundStyle(.secondary)
+      }
+      .frame(width: 40, height: 40)
+      .clipShape(Circle())
+      VStack(alignment: .leading, spacing: 1) {
+        HStack(spacing: 4) {
+          Text(detail.author.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+          if let badge = detail.author.badgeText, !badge.isEmpty {
+            Text(badge).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+          }
+        }
+        HStack(spacing: 6) {
+          if let date = detail.createdAt { Text(date, style: .relative) }
+          if let handle = detail.author.handle, !handle.isEmpty {
+            Text(handle).lineLimit(1)
+          }
+          if let kind = detail.kindLabel { Text(kind) }
+        }
+        .font(.caption).foregroundStyle(.secondary)
+      }
+      Spacer()
+      Text("知乎")
+        .font(.caption2.weight(.semibold))
+        .padding(.horizontal, 8).padding(.vertical, 3)
+        .background(Color.cyan.opacity(0.14), in: Capsule())
+        .foregroundStyle(.cyan)
+    }
+  }
+
+  private func countsBar(_ detail: UnifiedPost) -> some View {
+    HStack(spacing: 20) {
+      if detail.counts.upvotes != nil {
+        Button {
+          Task { await setVote(voteState == 1 ? 0 : 1) }
+        } label: {
+          Label(
+            UnifiedPostCard.format(voteupCount),
+            systemImage: voteState == 1 ? "arrowtriangle.up.fill" : "arrowtriangle.up")
+        }
+        .foregroundStyle(voteState == 1 ? Color.accentColor : .primary)
+        Button {
+          Task { await setVote(voteState == -1 ? 0 : -1) }
+        } label: {
+          Image(systemName: voteState == -1 ? "arrowtriangle.down.fill" : "arrowtriangle.down")
+        }
+        .foregroundStyle(voteState == -1 ? Color.accentColor : .primary)
+      }
+      if let answers = detail.counts.answers {
+        Label(UnifiedPostCard.format(answers), systemImage: "text.bubble")
+      }
+      if let followers = detail.counts.followers {
+        Label(UnifiedPostCard.format(followers), systemImage: "person.2")
+      }
+      Label(
+        UnifiedPostCard.format(detail.counts.comments ?? comments.count),
+        systemImage: "bubble.right")
+      Spacer()
+      if raw?.isLoggedIn == true {
+        Button {
+          replyTarget = nil
+          showingComposer = true
+        } label: {
+          Label("写评论", systemImage: "square.and.pencil")
+        }
+      }
+    }
+    .font(.subheadline)
+    .foregroundStyle(.secondary)
+    .padding(.vertical, 4)
+  }
+
+  // MARK: 评论区
+
+  private var commentsSection: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Divider()
+      Text("评论").font(.headline)
+      if let commentsError {
+        HStack(spacing: 8) {
+          Text("评论加载失败：\(commentsError)").font(.footnote).lineLimit(2)
+          Spacer()
+          Button("重试") { Task { await loadComments(reset: true) } }
+            .font(.footnote.weight(.semibold))
+        }
+      }
+      ForEach(comments) { comment in
+        UnifiedCommentRow(
+          comment: comment, isChild: false,
+          isLoggedIn: raw?.isLoggedIn == true,
+          expanded: expandedChildren.contains(comment.id.rawID),
+          onLike: { target in Task { await toggleCommentLike(target) } },
+          onReply: { target in
+            replyTarget = target
+            showingComposer = true
+          },
+          onExpand: { target in Task { await expandChildren(target) } })
+      }
+      if commentsLoaded, comments.isEmpty, commentsError == nil {
+        Text("还没有评论").font(.footnote).foregroundStyle(.secondary)
+      }
+      if commentsHasMore {
+        Button("加载更多评论") { Task { await loadComments(reset: false) } }
+          .font(.footnote.weight(.semibold))
+          .frame(maxWidth: .infinity)
+          .padding(.vertical, 8)
+      }
+    }
+  }
+
+  // MARK: 动作
+
+  private func load() async {
+    guard detail == nil else { return }
+    do {
+      let result = try await ZhihuUnifiedAdapter().detail(id: post.id.rawID)
+      detail = result.post
+      related = result.related
+      raw = result.raw
+      voteState = result.post.viewerState.vote
+      voteupCount = result.post.counts.upvotes ?? 0
+      loadError = nil
+      await loadComments(reset: true)
+    } catch {
+      loadError = error.localizedDescription
+    }
+  }
+
+  private func loadComments(reset: Bool) async {
+    do {
+      let page = try await ZhihuUnifiedAdapter().commentsPage(
+        id: post.id.rawID, cursor: reset ? nil : commentsCursor)
+      if reset {
+        comments = page.items
+      } else {
+        var seen = Set(comments.map(\.id.key))
+        comments += page.items.filter { seen.insert($0.id.key).inserted }
+      }
+      commentsCursor = page.nextCursor
+      commentsHasMore = page.hasMore
+      commentsLoaded = true
+      commentsError = nil
+    } catch {
+      commentsLoaded = true
+      commentsError = error.localizedDescription
+    }
+  }
+
+  private func expandChildren(_ comment: UnifiedComment) async {
+    expandedChildren.insert(comment.id.rawID)
+    do {
+      let children = try await ZhihuUnifiedAdapter().childComments(commentID: comment.id.rawID)
+      if let index = comments.firstIndex(where: { $0.id == comment.id }) {
+        comments[index].children = children.map(UnifiedCommentBox.init)
+      }
+    } catch {
+      actionError = error.localizedDescription
+    }
+  }
+
+  private func setVote(_ state: Int) async {
+    guard raw?.isLoggedIn == true else {
+      actionError = "请先登录"
+      return
+    }
+    let previousState = voteState
+    let previousCount = voteupCount
+    voteState = state
+    voteupCount += (state == 1 ? 1 : 0) - (previousState == 1 ? 1 : 0)
+    do {
+      if let count = try await ZhihuEntry.vote(id: post.id.rawID, state: state) {
+        voteupCount = count
+      }
+    } catch {
+      voteState = previousState
+      voteupCount = previousCount
+      actionError = error.localizedDescription
+    }
+  }
+
+  private func toggleCommentLike(_ comment: UnifiedComment) async {
+    guard raw?.isLoggedIn == true else {
+      actionError = "请先登录"
+      return
+    }
+    let liked = !comment.isLiked
+    updateComment(comment.id) {
+      $0.isLiked = liked
+      $0.likeCount = max(0, ($0.likeCount ?? 0) + (liked ? 1 : -1))
+    }
+    do {
+      try await ZhihuEntry.likeComment(commentID: comment.id.rawID, like: liked)
+    } catch {
+      updateComment(comment.id) {
+        $0.isLiked = comment.isLiked
+        $0.likeCount = comment.likeCount
+      }
+      actionError = error.localizedDescription
+    }
+  }
+
+  private func updateComment(_ id: UnifiedPostID, _ mutate: (inout UnifiedComment) -> Void) {
+    for index in comments.indices {
+      if comments[index].id == id {
+        mutate(&comments[index])
+        return
+      }
+      for childIndex in comments[index].children.indices
+      where comments[index].children[childIndex].comment.id == id {
+        var child = comments[index].children[childIndex].comment
+        mutate(&child)
+        comments[index].children[childIndex] = UnifiedCommentBox(child)
+        return
+      }
+    }
+  }
+
+  private func sendComment() async {
+    let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty else { return }
+    do {
+      if let created = try await ZhihuEntry.postComment(
+        id: post.id.rawID, text: text, replyToCommentID: replyTarget?.id.rawID)
+      {
+        let unified = ZhihuUnifiedAdapter.comment(from: created)
+        if let replyTarget,
+          let index = comments.firstIndex(where: { $0.id == replyTarget.id })
+        {
+          comments[index].children.append(UnifiedCommentBox(unified))
+        } else {
+          comments.insert(unified, at: 0)
+        }
+      }
+      composerText = ""
+      replyTarget = nil
+      showingComposer = false
+    } catch {
+      actionError = error.localizedDescription
+    }
+  }
+}
+
+/// 聚合页打开知乎详情：独立导航栈宿主，关闭返回聚合原位置；
+/// 与知乎独立页同一统一详情，转场与贴吧/微博聚合详情一致（全屏 cover）。
+struct ZhihuAggregateDetailCover: View {
+  let post: UnifiedPost
+  let onClose: @MainActor () -> Void
+  @State private var path: [UnifiedPost] = []
+
+  var body: some View {
+    NavigationStack(path: $path) {
+      UnifiedZhihuDetailView(post: post, onClose: onClose) { related in
+        path.append(related)
+      }
+      .navigationDestination(for: UnifiedPost.self) { related in
+        UnifiedZhihuDetailView(post: related) { next in
+          path.append(next)
+        }
+      }
+    }
+  }
+}
+
+// MARK: - 统一评论行（楼中楼递归）
+
+struct UnifiedCommentRow: View {
+  let comment: UnifiedComment
+  let isChild: Bool
+  let isLoggedIn: Bool
+  let expanded: Bool
+  let onLike: (UnifiedComment) -> Void
+  let onReply: (UnifiedComment) -> Void
+  let onExpand: (UnifiedComment) -> Void
+
+  var body: some View {
+  VStack(alignment: .leading, spacing: 6) {
+    HStack(spacing: 8) {
+      AsyncImage(url: comment.author.avatarURL) { image in
+        image.resizable().scaledToFill()
+      } placeholder: {
+        Image(systemName: "person.crop.circle.fill").foregroundStyle(.secondary)
+      }
+      .frame(width: isChild ? 24 : 30, height: isChild ? 24 : 30)
+      .clipShape(Circle())
+      VStack(alignment: .leading, spacing: 0) {
+        HStack(spacing: 4) {
+          Text(comment.author.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+          if let tag = comment.author.handle, !tag.isEmpty {
+            Text(tag).font(.caption2).foregroundStyle(.secondary)
+          }
+          if let replyTo = comment.replyToAuthorName, !replyTo.isEmpty {
+            Text("回复 \(replyTo)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+          }
+        }
+        if let date = comment.createdAt {
+          Text(date, style: .relative).font(.caption2).foregroundStyle(.secondary)
+        }
+      }
+      Spacer()
+      Button {
+        onLike(comment)
+      } label: {
+        Label(
+          UnifiedPostCard.format(comment.likeCount ?? 0),
+          systemImage: comment.isLiked ? "heart.fill" : "heart")
+          .font(.caption)
+      }
+      .foregroundStyle(comment.isLiked ? .red : .secondary)
+    }
+    if !comment.body.isEmpty {
+      Text(comment.body.plainText).font(.body).textSelection(.enabled)
+    }
+    ForEach(comment.media) { media in
+      AsyncImage(url: media.displayURL) { image in
+        image.resizable().scaledToFit()
+      } placeholder: {
+        Color(.tertiarySystemFill).frame(height: 120)
+      }
+      .frame(maxWidth: 220, alignment: .leading)
+      .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+    HStack(spacing: 16) {
+      if raw?.isLoggedIn == true {
+        Button("回复") {
+          replyTarget = comment
+          showingComposer = true
+        }
+        .font(.caption)
+      }
+      if !isChild, comment.childCount > comment.children.count,
+        !expanded
+      {
+        Button("展开 \(comment.childCount) 条回复") {
+          onExpand(comment)
+        }
+        .font(.caption)
+      }
+    }
+    if !comment.children.isEmpty {
+      VStack(alignment: .leading, spacing: 10) {
+        ForEach(comment.children.map(\.comment)) { child in
+          UnifiedCommentRow(
+              comment: child, isChild: true, isLoggedIn: isLoggedIn,
+              expanded: true, onLike: onLike, onReply: onReply, onExpand: onExpand)
+        }
+      }
+      .padding(.leading, 18)
+      .padding(.vertical, 8)
+      .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
+    }
+  }
+  .padding(.vertical, 4)
+}
+}

@@ -1,0 +1,341 @@
+import Foundation
+
+// 知乎内容接口（统一架构第 2 步）：feed / 搜索 / 详情 / 评论 / 赞同。
+// 壳层统一 UI 经此取 DTO，不再使用模块原生列表与详情视图；
+// 登录态、游客 Cookie、签名、内容过滤仍由本模块数据层负责。
+extension ZhihuEntry {
+
+    static func primeIfNeeded() async {
+        guard !aggregatePrimed else { return }
+        aggregatePrimed = true
+        await ZhihuClient.shared.ensureGuestCookies()
+        await AccountStore.shared.refreshProfile()
+    }
+
+    // MARK: Feed 面（首页推荐单流 / 发现精选 / 热榜）
+
+    /// 与聚合分页同语义：cursor nil 刷新，非 nil 只返回新增条目。
+    /// 各面 loader 独立长持，互不干扰分页状态。
+    public static func feedPage(
+        surface: ZhihuFeedSurface, cursor: String?
+    ) async throws -> ZhihuAggregatePage {
+        await primeIfNeeded()
+        let loader = surfaceLoaders[surface.rawValue] ?? makeSurfaceLoader(surface)
+        surfaceLoaders[surface.rawValue] = loader
+        return try await page(from: loader, cursor: cursor)
+    }
+
+    private static func makeSurfaceLoader(_ surface: ZhihuFeedSurface) -> PagedLoader<FeedItem> {
+        switch surface {
+        case .home:
+            // 首页推荐单流：网页版推荐源，与聚合 loader 构造一致但实例独立。
+            let source = RecommendationSource.web
+            return PagedLoader<FeedItem>(
+                include: ZhihuAPI.feedInclude,
+                appHeaders: { source.appHeaders },
+                initialURL: { RecommendationSource.url },
+                parse: { json in
+                    ContentFilter.apply(
+                        FeedParser.items(from: json["data"].array),
+                        options: .init(quality: true))
+                },
+                willLoad: { await LastReadReporter.shared.touch($0) })
+        case .discover:
+            // 发现精选：官方安卓 App 身份请求同一推荐地址（原搜索页发现分段）。
+            let source = RecommendationSource.android
+            return PagedLoader<FeedItem>(
+                include: ZhihuAPI.feedInclude,
+                appHeaders: { source.appHeaders },
+                initialURL: { RecommendationSource.url },
+                parse: { json in
+                    ContentFilter.apply(
+                        FeedParser.items(from: json["data"].array),
+                        options: .init(quality: false))
+                },
+                willLoad: { await LastReadReporter.shared.touch($0) })
+        case .hot:
+            return PagedLoader<FeedItem>(
+                initialURL: { ZhihuAPI.hotListURL },
+                parse: { json in
+                    ContentFilter.apply(
+                        FeedParser.items(from: json["data"].array),
+                        options: .init(quality: false, paid: false))
+                })
+        }
+    }
+
+    private static func page(
+        from loader: PagedLoader<FeedItem>, cursor: String?
+    ) async throws -> ZhihuAggregatePage {
+        let loadedBefore = loader.items.count
+        let isRefresh = cursor == nil || !loader.hasLoaded
+        if isRefresh {
+            await loader.refresh()
+        } else {
+            await loader.loadMore()
+        }
+        if let error = loader.error {
+            recordVerificationURL(error.verificationURL)
+            if error.verificationURL == nil {
+                try? await Task.sleep(for: .seconds(1.5))
+                await ZhihuClient.shared.ensureGuestCookies()
+                if isRefresh { await loader.refresh() } else { await loader.loadMore() }
+            }
+            if let retryError = loader.error {
+                recordVerificationURL(retryError.verificationURL)
+                throw retryError
+            }
+        }
+        recordVerificationURL(nil)
+        let newItems = isRefresh ? loader.items : Array(loader.items.dropFirst(loadedBefore))
+        let visibleItems = newItems.filter { $0.filterReason == nil }
+        for item in visibleItems {
+            aggregateItemsByID[item.id] = item
+        }
+        let hasMore = !loader.isEnd
+        return ZhihuAggregatePage(
+            items: visibleItems.map(aggregateItem(from:)),
+            nextCursor: hasMore ? String(loader.items.count) : nil,
+            hasMore: hasMore)
+    }
+
+    // MARK: 搜索
+
+    public static func searchPage(query: String, cursor: String?) async throws -> ZhihuSearchPage {
+        await primeIfNeeded()
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if searchLoader == nil || searchQuery != trimmed || cursor == nil {
+            searchQuery = trimmed
+            searchLoader = PagedLoader<SearchResult>(
+                include: "data[*].highlight,object,type",
+                initialURL: { ZhihuAPI.searchURL(trimmed) },
+                parse: { json in SearchResult.parse(json["data"].array) })
+        }
+        guard let loader = searchLoader else {
+            return ZhihuSearchPage(items: [], people: [], nextCursor: nil, hasMore: false)
+        }
+        let loadedBefore = loader.items.count
+        let isRefresh = cursor == nil || !loader.hasLoaded
+        if isRefresh { await loader.refresh() } else { await loader.loadMore() }
+        if let error = loader.error {
+            recordVerificationURL(error.verificationURL)
+            throw error
+        }
+        recordVerificationURL(nil)
+        let newResults = isRefresh ? loader.items : Array(loader.items.dropFirst(loadedBefore))
+        var items: [ZhihuAggregateItem] = []
+        var people: [ZhihuPersonSummary] = []
+        for result in newResults {
+            switch result {
+            case .content(let item):
+                aggregateItemsByID[item.id] = item
+                items.append(aggregateItem(from: item))
+            case .people(let author):
+                people.append(ZhihuPersonSummary(
+                    id: author.id, name: author.name, headline: author.headline,
+                    avatarURL: author.avatarURL, profileKey: author.profileKey))
+            }
+        }
+        let hasMore = !loader.isEnd
+        return ZhihuSearchPage(
+            items: items, people: people,
+            nextCursor: hasMore ? String(loader.items.count) : nil, hasMore: hasMore)
+    }
+
+    // MARK: 详情（回答 / 文章 / 想法 / 问题统一结构）
+
+    /// id 形如 "answer:123"，与 feed 条目 id 一致。
+    public static func detail(id: String) async throws -> ZhihuDetailItem {
+        await primeIfNeeded()
+        let (kind, rawID) = parseID(id)
+        if let item = aggregateItemsByID[id] {
+            LastReadReporter.shared.read(item)
+        }
+        switch kind {
+        case .answer, .article:
+            let detail = try await ZhihuAPI.contentDetail(kind: kind, id: rawID)
+            ReadingHistory.shared.record(detail)
+            return ZhihuDetailItem(
+                id: id, kindLabel: kind.label, title: detail.title,
+                bodyText: bodyText(fromHTML: detail.html),
+                imageURLs: imageURLs(fromHTML: detail.html, cover: detail.titleImage),
+                authorName: detail.author?.name ?? "知乎用户",
+                authorHeadline: detail.author?.headline.isEmpty == false
+                    ? detail.author?.headline : nil,
+                authorBadgeText: detail.author?.badgeText,
+                avatarURL: detail.author?.avatarURL,
+                date: detail.createdTime > 0
+                    ? Date(timeIntervalSince1970: TimeInterval(detail.createdTime)) : nil,
+                voteupCount: detail.voteupCount, commentCount: detail.commentCount,
+                answerCount: 0, followerCount: 0,
+                voteState: detail.voteState == .up ? 1 : (detail.voteState == .down ? -1 : 0),
+                isLoggedIn: AccountStore.shared.isLoggedIn,
+                shareURL: detail.shareURL, relatedItems: [])
+        case .pin:
+            let pin = try await ZhihuAPI.pin(rawID)
+            return ZhihuDetailItem(
+                id: id, kindLabel: kind.label, title: "",
+                bodyText: bodyText(fromHTML: pin.html),
+                imageURLs: imageURLs(fromHTML: pin.html, cover: nil),
+                authorName: pin.author?.name ?? "知乎用户",
+                authorHeadline: pin.author?.headline.isEmpty == false
+                    ? pin.author?.headline : nil,
+                authorBadgeText: pin.author?.badgeText,
+                avatarURL: pin.author?.avatarURL,
+                date: pin.createdTime > 0
+                    ? Date(timeIntervalSince1970: TimeInterval(pin.createdTime)) : nil,
+                voteupCount: pin.likeCount, commentCount: pin.commentCount,
+                answerCount: 0, followerCount: 0, voteState: 0,
+                isLoggedIn: AccountStore.shared.isLoggedIn,
+                shareURL: URL(string: "https://www.zhihu.com/pin/\(rawID)"),
+                relatedItems: [])
+        case .question:
+            let question = try await ZhihuAPI.question(rawID)
+            // 问题详情下方带回答列表（第一页），点开走统一详情。
+            var related: [ZhihuAggregateItem] = []
+            if let json = try? await ZhihuClient.shared.json(
+                .get, ZhihuAPI.questionFeedsURL(rawID, order: "default"),
+                include: ZhihuAPI.feedInclude) {
+                let answers = ContentFilter.apply(
+                    FeedParser.items(from: json["data"].array),
+                    options: .init(quality: false))
+                for item in answers where item.filterReason == nil {
+                    aggregateItemsByID[item.id] = item
+                    related.append(aggregateItem(from: item))
+                }
+            }
+            return ZhihuDetailItem(
+                id: id, kindLabel: kind.label, title: question.title,
+                bodyText: bodyText(fromHTML: question.detailHTML),
+                imageURLs: imageURLs(fromHTML: question.detailHTML, cover: nil),
+                authorName: question.author?.name ?? "知乎用户",
+                authorHeadline: question.author?.headline.isEmpty == false
+                    ? question.author?.headline : nil,
+                authorBadgeText: question.author?.badgeText,
+                avatarURL: question.author?.avatarURL, date: nil,
+                voteupCount: 0, commentCount: question.commentCount,
+                answerCount: question.answerCount, followerCount: question.followerCount,
+                voteState: 0, isLoggedIn: AccountStore.shared.isLoggedIn,
+                shareURL: URL(string: "https://www.zhihu.com/question/\(rawID)"),
+                relatedItems: related)
+        default:
+            throw ZhihuError(message: "暂不支持打开该知乎内容")
+        }
+    }
+
+    /// 赞同 / 取消赞同 / 反对，返回最新赞同数（用户点击触发，不自动操作）。
+    public static func vote(id: String, state: Int) async throws -> Int? {
+        let (kind, rawID) = parseID(id)
+        let voteState: VoteState = state > 0 ? .up : (state < 0 ? .down : .neutral)
+        return try await ZhihuAPI.vote(kind: kind, id: rawID, state: voteState)
+    }
+
+    // MARK: 评论
+
+    /// cursor 为上一页返回的 paging.next 地址（不透明），nil 取第一页。
+    public static func commentsPage(id: String, cursor: String?) async throws -> ZhihuCommentsPage {
+        await primeIfNeeded()
+        let (kind, rawID) = parseID(id)
+        let url = cursor ?? ZhihuAPI.rootCommentsURL(kind: kind, id: rawID, order: "score")
+        let json = try await ZhihuClient.shared.json(.get, url)
+        let items = json["data"].array.compactMap(Comment.init(json:)).map(commentItem(from:))
+        let next = json["paging"]["next"].nonEmptyString
+        let isEnd = json["paging"]["is_end"].bool ?? (next == nil)
+        return ZhihuCommentsPage(
+            items: items, nextCursor: isEnd ? nil : next, hasMore: !isEnd && next != nil)
+    }
+
+    /// 展开某条评论的楼中楼。
+    public static func childComments(commentID: String) async throws -> [ZhihuCommentItem] {
+        let json = try await ZhihuClient.shared.json(
+            .get, ZhihuAPI.childCommentsURL(commentID))
+        return json["data"].array.compactMap(Comment.init(json:)).map(commentItem(from:))
+    }
+
+    public static func likeComment(commentID: String, like: Bool) async throws {
+        try await ZhihuAPI.likeComment(commentID, like: like)
+    }
+
+    /// 发评论 / 回复（用户点击触发），返回新评论 DTO。
+    public static func postComment(
+        id: String, text: String, replyToCommentID: String?
+    ) async throws -> ZhihuCommentItem? {
+        let (kind, rawID) = parseID(id)
+        let comment = try await ZhihuAPI.postComment(
+            kind: kind, id: rawID, text: text, replyTo: replyToCommentID)
+        return comment.map(commentItem(from:))
+    }
+
+    private static func commentItem(from comment: Comment) -> ZhihuCommentItem {
+        ZhihuCommentItem(
+            id: comment.id,
+            authorName: comment.author?.name ?? "知乎用户",
+            avatarURL: comment.author?.avatarURL,
+            text: comment.text, imageURL: comment.imageURL,
+            likeCount: comment.likeCount, liked: comment.liked,
+            date: comment.createdTime > 0
+                ? Date(timeIntervalSince1970: TimeInterval(comment.createdTime)) : nil,
+            replyToName: comment.replyToName, authorTag: comment.authorTag,
+            childCount: comment.childCommentCount,
+            children: comment.childComments.map(commentItem(from:)))
+    }
+
+    // MARK: 工具
+
+    static func parseID(_ id: String) -> (ContentKind, String) {
+        let parts = id.split(separator: ":", maxSplits: 1).map(String.init)
+        guard parts.count == 2, let kind = ContentKind(rawValue: parts[0]) else {
+            return (.unknown, id)
+        }
+        return (kind, parts[1])
+    }
+
+    /// HTML 正文转保留段落的纯文本（统一详情渲染；富文本样式后续步细化）。
+    static func bodyText(fromHTML html: String) -> String {
+        var text = html
+        text = text.replacingOccurrences(
+            of: "<(script|style)[^>]*>.*?</\\1>", with: "",
+            options: [.regularExpression, .caseInsensitive, .dotMatchesLineSeparators])
+        text = text.replacingOccurrences(
+            of: "<br\\s*/?>", with: "\n",
+            options: [.regularExpression, .caseInsensitive])
+        text = text.replacingOccurrences(
+            of: "</(p|div|h[1-6]|blockquote|li|figure)>", with: "\n\n",
+            options: [.regularExpression, .caseInsensitive])
+        text = text.replacingOccurrences(
+            of: "<li[^>]*>", with: "· ",
+            options: [.regularExpression, .caseInsensitive])
+        text = text.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        text = HTML.decodeEntities(text)
+        // 折叠连续空行与行首尾空白。
+        let lines = text.components(separatedBy: "\n").map {
+            $0.trimmingCharacters(in: .whitespaces)
+        }
+        var result: [String] = []
+        for line in lines {
+            if line.isEmpty {
+                if result.last?.isEmpty == false { result.append("") }
+            } else {
+                result.append(line)
+            }
+        }
+        return result.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func imageURLs(fromHTML html: String, cover: URL?) -> [URL] {
+        var urls: [URL] = []
+        if let cover { urls.append(cover) }
+        let pattern = "<img[^>]+(?:data-original|src)=\"([^\"]+)\""
+        guard let regex = try? NSRegularExpression(
+            pattern: pattern, options: .caseInsensitive) else { return urls }
+        for match in regex.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
+            guard let range = Range(match.range(at: 1), in: html) else { continue }
+            let raw = HTML.decodeEntities(String(html[range]))
+            if let url = URL(string: raw), !urls.contains(url) {
+                urls.append(url)
+            }
+            if urls.count >= 20 { break }
+        }
+        return urls
+    }
+}

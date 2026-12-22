@@ -276,7 +276,7 @@ struct AggregateFollowingView: View {
 struct AggregateSearchView: View {
   let onOpenWeiboSearch: (String) -> Void
   let onOpenTiebaSearch: (String) -> Void
-  let onOpenZhihuSearch: () -> Void
+  let onOpenZhihuSearch: (String) -> Void
   @State private var weiboHot: [String] = []
   @State private var tiebaHot: [String] = []
   @State private var zhihuHot: [String] = []
@@ -298,7 +298,7 @@ struct AggregateSearchView: View {
       Section("知乎热搜") {
         if zhihuHot.isEmpty { Text("加载中…").foregroundStyle(.secondary) }
         ForEach(Array(zhihuHot.prefix(10).enumerated()), id: \.offset) { index, word in
-          Button { onOpenZhihuSearch() } label: { hotRow(index + 1, word) }
+          Button { onOpenZhihuSearch(word) } label: { hotRow(index + 1, word) }
         }
       }
     }

@@ -106,7 +106,7 @@ struct ZhihuUnifiedAdapter: UnifiedPlatformAdapter {
         answers: item.answerCount > 0 ? item.answerCount : nil,
         followers: item.followerCount > 0 ? item.followerCount : nil),
       kindLabel: item.kindLabel.isEmpty ? nil : item.kindLabel,
-      actionText: item.actionText)
+      actionText: item.actionText ?? item.metricText)
   }
 }
 
@@ -124,4 +124,72 @@ enum UnifiedAdapters {
   static let aggregate: [any UnifiedPlatformAdapter] = [
     WeiboUnifiedAdapter(), TiebaUnifiedAdapter(), ZhihuUnifiedAdapter(),
   ]
+}
+
+// MARK: - 知乎独立页适配（统一架构第 2 步）
+
+extension ZhihuUnifiedAdapter {
+  func feedPage(surface: ZhihuFeedSurface, cursor: String?) async throws -> UnifiedPage {
+    let page = try await ZhihuEntry.feedPage(surface: surface, cursor: cursor)
+    return UnifiedPage(
+      items: page.items.map(Self.post(from:)),
+      nextCursor: page.nextCursor, hasMore: page.hasMore)
+  }
+
+  func searchPage(query: String, cursor: String?) async throws
+    -> (items: [UnifiedPost], people: [ZhihuPersonSummary], nextCursor: String?, hasMore: Bool)
+  {
+    let page = try await ZhihuEntry.searchPage(query: query, cursor: cursor)
+    return (page.items.map(Self.post(from:)), page.people, page.nextCursor, page.hasMore)
+  }
+
+  /// 统一详情：DTO → UnifiedPost（title+富文本 body+媒体+计数），
+  /// 相关回答（问题详情）一并转统一模型。
+  func detail(id: String) async throws -> (post: UnifiedPost, related: [UnifiedPost], raw: ZhihuDetailItem) {
+    let item = try await ZhihuEntry.detail(id: id)
+    var post = UnifiedPost(
+      id: UnifiedPostID(platform: .zhihu, rawID: item.id),
+      author: UnifiedAuthor(
+        name: item.authorName, handle: item.authorHeadline,
+        avatarURL: item.avatarURL, badgeText: item.authorBadgeText),
+      createdAt: item.date,
+      title: item.title.isEmpty ? nil : item.title,
+      body: RichText(plain: item.bodyText),
+      media: item.imageURLs.map { UnifiedMedia(kind: .image, url: $0) },
+      counts: UnifiedCounts(
+        comments: item.commentCount, upvotes: item.voteupCount,
+        answers: item.answerCount > 0 ? item.answerCount : nil,
+        followers: item.followerCount > 0 ? item.followerCount : nil),
+      viewerState: UnifiedViewerState(vote: item.voteState),
+      kindLabel: item.kindLabel)
+    post.seq = 0
+    return (post, item.relatedItems.map(Self.post(from:)), item)
+  }
+
+  func commentsPage(id: String, cursor: String?) async throws
+    -> (items: [UnifiedComment], nextCursor: String?, hasMore: Bool)
+  {
+    let page = try await ZhihuEntry.commentsPage(id: id, cursor: cursor)
+    return (page.items.map(Self.comment(from:)), page.nextCursor, page.hasMore)
+  }
+
+  func childComments(commentID: String) async throws -> [UnifiedComment] {
+    try await ZhihuEntry.childComments(commentID: commentID).map(Self.comment(from:))
+  }
+
+  static func comment(from item: ZhihuCommentItem) -> UnifiedComment {
+    UnifiedComment(
+      id: UnifiedPostID(platform: .zhihu, rawID: item.id),
+      author: UnifiedAuthor(
+        name: item.authorName,
+        handle: item.authorTag,
+        avatarURL: item.avatarURL),
+      createdAt: item.date,
+      body: RichText(plain: item.text),
+      media: item.imageURL.map { [UnifiedMedia(kind: .image, url: $0)] } ?? [],
+      likeCount: item.likeCount, isLiked: item.liked,
+      children: item.children.map { UnifiedCommentBox(comment(from: $0)) },
+      replyToAuthorName: item.replyToName,
+      childCount: item.childCount)
+  }
 }

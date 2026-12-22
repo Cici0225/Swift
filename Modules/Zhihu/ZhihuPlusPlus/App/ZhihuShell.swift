@@ -21,10 +21,12 @@ public final class ZhihuShellController {
     public init() {}
 
     public var selected: ZhihuShellTab = .home
+    /// 聚合搜索点知乎热词时带入的查询词，统一搜索页消费后清空。
+    public var pendingSearchQuery: String?
     public var onDetailVisibilityChanged: ((Bool) -> Void)?
 
-    /// 由 `MainTabView` 注册：当前页在根部时滚回顶部，在详情页时回到根部。
-    @ObservationIgnored var reselectHandler: (@MainActor () -> Void)?
+    /// 由壳层统一知乎页注册：根部时滚回顶部，详情页时回到根部。
+    @ObservationIgnored public var reselectHandler: (@MainActor () -> Void)?
     /// 由 `MainTabView` 注册：经当前页的 router push 设置页。
     @ObservationIgnored var openSettingsHandler: (@MainActor () -> Void)?
     /// 由 `MainTabView` 注册：经当前页的 router 打开一条内容，返回是否打开成功。
@@ -58,6 +60,8 @@ public struct ZhihuAggregateItem: Identifiable, Sendable {
     public let answerCount: Int
     public let followerCount: Int
     public let actionText: String?
+    /// 热榜热度文本（如“1101 万热度”），非热榜为 nil。
+    public let metricText: String?
 
     public init(
         id: String,
@@ -75,7 +79,8 @@ public struct ZhihuAggregateItem: Identifiable, Sendable {
         commentCount: Int = 0,
         answerCount: Int = 0,
         followerCount: Int = 0,
-        actionText: String? = nil
+        actionText: String? = nil,
+        metricText: String? = nil
     ) {
         self.id = id
         self.authorName = authorName
@@ -93,6 +98,7 @@ public struct ZhihuAggregateItem: Identifiable, Sendable {
         self.answerCount = answerCount
         self.followerCount = followerCount
         self.actionText = actionText
+        self.metricText = metricText
     }
 }
 
@@ -122,4 +128,104 @@ public struct ZhihuAccountSummary: Sendable {
         self.isLoggedIn = isLoggedIn
         self.detail = detail
     }
+}
+
+
+// MARK: - 内容接口 DTO（统一架构第 2 步：知乎拆）
+//
+// 知乎模块只保留内容接口：登录、feed、详情、评论、搜索热榜数据层。
+// 壳层统一 UI 只认以下 DTO，经 App/UnifiedAdapters.swift 转统一模型；
+// 模块原生列表/详情 UI（MainTabView/FeedViews/ContentViews/CommentsView）
+// 已退出全部用户路径，仅保留文件与版权声明（账号/设置/登录宿主仍用
+// AccountViews/WebAuthViews）。连接器有 delete_file，但删文件会连带
+// 账号/设置引用，本步停用引用不删文件，收尾步再清。
+
+/// 知乎独立页的 feed 面：首页推荐单流 / 发现精选 / 热榜。
+public enum ZhihuFeedSurface: String, Sendable {
+    case home
+    case discover
+    case hot
+}
+
+/// 搜索结果中的用户摘要。
+public struct ZhihuPersonSummary: Identifiable, Sendable {
+    public let id: String
+    public let name: String
+    public let headline: String
+    public let avatarURL: URL?
+    public let profileKey: String?
+}
+
+public struct ZhihuSearchPage: Sendable {
+    public let items: [ZhihuAggregateItem]
+    public let people: [ZhihuPersonSummary]
+    public let nextCursor: String?
+    public let hasMore: Bool
+}
+
+/// 统一详情 DTO：回答 / 文章 / 想法 / 问题同一结构。
+/// bodyText 为保留段落换行的纯文本，图片单独抽到 imageURLs
+/// （图文交错顺序暂丢失，统一详情先跑通，显示优化后续步）。
+public struct ZhihuDetailItem: Sendable {
+    public let id: String  // "kind:rawID"，与 feed 条目 id 一致
+    public let kindLabel: String
+    public let title: String
+    public let bodyText: String
+    public let imageURLs: [URL]
+    public let authorName: String
+    public let authorHeadline: String?
+    public let authorBadgeText: String?
+    public let avatarURL: URL?
+    public let date: Date?
+    public let voteupCount: Int
+    public let commentCount: Int
+    public let answerCount: Int
+    public let followerCount: Int
+    public let voteState: Int  // 1 赞同 / -1 反对 / 0 未表态
+    public let isLoggedIn: Bool
+    public let shareURL: URL?
+    /// 问题详情的回答列表（其余形态为空），点开走统一详情。
+    public let relatedItems: [ZhihuAggregateItem]
+}
+
+/// 统一评论 DTO（楼中楼递归）。
+public final class ZhihuCommentItem: Identifiable, @unchecked Sendable {
+    public let id: String
+    public let authorName: String
+    public let avatarURL: URL?
+    public let text: String
+    public let imageURL: URL?
+    public let likeCount: Int
+    public let liked: Bool
+    public let date: Date?
+    public let replyToName: String?
+    public let authorTag: String?
+    public let childCount: Int
+    public var children: [ZhihuCommentItem]
+
+    public init(
+        id: String, authorName: String, avatarURL: URL?, text: String,
+        imageURL: URL?, likeCount: Int, liked: Bool, date: Date?,
+        replyToName: String?, authorTag: String?, childCount: Int,
+        children: [ZhihuCommentItem]
+    ) {
+        self.id = id
+        self.authorName = authorName
+        self.avatarURL = avatarURL
+        self.text = text
+        self.imageURL = imageURL
+        self.likeCount = likeCount
+        self.liked = liked
+        self.date = date
+        self.replyToName = replyToName
+        self.authorTag = authorTag
+        self.childCount = childCount
+        self.children = children
+    }
+}
+
+public struct ZhihuCommentsPage: Sendable {
+    public let items: [ZhihuCommentItem]
+    public let nextCursor: String?
+    public let hasMore: Bool
 }

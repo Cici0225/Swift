@@ -207,6 +207,8 @@ struct UnifiedComment: Identifiable, Hashable, Sendable {
   /// 楼中楼 / 子评论，递归同模型。
   var children: [UnifiedCommentBox] = []
   var replyToAuthorName: String? = nil
+  /// 子评论总数（知乎 child_comment_count 等），children 可能只含预览。
+  var childCount: Int = 0
 }
 
 /// 统一消息：底栏消息角标汇总与消息页列表共用。

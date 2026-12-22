@@ -1,40 +1,30 @@
 import SwiftUI
 import UIKit
 
-/// 壳接入入口：原 @main App 改为工厂，根视图与环境注入保持原样。
-/// 聚合流 / 账号摘要 / 热搜词等壳层数据接口见下方 extension。
+/// 壳接入入口（统一架构第 2 步：知乎拆）。
+/// 本模块只保留内容接口（登录/feed/详情/评论/搜索热榜数据层）与
+/// 账号/设置/风控验证宿主；首页/搜索/详情 UI 已由壳层统一实现，
+/// 原生 MainTabView 不再作为根视图。数据接口见下方与
+/// ZhihuContentInterface.swift 的 extension。
 @MainActor
 public enum ZhihuEntry {
-    /// 最近一次 `makeRootViewController(controller:)` 传入的控制器，
-    /// `openAggregateItem(id:)` 经它注册的 router 打开详情。弱引用，生命周期归壳层。
-    private static weak var currentController: ZhihuShellController?
 
     /// 聚合流长持的分页加载器（构造与首页推荐流一致），游标只是已加载条数的标记，
     /// 真正的分页状态（`paging.next`）保存在 loader 内部。
-    private static var aggregateLoader: PagedLoader<FeedItem>?
+    static var aggregateLoader: PagedLoader<FeedItem>?
+    /// 独立页各 feed 面（首页/发现/热榜）与搜索的长持 loader，与聚合互不干扰。
+    static var surfaceLoaders: [String: PagedLoader<FeedItem>] = [:]
+    static var searchLoader: PagedLoader<SearchResult>?
+    static var searchQuery = ""
     /// 已返回给聚合层的条目缓存，供 `openAggregateItem(id:)` 还原 route 并上报已读。
-    private static var aggregateItemsByID: [String: FeedItem] = [:]
+    static var aggregateItemsByID: [String: FeedItem] = [:]
     /// 首拉前是否已补游客 Cookie 并刷新账号资料。
-    private static var aggregatePrimed = false
+    static var aggregatePrimed = false
     /// 聚合详情/设置宿主的 router，长持防释放。
     static var externalRouter: Router?
     /// 最近一次聚合失败的风控验证地址。
     static var lastVerificationURL: URL?
 
-    public static func makeRootViewController(controller: ZhihuShellController) -> UIViewController {
-        currentController = controller
-        URLCache.shared = URLCache(memoryCapacity: 64 * 1024 * 1024, diskCapacity: 512 * 1024 * 1024)
-        let account = AccountStore.shared
-        let settings = AppSettings.shared
-        let root = MainTabView(controller: controller)
-            .environment(account)
-            .environment(settings)
-            .task {
-                await ZhihuClient.shared.ensureGuestCookies()
-                await account.refreshProfile()
-            }
-        return UIHostingController(rootView: root)
-    }
 }
 
 extension ZhihuEntry {
@@ -108,20 +98,6 @@ extension ZhihuEntry {
         )
     }
 
-    /// 打开聚合流条目：用缓存的 `FeedItem` 还原 route，经当前控制器注册的
-    /// （当前页）router push 详情，并上报已读。条目未缓存、没有 route 或
-    /// 根视图尚未创建时返回 false。
-    public static func openAggregateItem(id: String) -> Bool {
-        guard let item = aggregateItemsByID[id],
-              let route = item.target.route,
-              let controller = currentController,
-              let openRoute = controller.openRouteHandler,
-              openRoute(route) else {
-            return false
-        }
-        LastReadReporter.shared.read(item)
-        return true
-    }
 
     public static func hotSearchWords() async throws -> [String] {
         try await ZhihuAPI.hotSearch()
@@ -129,7 +105,7 @@ extension ZhihuEntry {
 
     /// 与首页推荐流（`HomeFeedView(source: .web)`）完全一致的 loader 构造：
     /// 网页版推荐源、本地内容过滤、请求前上报曝光。
-    private static func makeAggregateLoader() -> PagedLoader<FeedItem> {
+    static func makeAggregateLoader() -> PagedLoader<FeedItem> {
         let source = RecommendationSource.web
         return PagedLoader<FeedItem>(
             include: ZhihuAPI.feedInclude,
@@ -145,7 +121,7 @@ extension ZhihuEntry {
         )
     }
 
-    private static func aggregateItem(from item: FeedItem) -> ZhihuAggregateItem {
+    static func aggregateItem(from item: FeedItem) -> ZhihuAggregateItem {
         let target = item.target
         return ZhihuAggregateItem(
             id: item.id,
@@ -164,7 +140,8 @@ extension ZhihuEntry {
             commentCount: target.commentCount,
             answerCount: target.answerCount,
             followerCount: target.followerCount,
-            actionText: item.actionText
+            actionText: item.actionText,
+            metricText: item.metricText
         )
     }
 }
@@ -181,20 +158,19 @@ public struct ZhihuSettingsSnapshot: Sendable {
 }
 
 extension ZhihuEntry {
-    /// 聚合页打开知乎详情：独立导航栈宿主由壳层呈现，关闭返回聚合
-    /// 原位置；详情内再进问题/评论/用户走同一栈。
-    public static func makeAggregateDetailViewController(
-        id: String, onClose: @escaping @MainActor () -> Void
-    ) -> UIViewController? {
-        guard let item = aggregateItemsByID[id], let route = item.target.route else {
-            return nil
-        }
-        LastReadReporter.shared.read(item)
+    /// 知乎账号页宿主（登录/资料/收藏/历史/设置）：统一「我的」点
+    /// 知乎账号行进入。内容列表与详情已统一，此宿主只剩账号面。
+    public static func makeAccountViewController() -> UIViewController {
+        URLCache.shared = URLCache(memoryCapacity: 64 * 1024 * 1024, diskCapacity: 512 * 1024 * 1024)
         let router = Router()
         externalRouter = router
-        let root = ExternalDetailHost(route: route, router: router, onClose: onClose)
+        let root = AccountHost(router: router)
             .environment(AccountStore.shared)
             .environment(AppSettings.shared)
+            .task {
+                await ZhihuClient.shared.ensureGuestCookies()
+                await AccountStore.shared.refreshProfile()
+            }
         return UIHostingController(rootView: root)
     }
 
@@ -261,6 +237,34 @@ private struct ExternalDetailHost: View {
                         Button("关闭") { onClose() }
                     }
                 }
+                .navigationDestination(for: Route.self) { route in
+                    RouteView(route: route).keyboardAvoidance()
+                }
+        }
+        .environment(router)
+        .sheet(item: Binding(
+            get: { router.safariURL.map(IdentifiableURL.init) },
+            set: { router.safariURL = $0?.url }
+        )) { item in
+            SafariView(url: item.url).ignoresSafeArea()
+        }
+        .sheet(item: Binding(
+            get: { router.verificationURL.map(IdentifiableURL.init) },
+            set: { router.verificationURL = $0?.url }
+        )) { item in
+            VerificationView(url: item.url)
+        }
+    }
+}
+
+
+private struct AccountHost: View {
+    @Bindable var router: Router
+
+    var body: some View {
+        NavigationStack(path: $router.path) {
+            AccountView()
+                .keyboardAvoidance()
                 .navigationDestination(for: Route.self) { route in
                     RouteView(route: route).keyboardAvoidance()
                 }
