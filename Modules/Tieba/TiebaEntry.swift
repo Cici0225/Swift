@@ -411,7 +411,9 @@ public enum TiebaEntry {
         let runtime = TiebaRuntime.shared
         let root = TiebaLoginHostView()
             .environmentObject(runtime.environment)
-        return UIHostingController(rootView: root)
+        let hosting = UIHostingController(rootView: root)
+        hosting.view.backgroundColor = .systemBackground
+        return hosting
     }
 
     // MARK: 一键签到（用户点击触发）
@@ -1683,7 +1685,9 @@ extension TiebaEntry {
             runtime: runtime,
             readingPreferencesStore: runtime.readingPreferencesStore,
             onClose: onClose)
-        return UIHostingController(rootView: root)
+        let hosting = UIHostingController(rootView: root)
+        hosting.view.backgroundColor = .systemBackground
+        return hosting
     }
 
     /// 进吧宿主（阶段0）：供壳层当前可见导航栈 push（关注页
@@ -1700,7 +1704,9 @@ extension TiebaEntry {
             runtime: runtime,
             readingPreferencesStore: runtime.readingPreferencesStore,
             onClose: onClose)
-        return UIHostingController(rootView: root)
+        let hosting = UIHostingController(rootView: root)
+        hosting.view.backgroundColor = .systemBackground
+        return hosting
     }
 
     /// 显示模式（system/light/dark），壳层统一主题同步用。
