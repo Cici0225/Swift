@@ -142,3 +142,27 @@ struct ShellTopBarSearchField: View {
     }
   }
 }
+
+/// 顶栏假搜索入口（关注页点开弹框过滤）：与搜索栏同外观一份。
+struct ShellTopBarSearchEntry: View {
+  let placeholder: String
+  let action: () -> Void
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 6) {
+        Image(systemName: "magnifyingglass")
+          .font(.subheadline).foregroundStyle(.secondary)
+        Text(placeholder)
+          .font(.subheadline).foregroundStyle(.secondary)
+          .lineLimit(1)
+        Spacer(minLength: 0)
+      }
+      .padding(.horizontal, 12)
+      .frame(height: 36)
+      .background(Color(.secondarySystemBackground), in: Capsule())
+      .contentShape(Capsule())
+    }
+    .buttonStyle(.plain)
+  }
+}

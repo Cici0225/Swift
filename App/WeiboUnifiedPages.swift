@@ -11,123 +11,30 @@ import AVKit
 import SwiftUI
 import WeiboModule
 
-@MainActor
-@Observable
-final class WeiboUnifiedModel {
-  /// 路线 A 原生 TabView：每页签独立导航栈；登录/发布 sheet
-  /// 由壳层统一呈现（避免多页签根重复呈现）。
-  var paths: [ShellTab: [UnifiedPost]] = [:]
-  var scrollTokens: [ShellTab: Int] = [:]
-  /// 首页双态已访问集合（包 C）：首次切到才建实例，之后保活显隐
-  /// （与知乎/X 双态同构；包 B 微博单实例+标注的做法退役）。
-  var visitedHomeModes: Set<FeedMode> = [.recommend]
-  var showingLogin = false
-  var showingCompose = false
-
-  func pathBinding(_ tab: ShellTab) -> Binding<[UnifiedPost]> {
-    Binding(get: { self.paths[tab] ?? [] }, set: { self.paths[tab] = $0 })
-  }
-
-  func reselect(tab: ShellTab) {
-    if (paths[tab] ?? []).isEmpty {
-      scrollTokens[tab, default: 0] += 1
-    } else {
-      paths[tab] = []
-    }
-  }
-
-  /// 右上 + 发微博：壳层经此唤起（未登录改登录）。
-  func requestCompose() {
-    if WeiboEntry.isWeiboLoggedIn {
-      showingCompose = true
-    } else {
-      showingLogin = true
-    }
-  }
-}
-
-/// 微博每页签根（原生 TabView 的一个页签内容）。
+/// 微博每页签根：统一 PlatformTabView 骨架 + 微博内容槽。
 struct WeiboUnifiedTabView: View {
   let controller: WeiboShellController
-  let model: WeiboUnifiedModel
+  let model: PlatformTabModel
   let tab: ShellTab
-  /// 当前平台+页签是否激活（隐藏变体不报详情状态）。
   var isActive = true
-  /// 首页双态（包 B/C）：关注 = friendstimeline 真流；推荐 =
-  /// hottimeline 热门/发现降级流（页内标注来源）。
   var feedMode: FeedMode = .recommend
   var onFeedModeChange: (FeedMode) -> Void = { _ in }
 
   var body: some View {
-    NavigationStack(path: model.pathBinding(tab)) {
-      Group {
-        switch tab {
-        case .home:
-          FeedModePager(feedMode: feedMode, onModeChange: onFeedModeChange) { mode in
-            if model.visitedHomeModes.contains(mode) || mode == feedMode {
-              WeiboFeedListView(
-                mode: mode,
-                scrollToken: model.scrollTokens[.home] ?? 0,
-                isActive: mode == feedMode
-              ) { post in
-                model.paths[.home, default: []].appendPush(post)
-              }
-            } else {
-              Color.clear
-            }
-          }
-          .onAppear { model.visitedHomeModes.insert(feedMode) }
-          .onChange(of: feedMode) { _, mode in
-            model.visitedHomeModes.insert(mode)
-          }
-        case .following:
-          WeiboNoticesView(onLogin: { model.showingLogin = true }) { post in
-            model.paths[.following, default: []].appendPush(post)
-          }
-        case .search:
-          // 搜索统一走 UnifiedSearchView，此分支不可达（2026-12-23 删单平台搜索）。
-          Color.clear
-        case .mine:
-          if WeiboEntry.isWeiboLoggedIn {
-            CachedHostedViewController(make: { WeiboEntry.makeAccountsViewController() })
-              .padding(.top, 52)
-          } else {
-            ContentUnavailableView {
-              Label("未登录微博", systemImage: "person.crop.circle.badge.questionmark")
-            } description: {
-              Text("登录后可看关注流与消息。")
-            } actions: {
-              Button("登录微博") { model.showingLogin = true }
-                .buttonStyle(.glassProminent)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.top, 52)
-          }
-        }
-      }
-      .background(Color(.systemBackground))
-      .toolbar(.hidden, for: .navigationBar)
-      .navigationDestination(for: UnifiedPost.self) { post in
-        UnifiedWeiboDetailView(post: post) { related in
-          model.paths[tab, default: []].appendPush(related)
-        }
-        .toolbar(.hidden, for: .tabBar)
-        .id(post.pushID ?? post.id.key)
-      }
-    }
-    .onAppear {
-      if isActive {
-        controller.onDetailVisibilityChanged?(!(model.paths[tab] ?? []).isEmpty)
-      }
-      WeiboEntry.refreshUnread()
-    }
-    .onChange(of: model.paths[tab] ?? []) { _, path in
-      if isActive { controller.onDetailVisibilityChanged?(!path.isEmpty) }
-    }
-    .onChange(of: isActive) { _, active in
-      if active {
-        controller.onDetailVisibilityChanged?(!(model.paths[tab] ?? []).isEmpty)
-      }
+    PlatformTabView(
+      model: model, tab: tab, isActive: isActive,
+      feedMode: feedMode, onFeedModeChange: onFeedModeChange,
+      onDetailVisibilityChanged: { controller.onDetailVisibilityChanged?($0) },
+      onAppearExtra: { WeiboEntry.refreshUnread() }
+    ) { mode, active, push in
+      WeiboFeedListView(
+        mode: mode, scrollToken: model.homeScrollToken,
+        isActive: active, onOpen: push)
+    } mine: {
+      PlatformMineView(
+        platformLabel: "微博", isLoggedIn: WeiboEntry.isWeiboLoggedIn,
+        loginHint: "登录后可看关注流与消息。",
+        onLogin: { model.showingLogin = true })
     }
   }
 }
@@ -161,20 +68,11 @@ struct WeiboFeedListView: View {
   }
 
   var body: some View {
-    ScrollViewReader { proxy in
-      UnifiedFeedListView(
-        model: model, topID: "weibo-feed-top",
-        errorTitle: "微博加载失败", emptyIcon: "eye", onOpen: onOpen,
-        onRefreshExtra: { WeiboEntry.refreshUnread() })
-      .onChange(of: scrollToken) { _, _ in
-        guard isActive else { return }
-        withAnimation { proxy.scrollTo("weibo-feed-top", anchor: .top) }
-        Task {
-          await model.refresh()
-          WeiboEntry.refreshUnread()
-        }
-      }
-    }
+    UnifiedFeedListView(
+      model: model, topID: "weibo-feed-top",
+      errorTitle: "微博加载失败", emptyIcon: "eye", onOpen: onOpen,
+      onRefreshExtra: { WeiboEntry.refreshUnread() },
+      scrollToken: scrollToken, isActive: isActive)
   }
 }
 
@@ -221,14 +119,9 @@ struct WeiboNoticesView: View {
         ScrollView {
           LazyVStack(spacing: 12) {
             if let error {
-              HStack(spacing: 8) {
-                Text("消息加载失败：\(error)").font(.footnote).lineLimit(2)
-                Spacer()
-                Button("重试") { Task { await load(reset: true) } }
-                  .font(.footnote.weight(.semibold))
+              InlineErrorBar(message: "消息加载失败：\(error)") {
+                Task { await load(reset: true) }
               }
-              .padding(12)
-              .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
             }
             ForEach(items) { notice in
               Button {
@@ -264,13 +157,7 @@ struct WeiboNoticesView: View {
 
   private func noticeRow(_ notice: UnifiedNotice) -> some View {
     HStack(alignment: .top, spacing: 10) {
-      CachedRemoteImage(url: notice.actor?.avatarURL) { image in
-        image.resizable().scaledToFill()
-      } placeholder: {
-        Image(systemName: "person.crop.circle.fill").foregroundStyle(.secondary)
-      }
-      .frame(width: 36, height: 36)
-      .clipShape(Circle())
+      AvatarView(url: notice.actor?.avatarURL, size: 36)
       VStack(alignment: .leading, spacing: 3) {
         HStack(spacing: 6) {
           Text(notice.actor?.name ?? "")
@@ -279,11 +166,7 @@ struct WeiboNoticesView: View {
             Text(date, style: .relative).font(.caption).foregroundStyle(.secondary)
           }
           Spacer()
-          Text(kind.label)
-            .font(.caption2.weight(.semibold))
-            .padding(.horizontal, 8).padding(.vertical, 3)
-            .background(Color.orange.opacity(0.14), in: Capsule())
-            .foregroundStyle(.orange)
+          PlatformBadge(platform: .weibo, label: kind.label)
         }
         Text(notice.summary)
           .font(.subheadline)
@@ -292,9 +175,9 @@ struct WeiboNoticesView: View {
           .multilineTextAlignment(.leading)
       }
     }
-    .padding(14)
+    .padding(.vertical, 12)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+    .overlay(alignment: .bottom) { Divider() }
   }
 
   private func load(reset: Bool) async {
@@ -345,183 +228,70 @@ struct UnifiedWeiboDetailView: View {
   @State private var composerText = ""
   @State private var replyTarget: UnifiedComment?
   @State private var showingComposer = false
-  @State private var sendingComment = false
   @State private var postedCommentDelta = 0
   @State private var localCollected = false
-  @Environment(\.dismiss) private var dismiss
 
   private var shown: UnifiedPost { detail ?? post }
 
   var body: some View {
-    ScrollViewReader { proxy in
-    ScrollView {
-      LazyVStack(alignment: .leading, spacing: 14) {
-        if !shown.body.isEmpty {
-          UnifiedRichTextView(
-            rich: shown.body,
-            onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .combined) },
-            onMention: {
-              authorRoute = .mention(platform: .weibo, name: $0, owner: shown.routeOwner)
-            })
-            .font(.body)
-            .lineSpacing(5)
-            .textSelection(.enabled)
-        }
-        mediaSection(shown.media)
-        if let quoted = shown.quoted?.post {
-          quotedSection(quoted)
-        }
-        countsBar(shown)
-        if detail == nil, loadError == nil {
-          ProgressView().frame(maxWidth: .infinity).padding(.vertical, 16)
-        }
-        if let loadError {
-          HStack(spacing: 8) {
-            Text("详情加载失败：\(loadError)").font(.footnote).lineLimit(2)
-            Spacer()
-            Button("重试") { Task { await load() } }
-              .font(.footnote.weight(.semibold))
-          }
-          .padding(12)
-          .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
-        }
-        commentsSection.id("comments")
-      }
-      .padding(.horizontal, 16)
-      .padding(.top, 12)
-      .padding(.bottom, 40)
-    }
-    .background(Color(.systemBackground))
-    .unifiedDetailTopBar(
+    UnifiedDetailScaffold(
       author: shown.author, platformLabel: "微博",
-      rightTitle: shown.topics.first,
-      rightTopics: shown.topics,
-      onBack: { if let onClose { onClose() } else { dismiss() } },
+      rightTitle: shown.topics.first, rightTopics: shown.topics,
       onAuthor: { authorRoute = UnifiedAuthorRoute(post: shown) },
-      onRight: { topicRoute = UnifiedTopicRoute(name: $0, scope: .combined) })
-    .safeAreaInset(edge: .bottom) {
-      VStack(spacing: 2) {
-        UnifiedDetailBottomBar(
-          commentCount: (shown.counts.comments ?? thread.comments.count) + postedCommentDelta,
-          likeCount: likeCount, liked: liked,
-          commentEnabled: true,  // 未登录点按走守卫报错，不静默禁用
-          onComment: {
-            if WeiboEntry.isWeiboLoggedIn {
-              replyTarget = nil
-              showingComposer = true
-            } else {
-              actionError = "登录微博后可评论"
-            }
-          },
-          onLike: { Task { await toggleLike() } },
-          onShowComments: { withAnimation { proxy.scrollTo("comments", anchor: .top) } },
-          collected: localCollected,
-          onCollect: { localCollected = LocalCollectionStore.toggle(shown) })
+      onRight: { topicRoute = UnifiedTopicRoute(name: $0, scope: .combined) },
+      topicRoute: $topicRoute, authorRoute: $authorRoute,
+      actionError: $actionError, playingVideo: $playingVideo,
+      load: { await load() },
+      onAppearExtra: { localCollected = LocalCollectionStore.isCollected(post) }
+    ) { _ in
+      if !shown.body.isEmpty {
+        UnifiedRichTextView(
+          rich: shown.body,
+          onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .combined) },
+          onMention: {
+            authorRoute = .mention(platform: .weibo, name: $0, owner: shown.routeOwner)
+          })
+          .font(.body)
+          .lineSpacing(5)
+          .textSelection(.enabled)
       }
-    }
-    }
-    .task { await load() }
-    .onAppear { localCollected = LocalCollectionStore.isCollected(post) }
-    .navigationDestination(item: $topicRoute) { route in
-      UnifiedTopicDestinationView(route: route)
-    }
-    .navigationDestination(item: $authorRoute) { route in
-      UnifiedAuthorDestinationView(route: route)
-    }
-    .alert("操作失败", isPresented: Binding(
-      get: { actionError != nil }, set: { if !$0 { actionError = nil } }
-    )) {
-      Button("好", role: .cancel) {}
-    } message: {
-      Text(actionError ?? "")
+      UnifiedMediaSection(media: shown.media) { playingVideo = $0 }
+      if let quoted = shown.quoted?.post {
+        quotedSection(quoted)
+      }
+      countsBar(shown)
+      if detail == nil, loadError == nil {
+        ProgressView().frame(maxWidth: .infinity).padding(.vertical, 16)
+      }
+      if let loadError {
+        DetailLoadErrorRow(message: loadError) { Task { await load() } }
+      }
+      commentsSection.id("comments")
+    } bottom: { proxy in
+      UnifiedDetailBottomBar(
+        commentCount: (shown.counts.comments ?? thread.comments.count) + postedCommentDelta,
+        likeCount: likeCount, liked: liked,
+        commentEnabled: true,  // 未登录点按走守卫报错，不静默禁用
+        onComment: {
+          if WeiboEntry.isWeiboLoggedIn {
+            replyTarget = nil
+            showingComposer = true
+          } else {
+            actionError = "登录微博后可评论"
+          }
+        },
+        onLike: { Task { await toggleLike() } },
+        onShowComments: { withAnimation { proxy.scrollTo("comments", anchor: .top) } },
+        collected: localCollected,
+        onCollect: { localCollected = LocalCollectionStore.toggle(shown) })
     }
     .sheet(isPresented: $showingComposer) {
-      NavigationStack {
-        Form {
-          TextField(
-            replyTarget.map { "回复 @\($0.author.name)" } ?? "写评论…",
-            text: $composerText, axis: .vertical)
-            .lineLimit(6...12)
-        }
-        .navigationTitle(replyTarget == nil ? "写评论" : "回复评论")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-          ToolbarItem(placement: .cancellationAction) {
-            Button("取消") { showingComposer = false }
-              .disabled(sendingComment)
-          }
-          ToolbarItem(placement: .confirmationAction) {
-            Button(sendingComment ? "发送中…" : "发送") {
-              Task { await sendComment() }
-            }
-            .disabled(
-              sendingComment
-                || composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-          }
-        }
-      }
-      .presentationDetents([.medium, .large])
+      UnifiedComposerSheet(
+        placeholder: replyTarget.map { "回复 @\($0.author.name)" } ?? "写评论…",
+        title: replyTarget == nil ? "写评论" : "回复评论",
+        text: $composerText, isPresented: $showingComposer
+      ) { await sendComment() }
     }
-    .fullScreenCover(item: Binding(
-      get: { playingVideo.map { IdentifiedURL(url: $0) } },
-      set: { playingVideo = $0?.url }
-    )) { item in
-      VideoPlayer(player: AVPlayer(url: item.url))
-        .ignoresSafeArea()
-        .overlay(alignment: .topLeading) {
-          Button("关闭") { playingVideo = nil }
-            .padding()
-            .buttonStyle(.glass)
-        }
-    }
-  }
-
-  private struct IdentifiedURL: Identifiable {
-    let url: URL
-    var id: String { url.absoluteString }
-  }
-
-
-  @ViewBuilder
-  private func mediaSection(_ media: [UnifiedMedia]) -> some View {
-    let shownMedia = Array(media.prefix(9))
-    if shownMedia.count == 1 {
-      mediaItem(shownMedia[0], aspect: shownMedia[0].aspectRatio ?? 16.0 / 9.0)
-    } else if !shownMedia.isEmpty {
-      let columns = shownMedia.count == 2 || shownMedia.count == 4 ? 2 : 3
-      LazyVGrid(
-        columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: columns),
-        spacing: 4
-      ) {
-        ForEach(Array(shownMedia.enumerated()), id: \.offset) { _, item in
-          mediaItem(item, aspect: 1)
-        }
-      }
-    }
-  }
-
-  private func mediaItem(_ media: UnifiedMedia, aspect: Double) -> some View {
-    Color.clear
-      .aspectRatio(min(max(aspect, 0.5), 2.0), contentMode: .fit)
-      .frame(maxWidth: .infinity)
-      .overlay {
-        CachedRemoteImage(url: media.displayURL) { image in
-          image.resizable().scaledToFill()
-        } placeholder: {
-          Color(.tertiarySystemFill)
-        }
-        if media.kind == .video {
-          Image(systemName: "play.circle.fill")
-            .font(.largeTitle).foregroundStyle(.white.opacity(0.92))
-            .shadow(radius: 4)
-        }
-      }
-      .clipShape(RoundedRectangle(cornerRadius: 12))
-      .clipped()
-      .contentShape(Rectangle())
-      .onTapGesture {
-        if media.kind == .video { playingVideo = media.url }
-      }
   }
 
   private func quotedSection(_ quoted: UnifiedPost) -> some View {
@@ -542,7 +312,7 @@ struct UnifiedWeiboDetailView: View {
             .foregroundStyle(.primary.opacity(0.88))
             .multilineTextAlignment(.leading)
         }
-        mediaSection(quoted.media)
+        UnifiedMediaSection(media: quoted.media) { playingVideo = $0 }
         if let nested = quoted.quoted?.post {
           Text("转发 @\(nested.author.name)：\(nested.body.plainText)")
             .font(.caption)
@@ -571,18 +341,17 @@ struct UnifiedWeiboDetailView: View {
   }
 
   private func countsBar(_ post: UnifiedPost) -> some View {
-    HStack(spacing: 22) {
-      if let value = post.counts.reposts {
-        Label(UnifiedPostCard.format(value), systemImage: "arrow.2.squarepath")
+    UnifiedDetailCountsBar(items: [
+      post.counts.reposts.map {
+        DetailCountItem(
+          id: "reposts", icon: "arrow.2.squarepath",
+          text: UnifiedPostCard.format($0))
       }
+    ].compactMap { $0 }) {
       if let date = post.createdAt {
         Text(date, style: .relative)
       }
-      Spacer()
     }
-    .font(.subheadline)
-    .foregroundStyle(.secondary)
-    .padding(.vertical, 4)
   }
 
   // MARK: 评论区
@@ -663,15 +432,13 @@ struct UnifiedWeiboDetailView: View {
   }
 
   /// 发评论 / 回复（用户点击发送触发；失败如实报错且保留输入）。
-  private func sendComment() async {
+  private func sendComment() async -> Bool {
     let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !text.isEmpty, !sendingComment else { return }
+    guard !text.isEmpty else { return false }
     guard WeiboEntry.isWeiboLoggedIn else {
       actionError = "登录微博后可评论"
-      return
+      return false
     }
-    sendingComment = true
-    defer { sendingComment = false }
     do {
       let created = try await WeiboUnifiedAdapter().postComment(
         statusID: post.id.rawID, text: text,
@@ -688,9 +455,10 @@ struct UnifiedWeiboDetailView: View {
       }
       composerText = ""
       replyTarget = nil
-      showingComposer = false
+      return true
     } catch {
       actionError = error.localizedDescription
+      return false
     }
   }
 

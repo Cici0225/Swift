@@ -218,7 +218,8 @@ extension ZhihuEntry {
     public static func updateSettings(
         qualityFilter: Bool? = nil, blockPaidContent: Bool? = nil,
         showFilteredPlaceholder: Bool? = nil, fontSize: Double? = nil,
-        blockedKeywords: [String]? = nil, removeBlockedUserIDs: [String]? = nil
+        blockedKeywords: [String]? = nil, removeBlockedUserIDs: [String]? = nil,
+        addBlockedUser: (id: String, name: String)? = nil
     ) {
         let settings = AppSettings.shared
         if let qualityFilter { settings.qualityFilter = qualityFilter }
@@ -234,6 +235,9 @@ extension ZhihuEntry {
             settings.blockedKeywords = blockedKeywords
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty && seen.insert($0).inserted }
+        }
+        if let addBlockedUser {
+            settings.blockUser(id: addBlockedUser.id, name: addBlockedUser.name)
         }
         if let removeBlockedUserIDs, !removeBlockedUserIDs.isEmpty {
             let removing = Set(removeBlockedUserIDs)

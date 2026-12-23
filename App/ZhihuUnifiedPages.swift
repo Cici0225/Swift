@@ -6,97 +6,27 @@
 import SwiftUI
 import ZhihuModule
 
-@MainActor
-@Observable
-final class ZhihuUnifiedModel {
-  /// 路线 A 原生 TabView：每页签独立导航栈。
-  var paths: [ShellTab: [UnifiedPost]] = [:]
-  var scrollTokens: [ShellTab: Int] = [:]
-  /// 首页双态已访问集合（包 B）：首次切到才建实例，之后保活显隐。
-  var visitedHomeModes: Set<FeedMode> = [.recommend]
-
-  func pathBinding(_ tab: ShellTab) -> Binding<[UnifiedPost]> {
-    Binding(get: { self.paths[tab] ?? [] }, set: { self.paths[tab] = $0 })
-  }
-
-  func reselect(tab: ShellTab) {
-    if (paths[tab] ?? []).isEmpty {
-      scrollTokens[tab, default: 0] += 1
-    } else {
-      paths[tab] = []
-    }
-  }
-}
-
-/// 知乎每页签根（原生 TabView 的一个页签内容）。
+/// 知乎每页签根：统一 PlatformTabView 骨架 + 知乎内容槽。
 struct ZhihuUnifiedTabView: View {
   let controller: ZhihuShellController
-  let model: ZhihuUnifiedModel
+  let model: PlatformTabModel
   let tab: ShellTab
-  /// 当前平台+页签是否激活（隐藏变体不报详情状态）。
   var isActive = true
-  /// 首页双态（包 B）：推荐 = .home 面，关注 = .following moments 面。
   var feedMode: FeedMode = .recommend
   var onFeedModeChange: (FeedMode) -> Void = { _ in }
 
   var body: some View {
-    NavigationStack(path: model.pathBinding(tab)) {
-      Group {
-        switch tab {
-        case .home:
-          FeedModePager(feedMode: feedMode, onModeChange: onFeedModeChange) { mode in
-            if model.visitedHomeModes.contains(mode) || mode == feedMode {
-              ZhihuFeedListView(
-                surface: mode == .recommend ? .home : .following,
-                scrollToken: model.scrollTokens[.home] ?? 0,
-                isActive: mode == feedMode
-              ) { post in model.paths[.home, default: []].appendPush(post) }
-            } else {
-              Color.clear
-            }
-          }
-          .onAppear { model.visitedHomeModes.insert(feedMode) }
-          .onChange(of: feedMode) { _, mode in
-            model.visitedHomeModes.insert(mode)
-          }
-        case .following:
-          ContentUnavailableView {
-            Label("消息", systemImage: "bell.slash")
-          } description: {
-            Text("知乎暂无通知接口，关注的人的新动态暂时无法在这里显示。")
-          }
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-          .padding(.top, 52)
-        case .search:
-          // 搜索统一走 UnifiedSearchView，此分支不可达（2026-12-23 删单平台搜索）。
-          Color.clear
-        case .mine:
-          CachedHostedViewController(make: { ZhihuEntry.makeAccountViewController() })
-            .padding(.top, 52)
-        }
-      }
-      .background(Color(.systemBackground))
-      .toolbar(.hidden, for: .navigationBar)
-      .navigationDestination(for: UnifiedPost.self) { post in
-        UnifiedZhihuDetailView(post: post) { related in
-          model.paths[tab, default: []].appendPush(related)
-        }
-        .toolbar(.hidden, for: .tabBar)
-        .id(post.pushID ?? post.id.key)
-      }
-    }
-    .onAppear {
-      if isActive {
-        controller.onDetailVisibilityChanged?(!(model.paths[tab] ?? []).isEmpty)
-      }
-    }
-    .onChange(of: model.paths[tab] ?? []) { _, path in
-      if isActive { controller.onDetailVisibilityChanged?(!path.isEmpty) }
-    }
-    .onChange(of: isActive) { _, active in
-      if active {
-        controller.onDetailVisibilityChanged?(!(model.paths[tab] ?? []).isEmpty)
-      }
+    PlatformTabView(
+      model: model, tab: tab, isActive: isActive,
+      feedMode: feedMode, onFeedModeChange: onFeedModeChange,
+      onDetailVisibilityChanged: { controller.onDetailVisibilityChanged?($0) }
+    ) { mode, active, push in
+      ZhihuFeedListView(
+        surface: mode == .recommend ? .home : .following,
+        scrollToken: model.homeScrollToken, isActive: active, onOpen: push)
+    } mine: {
+      CachedHostedViewController(make: { ZhihuEntry.makeAccountViewController() })
+        .padding(.top, 52)
     }
   }
 }
@@ -138,34 +68,28 @@ struct ZhihuFeedListView: View {
   }
 
   var body: some View {
-    ScrollViewReader { proxy in
-      UnifiedFeedListView(
-        model: model, topID: "zhihu-feed-top", topPadding: topPadding,
-        errorTitle: "知乎加载失败", emptyIcon: "questionmark.bubble",
-        emptyDescription: surface == .following
-          ? "关注的人暂无新动态，下拉刷新试试（关注流需登录知乎）"
-          : "下拉刷新试试",
-        ranked: surface == .hot, onOpen: onOpen) {
-        EmptyView()
-      } errorAccessory: {
-        if ZhihuEntry.pendingVerificationURL != nil {
-          Button("去验证") { showingVerification = true }
-            .font(.footnote.weight(.semibold))
-        }
+    // 重选刷新只在首页双态面生效，发现/热榜面 token 恒 0。
+    UnifiedFeedListView(
+      model: model, topID: "zhihu-feed-top", topPadding: topPadding,
+      errorTitle: "知乎加载失败", emptyIcon: "questionmark.bubble",
+      emptyDescription: surface == .following
+        ? "关注的人暂无新动态，下拉刷新试试（关注流需登录知乎）"
+        : "下拉刷新试试",
+      ranked: surface == .hot, onOpen: onOpen,
+      scrollToken: (surface == .home || surface == .following) ? scrollToken : 0,
+      isActive: isActive) {
+      EmptyView()
+    } errorAccessory: {
+      if ZhihuEntry.pendingVerificationURL != nil {
+        Button("去验证") { showingVerification = true }
+          .font(.footnote.weight(.semibold))
       }
-      .onChange(of: scrollToken) { _, _ in
-        guard isActive else { return }
-        withAnimation { proxy.scrollTo("zhihu-feed-top", anchor: .top) }
-        if surface == .home || surface == .following {
-          Task { await model.refresh() }
-        }
-      }
-      .sheet(isPresented: $showingVerification, onDismiss: {
-        Task { await model.refresh() }
-      }) {
-        if let controller = ZhihuEntry.makeVerificationViewController() {
-          HostedShellViewController(viewController: controller).ignoresSafeArea()
-        }
+    }
+    .sheet(isPresented: $showingVerification, onDismiss: {
+      Task { await model.refresh() }
+    }) {
+      if let controller = ZhihuEntry.makeVerificationViewController() {
+        HostedShellViewController(viewController: controller).ignoresSafeArea()
       }
     }
   }
@@ -193,7 +117,7 @@ struct UnifiedZhihuDetailView: View {
   @State private var showingFavorites = false
   @State private var topicRoute: UnifiedTopicRoute?
   @State private var authorRoute: UnifiedAuthorRoute?
-  @Environment(\.dismiss) private var dismiss
+  @State private var playingVideo: URL?
 
   private var fontSize: Double { ZhihuEntry.settingsSnapshot().fontSize }
 
@@ -209,81 +133,68 @@ struct UnifiedZhihuDetailView: View {
   }
 
   var body: some View {
-    ScrollViewReader { proxy in
-    ScrollView {
-      LazyVStack(alignment: .leading, spacing: 14) {
-        if let detail {
-          if let title = detail.title, !title.isEmpty {
-            Text(title).font(.title3.weight(.bold))
-          }
-          ForEach(Array(paragraphs(detail.body.plainText).enumerated()), id: \.offset) { _, paragraph in
-            UnifiedRichTextView(
-              parsing: paragraph,
+    UnifiedDetailScaffold(
+      author: (detail ?? post).author, platformLabel: "知乎",
+      rightTitle: rightCapsuleTitle, rightTopics: raw?.topics ?? [],
+      onAuthor: { openAuthor() },
+      onRight: { name in
+        if raw?.topics.contains(name) == true {
+          topicRoute = UnifiedTopicRoute(name: name, scope: .combined)
+        } else if let questionID = raw?.questionID {
+          // 问题标题不是话题：点进问题详情（相关回答在该页）。
+          onOpenRelated(UnifiedPost(
+            id: UnifiedPostID(platform: .zhihu, rawID: "question:\(questionID)"),
+            author: (detail ?? post).author,
+            title: (detail ?? post).title,
+            body: RichText(plain: "")))
+        }
+      },
+      topicRoute: $topicRoute, authorRoute: $authorRoute,
+      actionError: $actionError, playingVideo: $playingVideo,
+      load: { await load() }
+    ) { _ in
+      if let detail {
+        if let title = detail.title, !title.isEmpty {
+          Text(title).font(.title3.weight(.bold))
+        }
+        ForEach(Array(paragraphs(detail.body.plainText).enumerated()), id: \.offset) { _, paragraph in
+          UnifiedRichTextView(
+            parsing: paragraph,
+            onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .combined) },
+            onMention: { authorRoute = .mention(platform: .zhihu, name: $0) })
+            .font(.system(size: fontSize))
+            .lineSpacing(6)
+            .textSelection(.enabled)
+        }
+        UnifiedMediaSection(media: detail.media, layout: .stack, maxCount: 99) {
+          playingVideo = $0
+        }
+        countsBar(detail)
+        if !related.isEmpty {
+          Text("全部回答").font(.headline).padding(.top, 8)
+          ForEach(related) { item in
+            UnifiedPostCard(
+              post: item, onOpen: { onOpenRelated(item) },
               onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .combined) },
               onMention: { authorRoute = .mention(platform: .zhihu, name: $0) })
-              .font(.system(size: fontSize))
-              .lineSpacing(6)
-              .textSelection(.enabled)
           }
-          ForEach(detail.media) { media in
-            CachedRemoteImage(url: media.displayURL) { image in
-              image.resizable().scaledToFit()
-            } placeholder: {
-              Color(.tertiarySystemFill).aspectRatio(16.0 / 9.0, contentMode: .fit)
-            }
-            .frame(maxWidth: .infinity)
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-          }
-          countsBar(detail)
-          if !related.isEmpty {
-            Text("全部回答").font(.headline).padding(.top, 8)
-            ForEach(related) { item in
-              UnifiedPostCard(
-                post: item, onOpen: { onOpenRelated(item) },
-                onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .combined) },
-                onMention: { authorRoute = .mention(platform: .zhihu, name: $0) })
-            }
-          }
-          commentsSection.id("comments")
-        } else if let loadError {
-          ContentUnavailableView {
-            Label("加载失败", systemImage: "exclamationmark.triangle")
-          } description: {
-            Text(loadError)
-          } actions: {
-            Button("重试") { Task { await load() } }
-          }
-          .padding(.top, 80)
-        } else {
-          // 先用列表卡片数据占位，详情到达后替换正文。
-          UnifiedPostCard(post: post)
-          ProgressView().frame(maxWidth: .infinity).padding(.vertical, 24)
         }
+        commentsSection.id("comments")
+      } else if let loadError {
+        ContentUnavailableView {
+          Label("加载失败", systemImage: "exclamationmark.triangle")
+        } description: {
+          Text(loadError)
+        } actions: {
+          Button("重试") { Task { await load() } }
+        }
+        .padding(.top, 80)
+      } else {
+        // 先用列表卡片数据占位，详情到达后替换正文。
+        UnifiedPostCard(post: post)
+        ProgressView().frame(maxWidth: .infinity).padding(.vertical, 24)
       }
-      .padding(.horizontal, 16)
-      .padding(.top, 12)
-      .padding(.bottom, 40)
-    }
-    .background(Color(.systemBackground))
-    .unifiedDetailTopBar(
-      author: (detail ?? post).author, platformLabel: "知乎",
-      rightTitle: rightCapsuleTitle,
-      rightTopics: raw?.topics ?? [],
-      onBack: { if let onClose { onClose() } else { dismiss() } },
-      onAuthor: { openAuthor() },
-        onRight: { name in
-          if raw?.topics.contains(name) == true {
-            topicRoute = UnifiedTopicRoute(name: name, scope: .combined)
-          } else if let questionID = raw?.questionID {
-            // 问题标题不是话题：点进问题详情（相关回答在该页）。
-            onOpenRelated(UnifiedPost(
-              id: UnifiedPostID(platform: .zhihu, rawID: "question:\(questionID)"),
-              author: (detail ?? post).author,
-              title: (detail ?? post).title,
-              body: RichText(plain: "")))
-          }
-        })
-    .safeAreaInset(edge: .bottom) {
+    } bottom: { proxy in
       UnifiedDetailBottomBar(
         commentCount: detail?.counts.comments ?? thread.comments.count,
         likeCount: voteupCount, liked: voteState == 1,
@@ -300,42 +211,12 @@ struct UnifiedZhihuDetailView: View {
           }
         })
     }
-    }
-    .task { await load() }
-    .navigationDestination(item: $topicRoute) { route in
-      UnifiedTopicDestinationView(route: route)
-    }
-    .navigationDestination(item: $authorRoute) { route in
-      UnifiedAuthorDestinationView(route: route)
-    }
-    .alert("操作失败", isPresented: Binding(
-      get: { actionError != nil }, set: { if !$0 { actionError = nil } }
-    )) {
-      Button("好", role: .cancel) {}
-    } message: {
-      Text(actionError ?? "")
-    }
     .sheet(isPresented: $showingComposer) {
-      NavigationStack {
-        Form {
-          TextField(
-            replyTarget.map { "回复 \($0.author.name)" } ?? "友善评论，理性发言",
-            text: $composerText, axis: .vertical)
-            .lineLimit(6...12)
-        }
-        .navigationTitle(replyTarget == nil ? "写评论" : "回复")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-          ToolbarItem(placement: .cancellationAction) {
-            Button("取消") { showingComposer = false }
-          }
-          ToolbarItem(placement: .confirmationAction) {
-            Button("发送") { Task { await sendComment() } }
-              .disabled(composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-          }
-        }
-      }
-      .presentationDetents([.medium, .large])
+      UnifiedComposerSheet(
+        placeholder: replyTarget.map { "回复 \($0.author.name)" } ?? "友善评论，理性发言",
+        title: replyTarget == nil ? "写评论" : "回复",
+        text: $composerText, isPresented: $showingComposer
+      ) { await sendComment() }
     }
     .sheet(isPresented: $showingFavorites) {
       ZhihuFavoritesSheet(postID: post.id.rawID) { isCollected in
@@ -364,35 +245,34 @@ struct UnifiedZhihuDetailView: View {
 
 
   private func countsBar(_ detail: UnifiedPost) -> some View {
-    HStack(spacing: 20) {
-      if detail.counts.upvotes != nil {
-        Button {
-          Task { await setVote(voteState == 1 ? 0 : 1) }
-        } label: {
-          Label(
-            UnifiedPostCard.format(voteupCount),
-            systemImage: voteState == 1 ? "arrowtriangle.up.fill" : "arrowtriangle.up")
-        }
-        .foregroundStyle(voteState == 1 ? Color.accentColor : .primary)
-        Button {
-          Task { await setVote(voteState == -1 ? 0 : -1) }
-        } label: {
-          Image(systemName: voteState == -1 ? "arrowtriangle.down.fill" : "arrowtriangle.down")
-        }
-        .foregroundStyle(voteState == -1 ? Color.accentColor : .primary)
-      }
-      if let answers = detail.counts.answers {
-        Label(UnifiedPostCard.format(answers), systemImage: "text.bubble")
-      }
-      if let followers = detail.counts.followers {
-        Label(UnifiedPostCard.format(followers), systemImage: "person.2")
-      }
-      Spacer()
+    UnifiedDetailCountsBar(items: [
+      detail.counts.upvotes != nil
+        ? DetailCountItem(
+          id: "up", icon: voteState == 1 ? "arrowtriangle.up.fill" : "arrowtriangle.up",
+          text: UnifiedPostCard.format(voteupCount),
+          activeColor: voteState == 1 ? .accentColor : nil,
+          action: { Task { await setVote(voteState == 1 ? 0 : 1) } })
+        : nil,
+      detail.counts.upvotes != nil
+        ? DetailCountItem(
+          id: "down",
+          icon: voteState == -1 ? "arrowtriangle.down.fill" : "arrowtriangle.down",
+          activeColor: voteState == -1 ? .accentColor : nil,
+          action: { Task { await setVote(voteState == -1 ? 0 : -1) } })
+        : nil,
+      detail.counts.answers.map {
+        DetailCountItem(
+          id: "answers", icon: "text.bubble",
+          text: UnifiedPostCard.format($0))
+      },
+      detail.counts.followers.map {
+        DetailCountItem(
+          id: "followers", icon: "person.2",
+          text: UnifiedPostCard.format($0))
+      },
+    ].compactMap { $0 }) {
       Text("评论按热度").font(.caption)
     }
-    .font(.subheadline)
-    .foregroundStyle(.secondary)
-    .padding(.vertical, 4)
   }
 
   // MARK: 评论区
@@ -501,9 +381,9 @@ struct UnifiedZhihuDetailView: View {
     }
   }
 
-  private func sendComment() async {
+  private func sendComment() async -> Bool {
     let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !text.isEmpty else { return }
+    guard !text.isEmpty else { return false }
     do {
       if let created = try await ZhihuEntry.postComment(
         id: post.id.rawID, text: text, replyToCommentID: replyTarget?.id.rawID)
@@ -515,9 +395,10 @@ struct UnifiedZhihuDetailView: View {
       }
       composerText = ""
       replyTarget = nil
-      showingComposer = false
+      return true
     } catch {
       actionError = error.localizedDescription
+      return false
     }
   }
 }

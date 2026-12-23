@@ -12,44 +12,9 @@ import AVKit
 import SwiftUI
 import WeiboModule
 
-@MainActor
-@Observable
-final class XUnifiedModel {
-  /// 每页签独立导航栈；登录/发帖 sheet 由壳层统一呈现。
-  var paths: [ShellTab: [UnifiedPost]] = [:]
-  var scrollTokens: [ShellTab: Int] = [:]
-  /// 首页双态已访问集合（包 B）：首次切到才建实例，之后保活显隐。
-  var visitedHomeModes: Set<FeedMode> = [.recommend]
-  var showingLogin = false
-  var showingCompose = false
-
-  func pathBinding(_ tab: ShellTab) -> Binding<[UnifiedPost]> {
-    Binding(get: { self.paths[tab] ?? [] }, set: { self.paths[tab] = $0 })
-  }
-
-  func reselect(tab: ShellTab) {
-    if (paths[tab] ?? []).isEmpty {
-      scrollTokens[tab, default: 0] += 1
-    } else {
-      paths[tab] = []
-    }
-  }
-
-  /// 右上 + 发帖子：壳层经此唤起（未登录改登录直达官方网页）。
-  func requestCompose() {
-    if WeiboEntry.isXLoggedIn {
-      showingCompose = true
-    } else {
-      showingLogin = true
-    }
-  }
-}
-
-/// X 每页签根（原生 TabView 的一个页签内容）。
-/// 首页双态（推荐=为你/关注）；我的=账号管理（未登录直达登录）；
-/// 关注/搜索强制统合不走这里，仅为保活结构完整保留占位分支。
+/// X 每页签根：统一 PlatformTabView 骨架 + X 内容槽。
 struct XUnifiedTabView: View {
-  let model: XUnifiedModel
+  let model: PlatformTabModel
   let tab: ShellTab
   var isActive = true
   var feedMode: FeedMode = .recommend
@@ -57,72 +22,19 @@ struct XUnifiedTabView: View {
   var onDetailVisibilityChanged: (Bool) -> Void = { _ in }
 
   var body: some View {
-    NavigationStack(path: model.pathBinding(tab)) {
-      Group {
-        switch tab {
-        case .home:
-          FeedModePager(feedMode: feedMode, onModeChange: onFeedModeChange) { mode in
-            if model.visitedHomeModes.contains(mode) || mode == feedMode {
-              XFeedListView(
-                mode: mode,
-                scrollToken: model.scrollTokens[.home] ?? 0,
-                isActive: mode == feedMode
-              ) { post in
-                model.paths[.home, default: []].appendPush(post)
-              }
-            } else {
-              Color.clear
-            }
-          }
-          .onAppear { model.visitedHomeModes.insert(feedMode) }
-          .onChange(of: feedMode) { _, mode in
-            model.visitedHomeModes.insert(mode)
-          }
-        case .mine:
-          if WeiboEntry.isXLoggedIn {
-            CachedHostedViewController(make: { WeiboEntry.makeAccountsViewController() })
-              .padding(.top, 52)
-          } else {
-            ContentUnavailableView {
-              Label("未登录 X", systemImage: "person.crop.circle.badge.questionmark")
-            } description: {
-              Text("登录后可看为你与关注时间线。X 需梯子，聚合流不含 X。")
-            } actions: {
-              Button("登录 X") { model.showingLogin = true }
-                .buttonStyle(.glassProminent)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.top, 52)
-          }
-        case .following, .search:
-          ContentUnavailableView(
-            "已统合", systemImage: "square.stack.3d.up",
-            description: Text("关注与搜索在底栏对应页签统一查看。"))
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-      }
-      .background(Color(.systemBackground))
-      .toolbar(.hidden, for: .navigationBar)
-      .navigationDestination(for: UnifiedPost.self) { post in
-        UnifiedXDetailView(post: post) { related in
-          model.paths[tab, default: []].appendPush(related)
-        }
-        .toolbar(.hidden, for: .tabBar)
-        .id(post.pushID ?? post.id.key)
-      }
-    }
-    .onAppear {
-      if isActive {
-        onDetailVisibilityChanged(!(model.paths[tab] ?? []).isEmpty)
-      }
-    }
-    .onChange(of: model.paths[tab] ?? []) { _, path in
-      if isActive { onDetailVisibilityChanged(!path.isEmpty) }
-    }
-    .onChange(of: isActive) { _, active in
-      if active {
-        onDetailVisibilityChanged(!(model.paths[tab] ?? []).isEmpty)
-      }
+    PlatformTabView(
+      model: model, tab: tab, isActive: isActive,
+      feedMode: feedMode, onFeedModeChange: onFeedModeChange,
+      onDetailVisibilityChanged: onDetailVisibilityChanged
+    ) { mode, active, push in
+      XFeedListView(
+        mode: mode, scrollToken: model.homeScrollToken,
+        isActive: active, onOpen: push)
+    } mine: {
+      PlatformMineView(
+        platformLabel: "X", isLoggedIn: WeiboEntry.isXLoggedIn,
+        loginHint: "登录后可看为你与关注时间线。X 需梯子，聚合流不含 X。",
+        onLogin: { model.showingLogin = true })
     }
   }
 }
@@ -156,23 +68,17 @@ struct XFeedListView: View {
   }
 
   var body: some View {
-    ScrollViewReader { proxy in
-      UnifiedFeedListView(
-        model: model, topID: "x-feed-top",
-        errorTitle: "X 加载失败", emptyIcon: "xmark",
-        emptyDescription: "下拉刷新试试（X 需梯子）", onOpen: onOpen) {
-        HStack {
-          Text(mode == .recommend ? "为你" : "关注").font(.headline)
-          Spacer()
-        }
-      } errorAccessory: {
-        EmptyView()
+    UnifiedFeedListView(
+      model: model, topID: "x-feed-top",
+      errorTitle: "X 加载失败", emptyIcon: "xmark",
+      emptyDescription: "下拉刷新试试（X 需梯子）", onOpen: onOpen,
+      scrollToken: scrollToken, isActive: isActive) {
+      HStack {
+        Text(mode == .recommend ? "为你" : "关注").font(.headline)
+        Spacer()
       }
-      .onChange(of: scrollToken) { _, _ in
-        guard isActive else { return }
-        withAnimation { proxy.scrollTo("x-feed-top", anchor: .top) }
-        Task { await model.refresh() }
-      }
+    } errorAccessory: {
+      EmptyView()
     }
   }
 }
@@ -200,148 +106,92 @@ struct UnifiedXDetailView: View {
   @State private var topicRoute: UnifiedTopicRoute?
   @State private var authorRoute: UnifiedAuthorRoute?
   @State private var localCollected = false
-  @AppStorage(UnifiedSettings.showSensitiveMediaKey)
-  private var showSensitiveMedia = false
-  @State private var revealedSensitive = false
-  @Environment(\.dismiss) private var dismiss
 
   private var shown: UnifiedPost { detail ?? post }
 
   var body: some View {
-    ScrollViewReader { proxy in
-      ScrollView {
-        LazyVStack(alignment: .leading, spacing: 14) {
-          if !ancestors.isEmpty {
-            Text("回复链").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            ForEach(ancestors) { ancestor in
-              UnifiedPostCard(
-                post: ancestor, onOpen: { onOpenRelated(ancestor) },
-                onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .x) },
-                onMention: { openMention($0) })
-            }
-            Divider()
-          }
-          if let action = shown.actionText, !action.isEmpty {
-            Text(action).font(.caption).foregroundStyle(.secondary)
-          }
-          if !shown.body.isEmpty {
-            UnifiedRichTextView(
-              rich: shown.body,
-              onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .x) },
-              onMention: { openMention($0) })
-              .font(.body)
-              .lineSpacing(5)
-              .textSelection(.enabled)
-          }
-          mediaSection(shown.media)
-          if let quoted = shown.quoted?.post {
-            UnifiedPostCard(
-              post: quoted, onOpen: { onOpenRelated(quoted) },
-              onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .x) },
-              onMention: { openMention($0) })
-              .overlay(
-                RoundedRectangle(cornerRadius: 16)
-                  .stroke(Color(.separator), lineWidth: 0.5))
-          }
-          // 正文下独有区：转发（X 独有动作）+ 计数。
-          HStack(spacing: 18) {
-            Button { Task { await toggleRepost() } } label: {
-              HStack(spacing: 5) {
-                Image(systemName: "arrow.2.squarepath")
-                Text(UnifiedPostCard.format(repostCount))
-              }
-              .foregroundStyle(reposted ? .green : .secondary)
-            }
-            .accessibilityLabel("转发")
-            HStack(spacing: 5) {
-              Image(systemName: "bubble.right")
-              Text(UnifiedPostCard.format(shown.counts.comments ?? replies.count))
-            }
-            .foregroundStyle(.secondary)
-            if let date = shown.createdAt {
-              Text(date, style: .relative).foregroundStyle(.secondary)
-            }
-            Spacer()
-          }
-          .font(.subheadline.weight(.semibold))
-          if !loaded, loadError == nil {
-            ProgressView().frame(maxWidth: .infinity).padding(.vertical, 16)
-          }
-          if let loadError {
-            HStack(spacing: 8) {
-              Text("详情加载失败：\(loadError)").font(.footnote).lineLimit(2)
-              Spacer()
-              Button("重试") { Task { await load() } }
-                .font(.footnote.weight(.semibold))
-            }
-            .padding(12)
-            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
-          }
-          repliesSection.id("replies")
+    UnifiedDetailScaffold(
+      author: shown.author, platformLabel: "X",
+      rightTitle: shown.topics.first, rightTopics: shown.topics,
+      onAuthor: {
+        if shown.author.id.isEmpty {
+          actionError = "作者主页接口缺少作者 id"
+        } else {
+          authorRoute = UnifiedAuthorRoute(post: shown)
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 12)
-        .padding(.bottom, 40)
+      },
+      onRight: { topicRoute = UnifiedTopicRoute(name: $0, scope: .x) },
+      topicRoute: $topicRoute, authorRoute: $authorRoute,
+      actionError: $actionError, playingVideo: $playingVideo,
+      load: { await load() },
+      onAppearExtra: { localCollected = LocalCollectionStore.isCollected(post) }
+    ) { _ in
+      if !ancestors.isEmpty {
+        Text("回复链").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+        ForEach(ancestors) { ancestor in
+          UnifiedPostCard(
+            post: ancestor, onOpen: { onOpenRelated(ancestor) },
+            onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .x) },
+            onMention: { openMention($0) })
+        }
+        Divider()
       }
-      .background(Color(.systemBackground))
-      .unifiedDetailTopBar(
-        author: shown.author, platformLabel: "X",
-        rightTitle: shown.topics.first,
-        rightTopics: shown.topics,
-          onBack: { if let onClose { onClose() } else { dismiss() } },
-        onAuthor: {
-          if shown.author.id.isEmpty {
-            actionError = "作者主页接口缺少作者 id"
-          } else {
-            authorRoute = UnifiedAuthorRoute(post: shown)
-          }
-        },
-        onRight: { topicRoute = UnifiedTopicRoute(name: $0, scope: .x) })
-      .safeAreaInset(edge: .bottom) {
-        VStack(spacing: 2) {
-          UnifiedDetailBottomBar(
-            commentCount: shown.counts.comments ?? replies.count,
-            likeCount: likeCount, liked: liked,
-            onComment: {},
-            onLike: { Task { await toggleLike() } },
-            onShowComments: { withAnimation { proxy.scrollTo("replies", anchor: .top) } },
-            collected: localCollected,
-            onCollect: { localCollected = LocalCollectionStore.toggle(shown) })
+      if let action = shown.actionText, !action.isEmpty {
+        Text(action).font(.caption).foregroundStyle(.secondary)
+      }
+      if !shown.body.isEmpty {
+        UnifiedRichTextView(
+          rich: shown.body,
+          onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .x) },
+          onMention: { openMention($0) })
+          .font(.body)
+          .lineSpacing(5)
+          .textSelection(.enabled)
+      }
+      UnifiedMediaSection(media: shown.media, layout: .stack, maxCount: 99) {
+        playingVideo = $0
+      }
+      if let quoted = shown.quoted?.post {
+        UnifiedPostCard(
+          post: quoted, onOpen: { onOpenRelated(quoted) },
+          onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .x) },
+          onMention: { openMention($0) })
+          .overlay(
+            RoundedRectangle(cornerRadius: 16)
+              .stroke(Color(.separator), lineWidth: 0.5))
+      }
+      // 正文下独有区：转发（X 独有动作）+ 计数，统一计数条版式。
+      UnifiedDetailCountsBar(items: [
+        DetailCountItem(
+          id: "repost", icon: "arrow.2.squarepath",
+          text: UnifiedPostCard.format(repostCount),
+          activeColor: reposted ? .green : nil,
+          action: { Task { await toggleRepost() } }),
+        DetailCountItem(
+          id: "comments", icon: "bubble.right",
+          text: UnifiedPostCard.format(shown.counts.comments ?? replies.count)),
+      ]) {
+        if let date = shown.createdAt {
+          Text(date, style: .relative)
         }
       }
+      if !loaded, loadError == nil {
+        ProgressView().frame(maxWidth: .infinity).padding(.vertical, 16)
+      }
+      if let loadError {
+        DetailLoadErrorRow(message: loadError) { Task { await load() } }
+      }
+      repliesSection.id("comments")
+    } bottom: { proxy in
+      UnifiedDetailBottomBar(
+        commentCount: shown.counts.comments ?? replies.count,
+        likeCount: likeCount, liked: liked,
+        onComment: {},
+        onLike: { Task { await toggleLike() } },
+        onShowComments: { withAnimation { proxy.scrollTo("comments", anchor: .top) } },
+        collected: localCollected,
+        onCollect: { localCollected = LocalCollectionStore.toggle(shown) })
     }
-    .task { await load() }
-    .onAppear { localCollected = LocalCollectionStore.isCollected(post) }
-    .navigationDestination(item: $topicRoute) { route in
-      UnifiedTopicDestinationView(route: route)
-    }
-    .navigationDestination(item: $authorRoute) { route in
-      UnifiedAuthorDestinationView(route: route)
-    }
-    .alert("操作失败", isPresented: Binding(
-      get: { actionError != nil }, set: { if !$0 { actionError = nil } }
-    )) {
-      Button("好", role: .cancel) {}
-    } message: {
-      Text(actionError ?? "")
-    }
-    .fullScreenCover(item: Binding(
-      get: { playingVideo.map { IdentifiedURL(url: $0) } },
-      set: { playingVideo = $0?.url }
-    )) { item in
-      VideoPlayer(player: AVPlayer(url: item.url))
-        .ignoresSafeArea()
-        .overlay(alignment: .topLeading) {
-          Button("关闭") { playingVideo = nil }
-            .padding()
-            .buttonStyle(.glass)
-        }
-    }
-  }
-
-  private struct IdentifiedURL: Identifiable {
-    let url: URL
-    var id: String { url.absoluteString }
   }
 
   private var repliesSection: some View {
@@ -368,58 +218,6 @@ struct UnifiedXDetailView: View {
     }
   }
 
-  @ViewBuilder
-  private func mediaSection(_ media: [UnifiedMedia]) -> some View {
-    if !media.isEmpty {
-      let masked = media.contains(where: \.isSensitive)
-        && !showSensitiveMedia && !revealedSensitive
-      if masked {
-        Button { revealedSensitive = true } label: {
-          VStack(spacing: 8) {
-            Image(systemName: "eye.slash").font(.title3)
-            Text("媒体已隐藏").font(.subheadline.weight(.semibold))
-            Text("平台将此媒体标记为敏感内容，默认不加载图片或视频。点按显示此条媒体，或在统一设置开启全局显示。")
-              .font(.footnote).foregroundStyle(.secondary)
-              .multilineTextAlignment(.center)
-          }
-          .frame(maxWidth: .infinity)
-          .padding(.vertical, 28)
-          .padding(.horizontal, 16)
-          .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
-        }
-        .buttonStyle(.plain)
-      } else {
-        VStack(spacing: 10) {
-          ForEach(media) { item in
-            Button {
-              if item.kind == .video { playingVideo = item.url }
-            } label: {
-              CachedRemoteImage(url: item.displayURL) { image in
-                image.resizable().scaledToFit()
-              } placeholder: {
-                Color(.secondarySystemBackground)
-                  .aspectRatio(item.aspectRatio ?? 4 / 3, contentMode: .fit)
-                  .overlay { ProgressView() }
-              }
-              .frame(maxWidth: .infinity)
-              .clipShape(RoundedRectangle(cornerRadius: 12))
-              .overlay(alignment: .center) {
-                if item.kind == .video {
-                  Image(systemName: "play.circle.fill")
-                    .font(.system(size: 44))
-                    .foregroundStyle(.white.opacity(0.9))
-                    .shadow(radius: 4)
-                }
-              }
-            }
-            .buttonStyle(.plain)
-            .disabled(item.kind != .video)
-          }
-        }
-      }
-    }
-  }
-
   /// 正文 @提及：与已知作者（焦点帖/引用/祖先/回复）handle 匹配时
   /// 进其主页；X 接口未暴露按 handle 查作者，其余如实提示不猜。
   private func openMention(_ rawName: String) {
@@ -436,6 +234,9 @@ struct UnifiedXDetailView: View {
   }
 
   private func load() async {
+    // 与微博/知乎统一：已加载成功不重拉（防乐观态被旧 post 覆盖）；
+    // 失败时 loaded 仍 true 但 loadError 非空，允许重试。
+    guard !loaded || loadError != nil else { return }
     liked = post.viewerState.isLiked
     likeCount = post.counts.likes ?? 0
     reposted = post.viewerState.isReposted
@@ -502,49 +303,27 @@ struct UnifiedXDetailView: View {
 // MARK: - 发帖（右上 +，纯看不发言入口接现有接口）
 
 struct XComposeView: View {
-  @Environment(\.dismiss) private var dismiss
   @State private var text = ""
-  @State private var sending = false
+  @State private var isPresented = true
   @State private var error: String?
+  @Environment(\.dismiss) private var dismiss
 
   var body: some View {
-    NavigationStack {
-      VStack(alignment: .leading, spacing: 12) {
-        TextEditor(text: $text)
-          .frame(minHeight: 160)
-          .overlay(
-            RoundedRectangle(cornerRadius: 12)
-              .stroke(Color(.separator), lineWidth: 0.5))
-        if let error {
-          Text(error).font(.footnote).foregroundStyle(.red)
-        }
-        Spacer()
-      }
-      .padding(16)
-      .navigationTitle("发帖子")
-      .navigationBarTitleDisplayMode(.inline)
-      .toolbar {
-        ToolbarItem(placement: .cancellationAction) {
-          Button("取消") { dismiss() }.disabled(sending)
-        }
-        ToolbarItem(placement: .confirmationAction) {
-          Button(sending ? "发送中…" : "发送") {
-            Task { await send() }
-          }
-          .disabled(sending || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        }
+    UnifiedComposerSheet(
+      placeholder: "有什么新鲜事？", title: "发帖子",
+      text: $text, isPresented: $isPresented
+    ) {
+      do {
+        try await WeiboEntry.xPublish(text: text)
+        return true
+      } catch {
+        self.error = error.localizedDescription
+        return false
       }
     }
-  }
-
-  private func send() async {
-    sending = true
-    defer { sending = false }
-    do {
-      try await WeiboEntry.xPublish(text: text)
-      dismiss()
-    } catch {
-      self.error = error.localizedDescription
+    .errorAlert($error)
+    .onChange(of: isPresented) { _, presented in
+      if !presented { dismiss() }
     }
   }
 }

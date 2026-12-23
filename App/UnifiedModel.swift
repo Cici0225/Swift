@@ -339,6 +339,10 @@ enum UnifiedAdapterError: Error, LocalizedError {
 protocol UnifiedPlatformAdapter: Sendable {
   var platform: UnifiedPlatform { get }
   func page(cursor: String?) async throws -> UnifiedPage
+  func searchPage(query: String, cursor: String?) async throws -> UnifiedPage
+  func followingUsersPage(cursor: String?) async throws
+    -> UnifiedFollowingUsersPage
+  func hotWords() async throws -> [String]
 }
 
 // MARK: - 关注用户（包 E 聚合页）
@@ -385,6 +389,18 @@ enum UnifiedFollowingError: Error, LocalizedError {
 // MARK: - 统一设置（模型层开关）
 
 enum UnifiedSettings {
+  /// 存储键一份定义（字符串值不变，改名只改常量名不丢用户数据）。
+  static let themeModeKey = "shell.themeMode"
+  static let searchIncludeWeiboKey = "shell.searchIncludeWeibo"
+  static let searchIncludeTiebaKey = "shell.searchIncludeTieba"
+  static let searchIncludeZhihuKey = "shell.searchIncludeZhihu"
+  static let myAccountsCacheKey = "shell.myAccountsCache.v1"
+  static let localCollectionsKey = "shell.localCollections.v1"
+  static let localFollowedTopicsKey = "shell.localFollowedTopics.v1"
+  static func feedCacheKey(_ feed: String) -> String {
+    "shell.feedCache.v1.\(feed)"
+  }
+
   /// “显示被标记为敏感内容的媒体”全局开关（统一设置页控制）。
   static let showSensitiveMediaKey = "shell.showSensitiveMedia"
   static var showSensitiveMedia: Bool {
@@ -408,13 +424,14 @@ enum UnifiedSettings {
   static var refreshOnLaunch: Bool {
     UserDefaults.standard.bool(forKey: refreshOnLaunchKey)
   }
-}
 
-extension Notification.Name {
-  /// 双击首页 tab 时壳层（ShellRootView）发出，聚合页收到后
-  /// 滚顶 + 刷新（聚合页没有 scrollToken，走通知）。
-  /// 微博/知乎/X 首页走各自 scrollToken 的 onChange，不用此通知。
-  static let shellHomeReselectRefresh = Notification.Name("shell.homeReselectRefresh")
+  /// 图片缓存上限（MB）：设置 Picker 一份口径，同步微博模块与
+  /// 壳层 UnifiedImageCache/URLCache。默认 300。
+  static let imageCacheLimitMBKey = "shell.imageCacheLimitMB"
+  static var imageCacheLimitMB: Int {
+    let value = UserDefaults.standard.integer(forKey: imageCacheLimitMBKey)
+    return value > 0 ? value : 300
+  }
 }
 
 // MARK: - 启动缓存（上次时间线顶部）
@@ -422,25 +439,40 @@ extension Notification.Name {
 /// 各首页时间线首屏缓存：UserDefaults 存 JSON，按 feed 名分键，
 /// 只存前 30 条。refresh 成功后写、启动缓存优先时读；
 /// 解码失败（模型变更等）按无缓存处理，照常网络刷新。
+/// UserDefaults JSON 一份读写（Feed 缓存/账号摘要/本地收藏共用）。
+enum DefaultsJSONStore {
+  static func load<T: Decodable>(_ type: T.Type, key: String) -> T? {
+    guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
+    return try? JSONDecoder().decode(type, from: data)
+  }
+
+  static func save<T: Encodable>(_ value: T, key: String) {
+    if let data = try? JSONEncoder().encode(value) {
+      UserDefaults.standard.set(data, forKey: key)
+    }
+  }
+
+  static func remove(key: String) {
+    UserDefaults.standard.removeObject(forKey: key)
+  }
+}
+
 enum FeedCache {
-  private static func key(_ feed: String) -> String { "shell.feedCache.v1.\(feed)" }
+  private static func key(_ feed: String) -> String {
+    UnifiedSettings.feedCacheKey(feed)
+  }
 
   static func load(_ feed: String) -> [UnifiedPost] {
-    guard let data = UserDefaults.standard.data(forKey: key(feed)),
-      let posts = try? JSONDecoder().decode([UnifiedPost].self, from: data)
-    else { return [] }
-    return posts
+    DefaultsJSONStore.load([UnifiedPost].self, key: key(feed)) ?? []
   }
 
   /// 只在 refresh 成功后调用；成功但为空则清掉旧缓存，避免展示已不存在的内容。
   static func save(_ feed: String, _ posts: [UnifiedPost]) {
     guard !posts.isEmpty else {
-      UserDefaults.standard.removeObject(forKey: key(feed))
+      DefaultsJSONStore.remove(key: key(feed))
       return
     }
-    if let data = try? JSONEncoder().encode(Array(posts.prefix(30))) {
-      UserDefaults.standard.set(data, forKey: key(feed))
-    }
+    DefaultsJSONStore.save(Array(posts.prefix(30)), key: key(feed))
   }
 
   /// 缓存优先判定：开关关且有缓存才返回缓存，否则 nil（照常刷新）。

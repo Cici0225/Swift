@@ -56,3 +56,11 @@ extension Array where Element == UnifiedPost {
   /// 入列前统一过滤（各信息流/搜索/话题模型共用）。
   var unifiedFiltered: [UnifiedPost] { UnifiedFilter.apply(self) }
 }
+
+/// 知乎屏蔽作者一份入口（卡片长按菜单调用，写回模块原 store）。
+@MainActor
+enum ZhihuBlocklist {
+  static func blockAuthor(id: String, name: String) {
+    ZhihuEntry.updateSettings(addBlockedUser: (id: id, name: name))
+  }
+}

@@ -20,13 +20,7 @@ struct UnifiedCommentRow: View {
   VStack(alignment: .leading, spacing: 6) {
     HStack(spacing: 8) {
       Button { onAuthor?(comment) } label: {
-        CachedRemoteImage(url: comment.author.avatarURL) { image in
-          image.resizable().scaledToFill()
-        } placeholder: {
-          Image(systemName: "person.crop.circle.fill").foregroundStyle(.secondary)
-        }
-        .frame(width: isChild ? 24 : 30, height: isChild ? 24 : 30)
-        .clipShape(Circle())
+        AvatarView(url: comment.author.avatarURL, size: isChild ? 24 : 30)
       }
       .buttonStyle(.plain)
       .disabled(onAuthor == nil)

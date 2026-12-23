@@ -381,12 +381,13 @@ struct AboutSection: View {
         }
       }
       NavigationLink("整体许可证（AGPL-3.0）") {
-        LicenseTextView(
-          title: "AGPL-3.0",
-          intro: "Swift 整体按 AGPL-3.0 分发（知乎++ 为 AGPL，合并作品从其条款）；各上游模块保留原项目版权与许可证，见上方逐项说明。",
-          text: UpstreamCatalog.overallLicenseText,
+        ModuleAboutTextView(
+          title: "AGPL-3.0", text: UpstreamCatalog.overallLicenseText,
           onlineURL: URL(
-            string: "https://github.com/Cici0225/Swift/blob/main/LICENSE")!)
+            string: "https://github.com/Cici0225/Swift/blob/main/LICENSE")!,
+          monospaced: true,
+          intro: "Swift 整体按 AGPL-3.0 分发（知乎++ 为 AGPL，合并作品从其条款）；各上游模块保留原项目版权与许可证，见上方逐项说明。",
+          onlineTitle: "在线查看许可证全文")
       }
       NavigationLink("微博 / X 隐私政策") {
         ModuleAboutTextView(
@@ -423,46 +424,16 @@ struct UpstreamDetailView: View {
       } header: {
         Text(project.name)
       }
-      Section("许可证全文（随包文本）") {
-        if let text = project.licenseText() {
-          Text(text)
-            .font(.caption.monospaced())
-            .textSelection(.enabled)
-        } else {
-          Text("随包文本暂时无法读取，请用上方链接在线查看许可证全文。")
-            .foregroundStyle(.secondary)
+      Section {
+        NavigationLink("许可证全文（随包文本）") {
+          ModuleAboutTextView(
+            title: project.licenseName, text: project.licenseText(),
+            onlineURL: project.licenseURL, monospaced: true,
+            onlineTitle: "在线查看许可证全文")
         }
       }
     }
     .navigationTitle(project.name)
-    .navigationBarTitleDisplayMode(.inline)
-  }
-}
-
-struct LicenseTextView: View {
-  let title: String
-  let intro: String
-  let text: String?
-  let onlineURL: URL
-
-  var body: some View {
-    List {
-      Section {
-        Text(intro).font(.footnote).foregroundStyle(.secondary)
-        Link("在线查看许可证全文", destination: onlineURL)
-      }
-      Section("许可证全文（随包文本）") {
-        if let text {
-          Text(text)
-            .font(.caption.monospaced())
-            .textSelection(.enabled)
-        } else {
-          Text("随包文本暂时无法读取，请用上方链接在线查看许可证全文。")
-            .foregroundStyle(.secondary)
-        }
-      }
-    }
-    .navigationTitle(title)
     .navigationBarTitleDisplayMode(.inline)
   }
 }

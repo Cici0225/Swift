@@ -124,6 +124,14 @@ final class UnifiedFeedModel {
 
   private func normalize(_ all: [UnifiedPost]) -> [UnifiedPost] {
     guard sortsByTime else { return all }
+    return UnifiedPost.mergedByTime(all, seq: &seq)
+  }
+}
+
+extension UnifiedPost {
+  /// 多源混排一份逻辑：去重 + 时间倒序（无时间沉底按到达序 seq）。
+  /// 聚合/话题/搜索共用，不再各写一遍排序。
+  static func mergedByTime(_ all: [UnifiedPost], seq: inout Int) -> [UnifiedPost] {
     var seen = Set<String>()
     var deduped = all.filter { seen.insert($0.id.key).inserted }
     for index in deduped.indices where deduped[index].seq == 0 {
@@ -141,163 +149,399 @@ final class UnifiedFeedModel {
   }
 }
 
-/// 聚合多源 fetcher：状态化维护各平台游标/hasMore，闭包喂给
-/// UnifiedFeedModel；refresh（cursor=nil）重置游标并行拉首屏，
-/// loadMore 只拉仍有更多页的平台。排序去重由模型 sortsByTime 做。
+/// 多源并行状态机一份（聚合/话题共用）：各源独立 cursor/hasMore/
+/// error/loading，逐个落结果，单源失败不拖住其余混排，横幅可
+/// 单独重试；刷新失败保留该源旧结果，重试成功整源替换。
+@MainActor
+@Observable
+final class MultiSourceFeedModel {
+  struct SourceState {
+    var cursor: String?
+    var hasMore = true
+    var isLoading = false
+    var error: String?
+    var hasSucceeded = false
+    var needsReplace = false
+    var requestID = 0
+  }
+
+  let platforms: [UnifiedPlatform]
+  private let fetchPage:
+    @Sendable (UnifiedPlatform, String?) async throws -> UnifiedPage
+  private(set) var posts: [UnifiedPost] = []
+  private(set) var states: [UnifiedPlatform: SourceState] = [:]
+  private var hasStarted = false
+  private var seq = 0
+
+  init(
+    platforms: [UnifiedPlatform],
+    fetchPage: @escaping @Sendable (UnifiedPlatform, String?) async throws
+      -> UnifiedPage
+  ) {
+    self.platforms = platforms
+    self.fetchPage = fetchPage
+    for platform in platforms { states[platform] = SourceState() }
+  }
+
+  var anyLoading: Bool { platforms.contains { states[$0]?.isLoading == true } }
+  var canLoadMore: Bool { platforms.contains { states[$0]?.hasMore == true } }
+  var errorPlatforms: [UnifiedPlatform] {
+    platforms.filter { states[$0]?.error != nil }
+  }
+  var errors: [UnifiedPlatform: String] {
+    Dictionary(
+      uniqueKeysWithValues: errorPlatforms.compactMap { platform in
+        states[platform]?.error.map { (platform, $0) }
+      })
+  }
+  var allFailed: Bool {
+    !platforms.isEmpty
+      && platforms.allSatisfy {
+        states[$0]?.error != nil && states[$0]?.hasSucceeded != true
+      }
+  }
+  var anySucceeded: Bool { platforms.contains { states[$0]?.hasSucceeded == true } }
+
+  func loadIfNeeded() async {
+    guard !hasStarted else { return }
+    hasStarted = true
+    await run(platforms)
+  }
+
+  func refresh() async {
+    guard !anyLoading else { return }
+    hasStarted = true
+    for platform in platforms {
+      states[platform]?.cursor = nil
+      states[platform]?.needsReplace = true
+    }
+    await run(platforms)
+  }
+
+  func loadMore() async {
+    let targets = platforms.filter {
+      states[$0]?.hasMore == true && states[$0]?.isLoading != true
+    }
+    guard !targets.isEmpty else { return }
+    await run(targets)
+  }
+
+  func retry(_ platform: UnifiedPlatform) async {
+    guard states[platform]?.isLoading != true else { return }
+    await run([platform])
+  }
+
+  private func run(_ targets: [UnifiedPlatform]) async {
+    var jobs: [(platform: UnifiedPlatform, cursor: String?, requestID: Int)] = []
+    for platform in targets {
+      guard var state = states[platform], !state.isLoading else { continue }
+      state.isLoading = true
+      state.requestID += 1
+      states[platform] = state
+      jobs.append((platform, state.cursor, state.requestID))
+    }
+    guard !jobs.isEmpty else { return }
+    let fetchPage = self.fetchPage
+    await withTaskGroup(
+      of: (UnifiedPlatform, Int, Result<UnifiedPage, Error>).self
+    ) { group in
+      for job in jobs {
+        group.addTask {
+          do {
+            let page = try await fetchPage(job.platform, job.cursor)
+            return (job.platform, job.requestID, .success(page))
+          } catch {
+            return (job.platform, job.requestID, .failure(error))
+          }
+        }
+      }
+      for await (platform, requestID, result) in group {
+        apply(platform: platform, requestID: requestID, result: result)
+      }
+    }
+  }
+
+  private func apply(
+    platform: UnifiedPlatform, requestID: Int,
+    result: Result<UnifiedPage, Error>
+  ) {
+    guard var state = states[platform], state.requestID == requestID else { return }
+    state.isLoading = false
+    switch result {
+    case .success(let page):
+      state.cursor = page.nextCursor
+      state.hasMore = page.hasMore
+      state.error = nil
+      state.hasSucceeded = true
+      let replace = state.needsReplace
+      state.needsReplace = false
+      states[platform] = state
+      var collected = posts
+      if replace {
+        collected.removeAll { $0.id.platform == platform }
+      }
+      collected += page.items.unifiedFiltered
+      posts = UnifiedPost.mergedByTime(collected, seq: &seq)
+    case .failure(let error):
+      state.error = error.localizedDescription
+      states[platform] = state
+    }
+  }
+}
+
+/// 聚合多源 fetcher：MultiSourceFeedModel 的薄适配，喂给
+/// UnifiedFeedModel（缓存/列表容器共用）；refresh 重置各源，
+/// loadMore 只续拉仍有更多页的源，返回全量混排由模型去重排序。
 @MainActor
 final class AggregateFeedFetcher {
-  private let adapters: [any UnifiedPlatformAdapter]
-  private var cursors: [UnifiedPlatform: String?] = [:]
-  private var hasMore: [UnifiedPlatform: Bool] = [:]
+  private let multi: MultiSourceFeedModel
 
   init(mode: FeedMode) {
-    adapters = UnifiedAdapters.aggregate(mode: mode)
+    let adapters = UnifiedAdapters.aggregate(mode: mode)
+    let byPlatform = Dictionary(
+      uniqueKeysWithValues: adapters.map { ($0.platform, $0) })
+    multi = MultiSourceFeedModel(
+      platforms: adapters.map(\.platform)
+    ) { platform, cursor in
+      guard let adapter = byPlatform[platform] else {
+        throw UnifiedAdapterError.notYetIntegrated(platform)
+      }
+      return try await adapter.page(cursor: cursor)
+    }
   }
 
   func fetch(cursor: String?) async throws -> UnifiedFeedFetchResult {
-    let isRefresh = cursor == nil
-    if isRefresh {
-      cursors = [:]
-      hasMore = [:]
+    if cursor == nil {
+      await multi.refresh()
+    } else {
+      await multi.loadMore()
     }
-    let targets = adapters.filter { isRefresh || hasMore[$0.platform] == true }
-    var collected: [UnifiedPost] = []
-    var newErrors: [UnifiedPlatform: String] = [:]
-    let savedCursors = cursors
-    await withTaskGroup(
-      of: (UnifiedPlatform, Result<UnifiedPage, Error>).self
-    ) { group in
-      for adapter in targets {
-        let pageCursor = isRefresh ? nil : (savedCursors[adapter.platform] ?? nil)
-        group.addTask {
-          do { return (adapter.platform, .success(try await adapter.page(cursor: pageCursor))) }
-          catch { return (adapter.platform, .failure(error)) }
-        }
-      }
-      for await (platform, result) in group {
-        switch result {
-        case .success(let page):
-          collected += page.items
-          cursors[platform] = page.nextCursor
-          hasMore[platform] = page.hasMore
-        case .failure(let error):
-          newErrors[platform] = error.localizedDescription
-          hasMore[platform] = false
-        }
-      }
-    }
-    let anyMore = adapters.contains { hasMore[$0.platform] == true }
     return UnifiedFeedFetchResult(
       page: UnifiedPage(
-        items: collected,
-        // 游标只作 refresh/loadMore 区分标记，真实游标在本类内维护。
-        nextCursor: anyMore ? "more" : nil,
-        hasMore: anyMore),
-      errors: newErrors,
-      allFailed: collected.isEmpty && !newErrors.isEmpty)
+        items: multi.posts,
+        nextCursor: multi.canLoadMore ? "more" : nil,
+        hasMore: multi.canLoadMore),
+      errors: multi.errors,
+      allFailed: multi.allFailed)
   }
 }
 
 // MARK: - 统一列表容器
 
-/// 五份列表视图合并：错误条/卡片流/分页触发/空态/没有更多了
-/// 一套实现，平台差异走参数（页眉、错误标题、空态、附加按钮）。
-struct UnifiedFeedListView<Header: View, ErrorAccessory: View>: View {
-  let model: UnifiedFeedModel
+/// 列表渲染核心一份：错误条/卡片流/分页触发/空态/没有更多了。
+/// 首页流（UnifiedFeedListView 模型包装）/作者页/话题页/搜索结果/
+/// 发现段全部走这里，状态机各自持有、渲染不再各写一遍。
+struct UnifiedPostListView<Header: View, ErrorAccessory: View>: View {
+  let items: [UnifiedPost]
+  var isLoading = false
+  var hasLoaded = true
+  var hasMore = false
+  var error: String? = nil
+  var errors: [UnifiedPlatform: String] = [:]
   let topID: String
   var topPadding: CGFloat = 64
-  /// 错误条标题前缀，如「微博加载失败」；聚合多源错误走 errors 字典。
+  var bottomPadding: CGFloat = 96
   var errorTitle: String?
   var emptyTitle = "暂无内容"
   var emptyIcon = "square.stack.3d.up"
   var emptyDescription = "下拉刷新试试"
+  var showsEmptyState = true
   /// 知乎热榜名次序号形态。
   var ranked = false
+  /// 分页形态：末行自动触发 / 底部按钮（话题页）。
+  var loadMoreByButton = false
   let onOpen: (UnifiedPost) -> Void
-  var onRefreshExtra: (() -> Void)?
+  var onLoadMore: () -> Void = {}
+  var onRetry: () -> Void = {}
+  var onRetryPlatform: (UnifiedPlatform) -> Void = { _ in }
+  var refresh: (() async -> Void)? = nil
+  var loadIfNeeded: (() async -> Void)? = nil
+  var scrollToken = 0
+  var isActive = true
+  var onTopic: ((String) -> Void)? = nil
+  var onMention: ((String) -> Void)? = nil
   @ViewBuilder var header: () -> Header
   @ViewBuilder var errorAccessory: () -> ErrorAccessory
 
   var body: some View {
-    ScrollView {
-      LazyVStack(spacing: 0) {
-        Color.clear.frame(height: 0).id(topID)
-        header()
-        if let errorTitle, let error = model.error {
-          errorBar(title: errorTitle, message: error)
-        }
-        ForEach(model.errors.sorted(by: { $0.key.rawValue < $1.key.rawValue }),
-                id: \.key) { platform, message in
-          HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle")
-            Text("\(platform.rawValue)加载失败：\(message)")
-              .font(.footnote).lineLimit(2)
-            Spacer()
-            Button("重试") { Task { await model.retry(platform) } }
-              .font(.footnote.weight(.semibold))
+    ScrollViewReader { proxy in
+      ScrollView {
+        LazyVStack(spacing: 0) {
+          Color.clear.frame(height: 0).id(topID)
+          header()
+          if let errorTitle, let error {
+            InlineErrorBar(message: "\(errorTitle)：\(error)", onRetry: onRetry) {
+              errorAccessory()
+            }
           }
-          .padding(12)
-          .background(Color(.secondarySystemBackground),
-                      in: RoundedRectangle(cornerRadius: 12))
-        }
-        ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
-          if ranked {
-            HStack(alignment: .top, spacing: 10) {
-              Text("\(index + 1)")
-                .font(.title3.weight(.bold))
-                .foregroundStyle(index < 3 ? .orange : .secondary)
-                .frame(width: 28)
+          ForEach(errors.sorted(by: { $0.key.rawValue < $1.key.rawValue }),
+                  id: \.key) { platform, message in
+            InlineErrorBar(message: "\(platform.rawValue)加载失败：\(message)") {
+              onRetryPlatform(platform)
+            }
+          }
+          ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+            if ranked {
+              HStack(alignment: .top, spacing: 10) {
+                Text("\(index + 1)")
+                  .font(.title3.weight(.bold))
+                  .foregroundStyle(index < 3 ? .orange : .secondary)
+                  .frame(width: 28)
+                card(item)
+              }
+            } else {
               card(item)
             }
-          } else {
-            card(item)
           }
+          footer
         }
-        if model.isLoading {
-          ProgressView().padding(.vertical, 16)
-        } else if model.hasLoaded, model.items.isEmpty, model.error == nil {
-          ContentUnavailableView(
-            emptyTitle, systemImage: emptyIcon,
-            description: Text(emptyDescription))
-            .padding(.top, 40)
-        } else if model.hasLoaded, !model.hasMore, !model.items.isEmpty {
-          Text("没有更多了").font(.footnote).foregroundStyle(.secondary)
-            .padding(.vertical, 12)
-        }
+        .padding(.horizontal, 16)
+        .padding(.top, topPadding)
+        .padding(.bottom, bottomPadding)
       }
-      .padding(.horizontal, 16)
-      .padding(.top, topPadding)
-      .padding(.bottom, 96)
+      .background(Color(.systemBackground))
+      .refreshable {
+        if let refresh { await refresh() }
+      }
+      .task {
+        if let loadIfNeeded { await loadIfNeeded() }
+      }
+      .onChange(of: scrollToken) { _, _ in
+        guard isActive, let refresh else { return }
+        withAnimation { proxy.scrollTo(topID, anchor: .top) }
+        Task { await refresh() }
+      }
     }
-    .background(Color(.systemBackground))
-    .refreshable {
-      await model.refresh()
-      onRefreshExtra?()
+  }
+
+  @ViewBuilder
+  private var footer: some View {
+    if isLoading {
+      ProgressView().padding(.vertical, 16)
+    } else if showsEmptyState, hasLoaded, items.isEmpty, error == nil {
+      ContentUnavailableView(
+        emptyTitle, systemImage: emptyIcon,
+        description: Text(emptyDescription))
+        .padding(.top, 40)
+    } else if loadMoreByButton, hasMore, !items.isEmpty {
+      Button(action: onLoadMore) {
+        Text("加载更多")
+          .font(.subheadline.weight(.semibold))
+          .frame(maxWidth: .infinity)
+          .padding(.vertical, 12)
+          .background(Color(.secondarySystemBackground), in: Capsule())
+      }
+      .buttonStyle(.plain)
+      .padding(.vertical, 4)
+    } else if hasLoaded, !hasMore, !items.isEmpty {
+      Text("没有更多了").font(.footnote).foregroundStyle(.secondary)
+        .padding(.vertical, 12)
     }
-    .task { await model.loadIfNeeded() }
   }
 
   private func card(_ item: UnifiedPost) -> some View {
-    UnifiedPostCard(post: item, onOpen: { onOpen(item) })
+    UnifiedPostCard(
+      post: item, onOpen: { onOpen(item) },
+      onTopic: onTopic, onMention: onMention)
       .onAppear {
-        if item.id.key == model.items.last?.id.key {
-          Task { await model.loadMore() }
+        if !loadMoreByButton, item.id.key == items.last?.id.key {
+          onLoadMore()
         }
       }
   }
+}
 
-  private func errorBar(title: String, message: String) -> some View {
-    HStack(spacing: 8) {
-      Image(systemName: "exclamationmark.triangle")
-      Text("\(title)：\(message)").font(.footnote).lineLimit(2)
-      Spacer()
-      errorAccessory()
-      Button("重试") { Task { await model.refresh() } }
-        .font(.footnote.weight(.semibold))
-    }
-    .padding(12)
-    .background(Color(.secondarySystemBackground),
-                in: RoundedRectangle(cornerRadius: 12))
+extension UnifiedPostListView where Header == EmptyView, ErrorAccessory == EmptyView {
+  init(
+    items: [UnifiedPost], isLoading: Bool = false, hasLoaded: Bool = true,
+    hasMore: Bool = false, error: String? = nil,
+    errors: [UnifiedPlatform: String] = [:],
+    topID: String, topPadding: CGFloat = 64, bottomPadding: CGFloat = 96,
+    errorTitle: String? = nil, emptyTitle: String = "暂无内容",
+    emptyIcon: String = "square.stack.3d.up",
+    emptyDescription: String = "下拉刷新试试",
+    showsEmptyState: Bool = true, ranked: Bool = false,
+    loadMoreByButton: Bool = false,
+    onOpen: @escaping (UnifiedPost) -> Void,
+    onLoadMore: @escaping () -> Void = {},
+    onRetry: @escaping () -> Void = {},
+    onRetryPlatform: @escaping (UnifiedPlatform) -> Void = { _ in },
+    refresh: (() async -> Void)? = nil,
+    loadIfNeeded: (() async -> Void)? = nil,
+    scrollToken: Int = 0, isActive: Bool = true,
+    onTopic: ((String) -> Void)? = nil,
+    onMention: ((String) -> Void)? = nil
+  ) {
+    self.items = items
+    self.isLoading = isLoading
+    self.hasLoaded = hasLoaded
+    self.hasMore = hasMore
+    self.error = error
+    self.errors = errors
+    self.topID = topID
+    self.topPadding = topPadding
+    self.bottomPadding = bottomPadding
+    self.errorTitle = errorTitle
+    self.emptyTitle = emptyTitle
+    self.emptyIcon = emptyIcon
+    self.emptyDescription = emptyDescription
+    self.showsEmptyState = showsEmptyState
+    self.ranked = ranked
+    self.loadMoreByButton = loadMoreByButton
+    self.onOpen = onOpen
+    self.onLoadMore = onLoadMore
+    self.onRetry = onRetry
+    self.onRetryPlatform = onRetryPlatform
+    self.refresh = refresh
+    self.loadIfNeeded = loadIfNeeded
+    self.scrollToken = scrollToken
+    self.isActive = isActive
+    self.onTopic = onTopic
+    self.onMention = onMention
+    self.header = { EmptyView() }
+    self.errorAccessory = { EmptyView() }
+  }
+}
+
+/// 首页流列表：UnifiedFeedModel 的薄包装，渲染走统一核心。
+struct UnifiedFeedListView<Header: View, ErrorAccessory: View>: View {
+  let model: UnifiedFeedModel
+  let topID: String
+  var topPadding: CGFloat = 64
+  var errorTitle: String?
+  var emptyTitle = "暂无内容"
+  var emptyIcon = "square.stack.3d.up"
+  var emptyDescription = "下拉刷新试试"
+  var ranked = false
+  let onOpen: (UnifiedPost) -> Void
+  var onRefreshExtra: (() -> Void)?
+  var scrollToken = 0
+  var isActive = true
+  var onTopic: ((String) -> Void)? = nil
+  var onMention: ((String) -> Void)? = nil
+  @ViewBuilder var header: () -> Header
+  @ViewBuilder var errorAccessory: () -> ErrorAccessory
+
+  var body: some View {
+    UnifiedPostListView(
+      items: model.items, isLoading: model.isLoading,
+      hasLoaded: model.hasLoaded, hasMore: model.hasMore,
+      error: model.error, errors: model.errors,
+      topID: topID, topPadding: topPadding,
+      errorTitle: errorTitle, emptyTitle: emptyTitle,
+      emptyIcon: emptyIcon, emptyDescription: emptyDescription,
+      ranked: ranked, onOpen: onOpen,
+      onLoadMore: { Task { await model.loadMore() } },
+      onRetry: { Task { await model.refresh() } },
+      onRetryPlatform: { platform in Task { await model.retry(platform) } },
+      refresh: {
+        await model.refresh()
+        onRefreshExtra?()
+      },
+      loadIfNeeded: { await model.loadIfNeeded() },
+      scrollToken: scrollToken, isActive: isActive,
+      onTopic: onTopic, onMention: onMention,
+      header: header, errorAccessory: errorAccessory)
   }
 }
 
@@ -308,7 +552,10 @@ extension UnifiedFeedListView where Header == EmptyView, ErrorAccessory == Empty
     emptyIcon: String = "square.stack.3d.up",
     emptyDescription: String = "下拉刷新试试", ranked: Bool = false,
     onOpen: @escaping (UnifiedPost) -> Void,
-    onRefreshExtra: (() -> Void)? = nil
+    onRefreshExtra: (() -> Void)? = nil,
+    scrollToken: Int = 0, isActive: Bool = true,
+    onTopic: ((String) -> Void)? = nil,
+    onMention: ((String) -> Void)? = nil
   ) {
     self.model = model
     self.topID = topID
@@ -320,6 +567,10 @@ extension UnifiedFeedListView where Header == EmptyView, ErrorAccessory == Empty
     self.ranked = ranked
     self.onOpen = onOpen
     self.onRefreshExtra = onRefreshExtra
+    self.scrollToken = scrollToken
+    self.isActive = isActive
+    self.onTopic = onTopic
+    self.onMention = onMention
     self.header = { EmptyView() }
     self.errorAccessory = { EmptyView() }
   }

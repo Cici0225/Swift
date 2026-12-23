@@ -17,16 +17,6 @@ extension UnifiedPost {
   }
 }
 
-/// 打开统一搜索（详情话题位等跨页签动作经通知回壳层）。
-extension Notification.Name {
-  static let shellOpenUnifiedSearch = Notification.Name("shell.openUnifiedSearch")
-}
-
-func openUnifiedSearch(_ query: String) {
-  NotificationCenter.default.post(
-    name: .shellOpenUnifiedSearch, object: nil, userInfo: ["query": query])
-}
-
 /// 详情顶部双胶囊（包 A 改走系统导航栏 toolbar；阶段0左胶囊
 /// 一体化：返回+头像+昵称连体，中间留距，用户参考图形态）。
 ///
@@ -43,7 +33,6 @@ struct UnifiedDetailTopBarModifier: ViewModifier {
   let platformLabel: String
   let rightTitle: String?
   var rightTopics: [String] = []
-  let onBack: () -> Void
   let onAuthor: () -> Void
   let onRight: (String) -> Void
 
@@ -73,13 +62,7 @@ struct UnifiedDetailTopBarModifier: ViewModifier {
   private var leftCapsule: some View {
     Button { onAuthor() } label: {
       HStack(spacing: 8) {
-        CachedRemoteImage(url: author.avatarURL) { image in
-          image.resizable().scaledToFill()
-        } placeholder: {
-          Image(systemName: "person.crop.circle.fill").foregroundStyle(.secondary)
-        }
-        .frame(width: 28, height: 28)
-        .clipShape(Circle())
+        AvatarView(url: author.avatarURL, size: 28)
         VStack(alignment: .leading, spacing: 0) {
           Text(author.name.isEmpty ? platformLabel : author.name)
             .font(.subheadline.weight(.semibold))
@@ -134,13 +117,13 @@ extension View {
   func unifiedDetailTopBar(
     author: UnifiedAuthor, platformLabel: String, rightTitle: String?,
     rightTopics: [String] = [],
-    onBack: @escaping () -> Void, onAuthor: @escaping () -> Void,
+    onAuthor: @escaping () -> Void,
     onRight: @escaping (String) -> Void
   ) -> some View {
     modifier(UnifiedDetailTopBarModifier(
       author: author, platformLabel: platformLabel, rightTitle: rightTitle,
       rightTopics: rightTopics,
-      onBack: onBack, onAuthor: onAuthor, onRight: onRight))
+      onAuthor: onAuthor, onRight: onRight))
   }
 }
 

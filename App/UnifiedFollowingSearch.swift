@@ -72,29 +72,21 @@ struct UnifiedFollowingView: View {
   @State private var path = NavigationPath()
   @State private var forums: [TiebaForumSummary] = []
   @State private var forumsError: String?
-  @State private var signText: String?
   @State private var showingPrivateMessages = false
   @State private var showingLocalSearch = false
   /// 本地关注话题（不按平台区分）：话题页关注/取消经通知刷新。
-  @State private var topics: [String] = LocalTopicStore.all()
+  private var topics: [String] { LocalTopicStore.shared.topics }
   /// 页内搜索弹框关闭后要执行的跳转（关框动画与 push 不打架）。
   @State private var pendingTopic: String?
   @State private var pendingForum: TiebaForumSummary?
   /// append 防重记录（异构 NavigationPath 无法读栈顶，自记）：
   /// 只认 0.8 秒内同帖连点，pop 后再点同一帖不被旧记录吞掉。
-  @State private var lastPushedPostKey: String?
-  @State private var lastPushedAt: Date?
+  @State private var deduper = PushDeduper()
 
   /// push 详情：连点同帖忽略，带 per-push identity。
   private func pushPost(_ post: UnifiedPost) {
-    if lastPushedPostKey == post.id.key, let lastPushedAt,
-      Date().timeIntervalSince(lastPushedAt) < 0.8
-    {
-      return
-    }
+    guard deduper.shouldPush(post) else { return }
     path.append(post.freshPushCopy())
-    lastPushedPostKey = post.id.key
-    lastPushedAt = Date()
   }
 
   var body: some View {
@@ -109,11 +101,11 @@ struct UnifiedFollowingView: View {
                 .foregroundStyle(.blue)
               VStack(alignment: .leading, spacing: 2) {
                 Text("一键签到").foregroundStyle(.primary)
-                Text(signText ?? "签到全部关注的吧")
+                Text(ShellTiebaSignState.shared.text ?? "签到全部关注的吧")
                   .font(.footnote).foregroundStyle(.secondary)
               }
               Spacer()
-              if TiebaEntry.isSigning { ProgressView() }
+              if ShellTiebaSignState.shared.isSigning { ProgressView() }
             }
           }
           if let forumsError {
@@ -229,48 +221,23 @@ struct UnifiedFollowingView: View {
     .task { await reloadForums() }
     .refreshable { await reloadForums() }
     .onAppear {
-      signText = TiebaEntry.signProgressText()
-      topics = LocalTopicStore.all()
-    }
-    .onReceive(NotificationCenter.default.publisher(for: .localTopicsChanged)) { _ in
-      topics = LocalTopicStore.all()
+      ShellTiebaSignState.shared.refresh()
     }
   }
 
   /// 页内搜索入口：长得像搜索框，点开弹框带键盘过滤关注吧与
   /// 本地话题，不跳搜索 tab。
   private var localSearchEntry: some View {
-    Button { showingLocalSearch = true } label: {
-      HStack(spacing: 6) {
-        Image(systemName: "magnifyingglass")
-          .font(.subheadline).foregroundStyle(.secondary)
-        Text("搜索吧和话题")
-          .font(.subheadline).foregroundStyle(.secondary)
-          .lineLimit(1)
-        Spacer(minLength: 0)
-      }
-      .padding(.horizontal, 12)
-      .frame(height: 36)
-      .background(Color(.secondarySystemBackground), in: Capsule())
-      .contentShape(Capsule())
+    ShellTopBarSearchEntry(placeholder: "搜索吧和话题") {
+      showingLocalSearch = true
     }
-    .buttonStyle(.plain)
     .accessibilityLabel("搜索关注的吧和话题")
   }
 
   private func forumCell(_ forum: TiebaForumSummary) -> some View {
     Button { path.append(TiebaForumRoute(name: forum.name, forumID: forum.id)) } label: {
       HStack(spacing: 10) {
-        CachedRemoteImage(url: forum.avatarURL) { image in
-          image.resizable().scaledToFill()
-        } placeholder: {
-          Image(systemName: "text.bubble")
-            .frame(width: 40, height: 40)
-            .background(Color.blue.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
-            .foregroundStyle(.blue)
-        }
-        .frame(width: 40, height: 40)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        ForumAvatarView(url: forum.avatarURL, size: 40)
         VStack(alignment: .leading, spacing: 2) {
           Text(forum.name.hasSuffix("吧") ? forum.name : forum.name + "吧")
             .foregroundStyle(.primary).lineLimit(1)
@@ -297,9 +264,7 @@ struct UnifiedFollowingView: View {
   }
 
   private func unfollow(_ topic: String) {
-    // toggle 后以通知为准刷新；本地先同步一份防通知未到时行残留。
-    LocalTopicStore.toggle(topic)
-    topics = LocalTopicStore.all()
+    LocalTopicStore.shared.toggle(topic)
   }
 
   private func runPendingLocalSearchAction() {
@@ -372,18 +337,7 @@ private struct FollowingLocalSearchSheet: View {
             ForEach(matchedForums) { forum in
               Button { onOpenForum(forum) } label: {
                 HStack(spacing: 12) {
-                  CachedRemoteImage(url: forum.avatarURL) { image in
-                    image.resizable().scaledToFill()
-                  } placeholder: {
-                    Image(systemName: "text.bubble")
-                      .frame(width: 32, height: 32)
-                      .background(
-                        Color.blue.opacity(0.14),
-                        in: RoundedRectangle(cornerRadius: 8))
-                      .foregroundStyle(.blue)
-                  }
-                  .frame(width: 32, height: 32)
-                  .clipShape(RoundedRectangle(cornerRadius: 8))
+                  ForumAvatarView(url: forum.avatarURL, size: 32)
                   Text(forum.name.hasSuffix("吧") ? forum.name : forum.name + "吧")
                     .foregroundStyle(.primary).lineLimit(1)
                   Spacer()
@@ -413,29 +367,11 @@ private struct FollowingLocalSearchSheet: View {
         }
       }
       .safeAreaInset(edge: .top) {
-        HStack(spacing: 8) {
-          Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-          TextField("搜索吧名或话题", text: $query)
-            .focused($focused)
-            .submitLabel(.search)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled(true)
-          if !query.isEmpty {
-            Button { query = "" } label: {
-              Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("清空")
-          }
-        }
-        .padding(.horizontal, 12)
-        .frame(height: 40)
-        .background(
-          Color(.secondarySystemBackground),
-          in: RoundedRectangle(cornerRadius: 12))
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(Color(.systemBackground))
+        ShellTopBarSearchField(
+          placeholder: "搜索吧名或话题", text: $query, focused: $focused)
+          .padding(.horizontal, 16)
+          .padding(.vertical, 8)
+          .background(Color(.systemBackground))
       }
     }
     .presentationDetents([.medium, .large])
@@ -453,6 +389,9 @@ private struct PrivateMessagesSheet: View {
   let model: ShellModel
   @Environment(\.dismiss) private var dismiss
   @State private var showingTieba = false
+  @State private var showingWeiboNotices = false
+  @State private var showingWeiboLogin = false
+  @State private var selectedPost: UnifiedPost?
 
   var body: some View {
     NavigationStack {
@@ -471,6 +410,27 @@ private struct PrivateMessagesSheet: View {
             Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
           }
         }
+        Button { showingWeiboNotices = true } label: {
+          HStack(spacing: 12) {
+            Image(systemName: "bell")
+              .frame(width: 32, height: 32)
+              .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+              .foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+              Text("微博通知").foregroundStyle(.primary)
+              Text("评论 / @ / 赞").font(.footnote).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if model.weiboUnreadCount > 0 {
+              Text("\(model.weiboUnreadCount)")
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 7).padding(.vertical, 2)
+                .background(Color.red, in: Capsule())
+                .foregroundStyle(.white)
+            }
+            Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
+          }
+        }
         placeholder("微博私信", note: "微博私信暂无内容接口")
         placeholder("知乎私信", note: "知乎私信暂无内容接口")
         placeholder("X 私信", note: "X 私信暂无内容接口")
@@ -482,6 +442,20 @@ private struct PrivateMessagesSheet: View {
           Button("完成") { dismiss() }
         }
       }
+      .navigationDestination(isPresented: $showingWeiboNotices) {
+        WeiboNoticesView(
+          topPadding: 8,
+          onLogin: { showingWeiboLogin = true },
+          onOpen: { selectedPost = $0.freshPushCopy() })
+          .navigationTitle("微博通知")
+          .navigationBarTitleDisplayMode(.inline)
+          .navigationDestination(item: $selectedPost) { post in
+            UnifiedDetailDestination(
+              post: post,
+              onOpenRelated: { selectedPost = $0.freshPushCopy() },
+              onClose: { selectedPost = nil })
+          }
+      }
       .navigationDestination(isPresented: $showingTieba) {
         HostedShellViewController(
           viewController: model.rootViewController(
@@ -490,6 +464,9 @@ private struct PrivateMessagesSheet: View {
           .navigationTitle("贴吧消息")
           .navigationBarTitleDisplayMode(.inline)
       }
+    }
+    .sheet(isPresented: $showingWeiboLogin) {
+      LoginSheet(platform: .weibo)
     }
   }
 
@@ -518,9 +495,9 @@ struct UnifiedSearchView: View {
   /// X 默认关（需梯子，复用原「包含 X」key 保留既有记忆）。
   /// 只请求勾选平台：未勾选不发搜索/热榜请求，X 未勾选时
   /// 落地页不显示 X 趋势段。
-  @AppStorage("shell.searchIncludeWeibo") private var includeWeibo = true
-  @AppStorage("shell.searchIncludeTieba") private var includeTieba = true
-  @AppStorage("shell.searchIncludeZhihu") private var includeZhihu = true
+  @AppStorage(UnifiedSettings.searchIncludeWeiboKey) private var includeWeibo = true
+  @AppStorage(UnifiedSettings.searchIncludeTiebaKey) private var includeTieba = true
+  @AppStorage(UnifiedSettings.searchIncludeZhihuKey) private var includeZhihu = true
   @AppStorage(UnifiedSettings.searchIncludeXKey)
   private var includeXInSearch = false
 
@@ -538,10 +515,7 @@ struct UnifiedSearchView: View {
   /// 据此判断是否需要补搜；搜索失败的平台会移出，重新勾选可重试。
   @State private var searchedPlatforms: Set<UnifiedPlatform> = []
   @State private var activeSearchCount = 0
-  @State private var weiboHot: [String] = []
-  @State private var tiebaHot: [String] = []
-  @State private var zhihuHot: [String] = []
-  @State private var xHot: [String] = []
+  @State private var hotWords: [UnifiedPlatform: [String]] = [:]
   @State private var hotLoadedPlatforms: Set<UnifiedPlatform> = []
   @State private var hotLoadingPlatforms: Set<UnifiedPlatform> = []
   @State private var showingTiebaSearch = false
@@ -557,18 +531,11 @@ struct UnifiedSearchView: View {
   /// 已处理过的外部打开搜索 token，避免页签重现时重复提交。
   @State private var lastHandledSubmitToken = -1
   /// append 防重记录（同关注页，只认 0.8 秒内连点）。
-  @State private var lastPushedPostKey: String?
-  @State private var lastPushedAt: Date?
+  @State private var deduper = PushDeduper()
 
   private func pushPost(_ post: UnifiedPost) {
-    if lastPushedPostKey == post.id.key, let lastPushedAt,
-      Date().timeIntervalSince(lastPushedAt) < 0.8
-    {
-      return
-    }
+    guard deduper.shouldPush(post) else { return }
     path.append(post.freshPushCopy())
-    lastPushedPostKey = post.id.key
-    lastPushedAt = Date()
   }
 
   private var searching: Bool { activeSearchCount > 0 }
@@ -810,23 +777,23 @@ struct UnifiedSearchView: View {
             }
             if includeWeibo {
               hotSection(
-                "微博热搜", words: weiboHot, emptyNote: hotEmptyNote(.weibo),
+                "微博热搜", words: hotWords[.weibo] ?? [], emptyNote: hotEmptyNote(.weibo),
                 makeRoute: { UnifiedTopicRoute(name: $0, scope: .combined) })
             }
             if includeZhihu {
               hotSection(
-                "知乎热搜", words: zhihuHot, emptyNote: hotEmptyNote(.zhihu),
+                "知乎热搜", words: hotWords[.zhihu] ?? [], emptyNote: hotEmptyNote(.zhihu),
                 makeRoute: { UnifiedTopicRoute(name: $0, scope: .combined) })
             }
             if includeTieba {
               hotSection(
-                "贴吧热门", words: tiebaHot, emptyNote: hotEmptyNote(.tieba),
+                "贴吧热门", words: hotWords[.tieba] ?? [], emptyNote: hotEmptyNote(.tieba),
                 makeRoute: { UnifiedTopicRoute(name: $0, scope: .combined) })
             }
             // X 未勾选时趋势段整个不显示（且不发请求）。
             if includeXInSearch {
               hotSection(
-                "X 趋势", words: xHot, emptyNote: hotEmptyNote(.x),
+                "X 趋势", words: hotWords[.x] ?? [], emptyNote: hotEmptyNote(.x),
                 makeRoute: { UnifiedTopicRoute(name: $0, scope: .x) })
             }
           }
@@ -930,20 +897,10 @@ struct UnifiedSearchView: View {
     else { return }
     hotLoadingPlatforms.insert(platform)
     defer { hotLoadingPlatforms.remove(platform) }
-    let words: [String]
-    switch platform {
-    case .weibo: words = (try? await WeiboEntry.hotSearchWords()) ?? []
-    case .zhihu: words = (try? await ZhihuEntry.hotSearchWords()) ?? []
-    case .tieba: words = (try? await TiebaEntry.hotThreadTitles()) ?? []
-    case .x: words = (try? await WeiboEntry.xTrendWords()) ?? []
-    }
+    let words =
+      (try? await UnifiedAdapters.adapter(for: platform).hotWords()) ?? []
     guard isSelected(platform) else { return }
-    switch platform {
-    case .weibo: weiboHot = words
-    case .zhihu: zhihuHot = words
-    case .tieba: tiebaHot = words
-    case .x: xHot = words
-    }
+    hotWords[platform] = words
     hotLoadedPlatforms.insert(platform)
   }
 
@@ -965,8 +922,7 @@ struct UnifiedSearchView: View {
           path.append(makeRoute(word))
         } label: {
           HStack(spacing: 12) {
-            Text("\(index + 1)").font(.subheadline.weight(.semibold))
-              .foregroundStyle(.secondary).frame(width: 22, alignment: .trailing)
+            RankBadge(rank: index + 1)
             Text(word).foregroundStyle(.primary).lineLimit(1)
             Spacer()
           }
@@ -980,14 +936,23 @@ struct UnifiedSearchView: View {
   // MARK: 结果
 
   private var resultsList: some View {
-    ScrollView {
-      LazyVStack(spacing: 0) {
-        if searching { ProgressView().padding(.vertical, 16) }
+    UnifiedPostListView(
+      items: visibleResults, isLoading: searching,
+      hasLoaded: !searching, hasMore: false,
+      topID: "search-top", topPadding: 12, bottomPadding: 84,
+      emptyTitle: "无结果", emptyIcon: "magnifyingglass",
+      emptyDescription: selectedPlatforms.isEmpty
+        ? "未勾选任何平台，点搜索框右侧筛选图标勾选后再搜。"
+        : "换个关键词，或调整搜索框右侧的平台勾选。",
+      onOpen: { pushPost($0) }
+    ) {
+      VStack(alignment: .leading, spacing: 0) {
         ForEach(visibleErrorPlatforms, id: \.self) { platform in
-          HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle")
-            Text(errors[platform] ?? "").font(.footnote).lineLimit(2)
-            Spacer()
+          InlineErrorBar(message: errors[platform] ?? "") {
+            launchSearch(
+              platform: platform, query: submitted,
+              generation: submitGeneration)
+          } accessory: {
             if platform == .tieba {
               Button("去贴吧搜") {
                 model.prepareTiebaSearch(keyword: submitted)
@@ -996,25 +961,10 @@ struct UnifiedSearchView: View {
               .font(.footnote.weight(.semibold))
             }
           }
-          .padding(12)
-          .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
-        }
-        ForEach(visibleResults) { item in
-          UnifiedPostCard(post: item, onOpen: { pushPost(item) })
-        }
-        if !searching, visibleResults.isEmpty {
-          ContentUnavailableView(
-            "无结果", systemImage: "magnifyingglass",
-            description: Text(
-              selectedPlatforms.isEmpty
-                ? "未勾选任何平台，点搜索框右侧筛选图标勾选后再搜。"
-                : "换个关键词，或调整搜索框右侧的平台勾选。"))
-            .padding(.top, 40)
         }
       }
-      .padding(.horizontal, 16)
-      .padding(.vertical, 12)
-      .padding(.bottom, 84)
+    } errorAccessory: {
+      EmptyView()
     }
     .scrollDismissesKeyboard(.interactively)
   }
@@ -1077,10 +1027,9 @@ struct UnifiedSearchView: View {
       switch result {
       case .success(let items):
         results.removeAll { $0.id.platform == platform }
-        results += items
-        results.sort {
-          ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast)
-        }
+        results += items.unifiedFiltered
+        var seq = results.map(\.seq).max() ?? 0
+        results = UnifiedPost.mergedByTime(results, seq: &seq)
         errors.removeValue(forKey: platform)
       case .failure(let error):
         errors[platform] = "\(platform.rawValue)搜索失败：\(error.localizedDescription)"
@@ -1093,116 +1042,49 @@ struct UnifiedSearchView: View {
     platform: UnifiedPlatform, query: String
   ) async -> Result<[UnifiedPost], Error> {
     do {
-      let items: [UnifiedPost]
-      switch platform {
-      case .weibo:
-        items = try await WeiboUnifiedAdapter().searchPage(query: query, cursor: nil).items
-      case .tieba:
-        items = try await TiebaUnifiedAdapter().searchPage(query: query, cursor: nil).items
-      case .zhihu:
-        // 知乎 searchPage 返回 (items, people, nextCursor, hasMore) 元组。
-        items = try await ZhihuUnifiedAdapter().searchPage(query: query, cursor: nil).items
-      case .x:
-        items = try await XUnifiedAdapter().searchPage(query: query, cursor: nil).items
-      }
-      return .success(items)
+      let page = try await UnifiedAdapters.adapter(for: platform)
+        .searchPage(query: query, cursor: nil)
+      return .success(page.items)
     } catch {
       return .failure(error)
     }
   }
 }
 
-/// 发现段通用信息流（贴吧推荐流 / 微博首页流）：首屏加载、下拉
-/// 刷新、滑到底分页；顶部如实标注数据源。只在被实例化时请求，
-/// 未勾选平台不会走到这里。
+/// 发现段信息流（贴吧推荐流 / 微博首页流）：UnifiedFeedModel +
+/// 统一列表核心，顶部如实标注数据源。只在被实例化时请求。
 private struct DiscoverFeedView: View {
   let note: String
-  let load: (String?) async throws -> UnifiedPage
   let onOpen: (UnifiedPost) -> Void
+  @State private var model: UnifiedFeedModel
 
-  @State private var items: [UnifiedPost] = []
-  @State private var cursor: String?
-  @State private var hasMore = false
-  @State private var isLoading = false
-  @State private var hasLoaded = false
-  @State private var errorText: String?
+  init(
+    note: String,
+    load: @escaping @Sendable (String?) async throws -> UnifiedPage,
+    onOpen: @escaping (UnifiedPost) -> Void
+  ) {
+    self.note = note
+    self.onOpen = onOpen
+    _model = State(initialValue: UnifiedFeedModel { cursor in
+      UnifiedFeedFetchResult(page: try await load(cursor))
+    })
+  }
 
   var body: some View {
-    ScrollView {
-      LazyVStack(spacing: 0) {
-        if let errorText {
-          HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle")
-            Text(errorText).font(.footnote).lineLimit(2)
-            Spacer()
-            Button("重试") { Task { await refresh() } }
-              .font(.footnote.weight(.semibold))
-          }
-          .padding(12)
-          .background(
-            Color(.secondarySystemBackground),
-            in: RoundedRectangle(cornerRadius: 12))
-        }
-        ForEach(items) { item in
-          UnifiedPostCard(post: item, onOpen: { onOpen(item) })
-            .onAppear {
-              if item.id.key == items.last?.id.key {
-                Task { await loadMore() }
-              }
-            }
-        }
-        if isLoading {
-          ProgressView().padding(.vertical, 16)
-        } else if hasLoaded, items.isEmpty, errorText == nil {
-          ContentUnavailableView(
-            "暂无内容", systemImage: "sparkles",
-            description: Text("下拉刷新，或检查该平台登录状态。"))
-            .padding(.top, 40)
-        } else if hasLoaded, !hasMore, !items.isEmpty {
-          Text("没有更多了").font(.footnote).foregroundStyle(.secondary)
-            .padding(.vertical, 12)
-        }
-      }
-      .padding(.horizontal, 16)
-      .padding(.vertical, 12)
-      .padding(.bottom, 84)
+    UnifiedFeedListView(
+      model: model, topID: "discover-\(note)", topPadding: 8,
+      errorTitle: "加载失败",
+      emptyTitle: "暂无内容", emptyIcon: "sparkles",
+      emptyDescription: "下拉刷新，或检查该平台登录状态。",
+      onOpen: onOpen
+    ) {
+      Text(note)
+        .font(.footnote).foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 4)
+    } errorAccessory: {
+      EmptyView()
     }
     .scrollDismissesKeyboard(.interactively)
-    .refreshable { await refresh() }
-    .task {
-      if !hasLoaded { await refresh() }
-    }
-  }
-
-  private func refresh() async {
-    guard !isLoading else { return }
-    isLoading = true
-    defer { isLoading = false; hasLoaded = true }
-    do {
-      let page = try await load(nil)
-      items = page.items.unifiedFiltered
-      cursor = page.nextCursor
-      hasMore = page.hasMore
-      errorText = nil
-    } catch {
-      // 已有内容时保留展示，只报错误条。
-      errorText = "加载失败：\(error.localizedDescription)"
-    }
-  }
-
-  private func loadMore() async {
-    guard !isLoading, hasMore else { return }
-    isLoading = true
-    defer { isLoading = false }
-    do {
-      let page = try await load(cursor)
-      let known = Set(items.map(\.id.key))
-      items += page.items.unifiedFiltered.filter { !known.contains($0.id.key) }
-      cursor = page.nextCursor
-      hasMore = page.hasMore
-    } catch {
-      hasMore = false
-      errorText = "加载更多失败：\(error.localizedDescription)"
-    }
   }
 }

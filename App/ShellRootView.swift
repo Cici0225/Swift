@@ -41,15 +41,11 @@ final class ShellModel {
   /// 首页双态（包 B）：默认推荐，根页左滑切关注、右滑回推荐；
   /// 顶栏胶囊与展开条目标签带双态。聚合不含 X。
   var feedMode: FeedMode = .recommend
-  /// 聚合双态已访问集合：首次切到才建实例，之后保活显隐。
-  var visitedAggregateModes: Set<FeedMode> = [.recommend]
   /// 各平台是否停在详情页（详情时收起顶栏与原生底栏）。
   var detailVisible: [ShellPlatform: Bool] = [:]
   /// 微博通知未读总数（「消息」角标；贴吧/知乎无未读计数接口，
   /// 角标只反映微博真实计数，无数据不编造）。
   var weiboUnreadCount = 0
-  /// 聚合首页导航栈（详情 push/pop，不再全屏 cover）。
-  var aggregatePath: [UnifiedPost] = []
   /// 统一搜索：搜索页自带搜索框（不再挂 TabView 的 searchable，
   /// 避免 search role morph 把底栏换成搜索框后不复现）；壳层只保留
   /// 关键词、筛选与提交令牌供搜索页读写。
@@ -62,9 +58,14 @@ final class ShellModel {
   let tiebaController = TiebaShellController()
   let zhihuController = ZhihuShellController()
   let weiboController = WeiboShellController()
-  let zhihuModel = ZhihuUnifiedModel()
-  let weiboModel = WeiboUnifiedModel()
-  let xModel = XUnifiedModel()
+  /// 五平台统一页签模型（导航栈/重选 token/登录发布状态一份逻辑）。
+  let aggregateModel = PlatformTabModel()
+  let tiebaModel = PlatformTabModel()
+  let zhihuModel = PlatformTabModel()
+  let weiboModel = PlatformTabModel(
+    isLoggedIn: { WeiboEntry.isWeiboLoggedIn }, canCompose: true)
+  let xModel = PlatformTabModel(
+    isLoggedIn: { WeiboEntry.isXLoggedIn }, canCompose: true)
   private var rootViewControllers: [ShellContentKey: UIViewController] = [:]
 
   init() {
@@ -100,7 +101,7 @@ final class ShellModel {
 
   /// 首页当前平台是否停在详情页。
   var homeDetailVisible: Bool {
-    if platform == .aggregate { return !aggregatePath.isEmpty }
+    if platform == .aggregate { return !(aggregateModel.paths[.home] ?? []).isEmpty }
     return detailVisible[platform] == true
   }
 
@@ -146,16 +147,9 @@ final class ShellModel {
   func switchFeedMode(_ next: FeedMode) {
     guard next != feedMode else { return }
     feedMode = next
-    visitedAggregateModes.insert(next)
     markCreated()
   }
 
-  /// 首页根页横滑切双态（手势探针回调）：仅首页根页生效，
-  /// 详情页边缘返回优先（探针在详情时禁用，此处再守一层）。
-  func handleHomeSwipe(left: Bool) {
-    guard tab == .home, !platformOverride, !homeDetailVisible else { return }
-    switchFeedMode(left ? .following : .recommend)
-  }
 
   func selectTab(_ next: ShellTab) {
     if next == tab, !platformOverride {
@@ -169,39 +163,20 @@ final class ShellModel {
   }
 
   private func reselectCurrentTab() {
-    // 搜索页自带搜索框，重选搜索页签不做壳层动作。
     if tab == .search { return }
+    // 五平台统一重选：有栈弹根、无栈首页滚顶刷新；
+    // 贴吧非首页托管页仍走模块 reselect。
     switch platform {
+    case .aggregate: aggregateModel.reselect(tab: tab)
     case .tieba:
-      // 首页关注态是壳层统一流（逐吧聚合），双击走通知滚顶+刷新
-      // 轮换起始批；推荐态/其他页签仍走托管 VC reselect。
-      if tab == .home, feedMode == .following {
-        NotificationCenter.default.post(
-          name: .shellHomeReselectRefresh, object: nil,
-          userInfo: ["target": "tiebaFollowing"])
-      } else {
-        tiebaController.reselect()
-      }
-    case .zhihu: zhihuController.reselect()
-    case .weibo: weiboController.reselect()
+      if tab == .home { tiebaModel.reselect(tab: tab) }
+      else { tiebaController.reselect() }
+    case .zhihu: zhihuModel.reselect(tab: tab)
+    case .weibo: weiboModel.reselect(tab: tab)
     case .x: xModel.reselect(tab: tab)
-    case .aggregate:
-      // 双击首页页签：通知聚合页滚顶并刷新（监听在聚合页，
-      // 通知名定义在 UnifiedModel）。非首页页签不发，避免误刷。
-      if tab == .home {
-        NotificationCenter.default.post(name: .shellHomeReselectRefresh, object: nil)
-      }
     }
   }
 
-  private var weiboTabName: String {
-    switch tab {
-    case .home: return "home"
-    case .following: return "notifications"
-    case .search: return "search"
-    case .mine: return "settings"
-    }
-  }
 
   /// 同步各模块内部选中态与 X 激活根。override 期间由显式动作定位，
   /// 这里只同步 X 激活根与贴吧 handler 分发所需的 selected。
@@ -432,7 +407,7 @@ struct ShellRootView: View {
   /// 见 TabBarMinimizeProbe 根因说明。
   @State private var tabBarExpandedOverride = false
   @State private var showingTiebaComposePicker = false
-  @AppStorage("shell.themeMode") private var themeMode = "system"
+  @AppStorage(UnifiedSettings.themeModeKey) private var themeMode = "system"
 
   var body: some View {
     TabView(selection: tabSelection) {
@@ -456,11 +431,6 @@ struct ShellRootView: View {
     // searchable/searchScopes/tabViewSearchActivation：系统 morph
     // 会把底栏换成搜索框且呈现态易残留，底栏不复现。Tab(role:.search)
     // 保留，只作独立圆钮切页签。
-    .onReceive(NotificationCenter.default.publisher(for: .shellOpenUnifiedSearch)) { note in
-      if let query = note.userInfo?["query"] as? String {
-        model.openUnifiedSearch(query: query)
-      }
-    }
     .overlay(alignment: .top) { topBar }
     .animation(.snappy(duration: 0.25), value: model.chromeHidden)
     .onChange(of: model.tab) { _, _ in tabBarExpandedOverride = false }
@@ -482,16 +452,14 @@ struct ShellRootView: View {
       }
     }
     .sheet(isPresented: weiboLoginBinding) {
-      CachedHostedViewController(make: { WeiboEntry.makeLoginViewController(feed: "weibo") })
-        .ignoresSafeArea()
+      LoginSheet(platform: .weibo)
     }
     .sheet(isPresented: weiboComposeBinding) {
       CachedHostedViewController(make: { WeiboEntry.makeComposeViewController() })
         .ignoresSafeArea()
     }
     .sheet(isPresented: xLoginBinding) {
-      CachedHostedViewController(make: { WeiboEntry.makeLoginViewController(feed: "x") })
-        .ignoresSafeArea()
+      LoginSheet(platform: .x)
     }
     .sheet(isPresented: xComposeBinding) {
       XComposeView()
@@ -541,10 +509,7 @@ struct ShellRootView: View {
       case .search:
         UnifiedSearchView(model: model)
       case .mine where !model.platformOverride:
-        MyPageView(
-          onOpenAccount: { target, isLoggedIn in
-            model.openAccount(target, isLoggedIn: isLoggedIn)
-          })
+MyPageView()
       case .home, .mine:
         ZStack {
           ForEach(ShellPlatform.allCases, id: \.self) { platform in
@@ -587,46 +552,26 @@ struct ShellRootView: View {
     case .aggregate:
       switch tab {
       case .home:
-        NavigationStack(path: Binding(
-          get: { model.aggregatePath }, set: { model.aggregatePath = $0 })
-        ) {
-          // 双态原生分页跟手滑动，首次切到才建、之后保活。
-          FeedModePager(
-            feedMode: model.feedMode,
-            onModeChange: { model.switchFeedMode($0) }
-          ) { mode in
-            if model.visitedAggregateModes.contains(mode) || mode == model.feedMode {
-              AggregateFeedView(mode: mode, isActive: mode == model.feedMode) { post in
-                model.aggregatePath.appendPush(post)
-              }
-            } else {
-              Color.clear
-            }
-          }
-            .toolbar(.hidden, for: .navigationBar)
-            // 根页内层显式 .visible：详情 destination 的 .hidden 是
-            // pushed 页级声明，pop 回根页时以此恢复底栏，不依赖
-            // 外层 Group 的偏好是否被重新求值。
-            .toolbar(.visible, for: .tabBar)
-            .navigationDestination(for: UnifiedPost.self) { post in
-              UnifiedDetailDestination(
-                post: post,
-                onOpenRelated: { model.aggregatePath.appendPush($0) },
-                onClose: {
-                  if !model.aggregatePath.isEmpty { model.aggregatePath.removeLast() }
-                })
-            }
+        PlatformTabView(
+          model: model.aggregateModel, tab: tab,
+          isActive: isVisible(platform, tab: tab),
+          feedMode: model.feedMode,
+          onFeedModeChange: { model.switchFeedMode($0) },
+          onDetailVisibilityChanged: { model.detailVisible[.aggregate] = $0 }
+        ) { mode, active, push in
+          AggregateFeedView(
+            mode: mode, scrollToken: model.aggregateModel.homeScrollToken,
+            isActive: active, onOpen: push)
+        } mine: {
+          Color.clear
         }
       case .following:
-        AggregateFollowingView { target in model.openAggregateFollowing(target) }
+        Color.clear
       case .search:
         // 搜索统一走 UnifiedSearchView，此分支不可达（2026-12-23 删聚合搜索）。
         Color.clear
       case .mine:
-        MyPageView(
-          onOpenAccount: { target, isLoggedIn in
-            model.openAccount(target, isLoggedIn: isLoggedIn)
-          })
+MyPageView()
       }
     case .zhihu:
       ZhihuUnifiedTabView(
@@ -646,13 +591,21 @@ struct ShellRootView: View {
         onDetailVisibilityChanged: { model.detailVisible[.x] = $0 })
     case .tieba:
       if tab == .home {
-        // 贴吧双态（包 B/C）：推荐 = 托管首页 personalized；
-        // 关注 = 关注的吧逐吧聚合统一卡片流（降级源）。
-        // 托管 VC 保活在下，切回推荐滚动位置不丢。
-        TiebaHomeDualView(
+        // 贴吧双态同为统一卡片流，走统一 PlatformTabView 骨架
+        // （单导航栈，详情在分页器之上，与其它四家同形）。
+        PlatformTabView(
+          model: model.tiebaModel, tab: tab,
+          isActive: isVisible(platform, tab: tab),
           feedMode: model.feedMode,
           onFeedModeChange: { model.switchFeedMode($0) },
-          onDetailVisibilityChanged: { model.detailVisible[.tieba] = $0 })
+          onDetailVisibilityChanged: { model.detailVisible[.tieba] = $0 }
+        ) { mode, active, push in
+          TiebaFollowingFeedView(
+            mode: mode, scrollToken: model.tiebaModel.homeScrollToken,
+            isActive: active, onOpen: push)
+        } mine: {
+          Color.clear
+        }
       } else {
         HostedShellViewController(
           viewController: model.rootViewController(
@@ -860,16 +813,7 @@ private struct TiebaComposeForumPicker: View {
         ForEach(forums) { forum in
           Button { onPick(forum) } label: {
             HStack(spacing: 12) {
-              CachedRemoteImage(url: forum.avatarURL) { image in
-                image.resizable().scaledToFill()
-              } placeholder: {
-                Image(systemName: "text.bubble")
-                  .frame(width: 36, height: 36)
-                  .background(Color.blue.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
-                  .foregroundStyle(.blue)
-              }
-              .frame(width: 36, height: 36)
-              .clipShape(RoundedRectangle(cornerRadius: 8))
+              ForumAvatarView(url: forum.avatarURL, size: 36)
               Text(forum.name.hasSuffix("吧") ? forum.name : forum.name + "吧")
                 .foregroundStyle(.primary)
               Spacer()

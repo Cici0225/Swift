@@ -21,25 +21,18 @@ enum ShellPlatform: String, CaseIterable {
   case zhihu = "知乎"
   case x = "X"
 
-  var icon: String {
+  var unified: UnifiedPlatform? {
     switch self {
-    case .aggregate: return "square.stack.3d.up"
-    case .weibo: return "eye"
-    case .tieba: return "text.bubble"
-    case .zhihu: return "questionmark.bubble"
-    case .x: return "xmark"
+    case .aggregate: return nil
+    case .weibo: return .weibo
+    case .tieba: return .tieba
+    case .zhihu: return .zhihu
+    case .x: return .x
     }
   }
 
-  var tint: Color {
-    switch self {
-    case .aggregate: return .accentColor
-    case .weibo: return .orange
-    case .tieba: return .blue
-    case .zhihu: return .cyan
-    case .x: return .primary
-    }
-  }
+  var icon: String { unified?.icon ?? "square.stack.3d.up" }
+  var tint: Color { unified?.tint ?? .accentColor }
 
   /// 顶栏胶囊 / 展开条目的双态标签：聚合推荐/聚合关注、
   /// 微博推荐/关注、贴吧推荐/关注、知乎推荐/关注、X 推荐/关注。
@@ -52,14 +45,18 @@ enum ShellPlatform: String, CaseIterable {
 
 struct AggregateFeedView: View {
   let mode: FeedMode
-  /// 当前双态是否可见（隐藏保活实例不响应双击刷新通知）。
+  var scrollToken = 0
+  /// 当前双态是否可见（隐藏保活实例不响应双击刷新）。
   var isActive = true
   let onOpen: (UnifiedPost) -> Void
   @State private var model: UnifiedFeedModel
-  @State private var showingZhihuVerification = false
 
-  init(mode: FeedMode, isActive: Bool = true, onOpen: @escaping (UnifiedPost) -> Void) {
+  init(
+    mode: FeedMode, scrollToken: Int = 0, isActive: Bool = true,
+    onOpen: @escaping (UnifiedPost) -> Void
+  ) {
     self.mode = mode
+    self.scrollToken = scrollToken
     self.isActive = isActive
     self.onOpen = onOpen
     let fetcher = AggregateFeedFetcher(mode: mode)
@@ -71,29 +68,13 @@ struct AggregateFeedView: View {
   }
 
   var body: some View {
-    ScrollViewReader { proxy in
-      UnifiedFeedListView(
-        model: model, topID: "aggregate-feed-top", errorTitle: nil,
-        emptyTitle: "暂无聚合内容",
-        emptyDescription: mode == .following
-          ? "登录微博、贴吧、知乎后，这里会混排关注流（知乎关注流与贴吧关注的吧需登录）"
-          : "登录微博、贴吧、知乎后，这里会混排三平台信息流",
-        onOpen: onOpen)
-      // 双击首页 tab：滚顶 + 刷新；双态保活只有当前可见态响应。
-      .onReceive(NotificationCenter.default.publisher(for: .shellHomeReselectRefresh)) { note in
-        guard isActive, note.userInfo?["target"] == nil else { return }
-        withAnimation { proxy.scrollTo("aggregate-feed-top", anchor: .top) }
-        Task { await model.refresh() }
-      }
-    }
-    .sheet(isPresented: $showingZhihuVerification, onDismiss: {
-      Task { await model.retry(.zhihu) }
-    }) {
-      if let controller = ZhihuEntry.makeVerificationViewController() {
-        HostedShellViewController(viewController: controller)
-          .ignoresSafeArea()
-      }
-    }
+    UnifiedFeedListView(
+      model: model, topID: "aggregate-feed-top", errorTitle: nil,
+      emptyTitle: "暂无聚合内容",
+      emptyDescription: mode == .following
+        ? "登录微博、贴吧、知乎后，这里会混排关注流（知乎关注流与贴吧关注的吧需登录）"
+        : "登录微博、贴吧、知乎后，这里会混排三平台信息流",
+      onOpen: onOpen, scrollToken: scrollToken, isActive: isActive)
   }
 }
 
@@ -102,50 +83,6 @@ struct HostedShellViewController: UIViewControllerRepresentable {
   let viewController: UIViewController
   func makeUIViewController(context: Context) -> UIViewController { viewController }
   func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}
-}
-
-// MARK: - 聚合消息（通知汇总入口）
-
-struct AggregateFollowingView: View {
-  let onOpen: (ShellPlatform) -> Void
-
-  var body: some View {
-    List {
-      Section("消息") {
-        row(.weibo, subtitle: "微博通知")
-        row(.tieba, subtitle: "贴吧消息")
-        HStack(spacing: 12) {
-          icon(.zhihu)
-          VStack(alignment: .leading, spacing: 2) {
-            Text("知乎")
-            Text("知乎++ 暂无通知接口").font(.footnote).foregroundStyle(.secondary)
-          }
-        }
-      }
-    }
-    .safeAreaInset(edge: .top) { Color.clear.frame(height: 52) }
-  }
-
-  private func row(_ platform: ShellPlatform, subtitle: String) -> some View {
-    Button { onOpen(platform) } label: {
-      HStack(spacing: 12) {
-        icon(platform)
-        VStack(alignment: .leading, spacing: 2) {
-          Text(platform.rawValue).foregroundStyle(.primary)
-          Text(subtitle).font(.footnote).foregroundStyle(.secondary)
-        }
-        Spacer()
-        Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
-      }
-    }
-  }
-
-  private func icon(_ platform: ShellPlatform) -> some View {
-    Image(systemName: platform.icon)
-      .frame(width: 32, height: 32)
-      .background(platform.tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
-      .foregroundStyle(platform.tint)
-  }
 }
 
 // MARK: - 共用「我的」页
@@ -171,20 +108,56 @@ struct ShellAccountRow: Identifiable, Equatable {
   var id: String { platform.rawValue }
 }
 
-/// 添加账号 / 未登录点账号行的登录宿主平台。
-private enum ShellLoginPlatform: String, Identifiable {
-  case weibo, tieba, zhihu, x
-  var id: String { rawValue }
-  var label: String {
-    switch self {
-    case .weibo: return "微博"
-    case .tieba: return "贴吧"
-    case .zhihu: return "知乎"
-    case .x: return "X"
-    }
+/// 登录 sheet 一份宿主：四平台同一入口 switch 只在这里，
+/// 我的页/壳层/私信汇总共用，不再各写一份登录宿主。
+struct LoginSheet: View {
+  let platform: UnifiedPlatform
+
+  var body: some View {
+    CachedHostedViewController(make: {
+      switch platform {
+      case .weibo: return WeiboEntry.makeLoginViewController(feed: "weibo")
+      case .x: return WeiboEntry.makeLoginViewController(feed: "x")
+      case .zhihu: return ZhihuEntry.makeLoginViewController()
+      case .tieba: return TiebaEntry.makeLoginViewController()
+      }
+    })
+    .ignoresSafeArea()
   }
 }
 
+extension UnifiedPlatform: Identifiable {
+  public var id: String { rawValue }
+}
+
+/// 贴吧签到状态单例（设置页/关注页共用一份，不再各读一次）。
+@MainActor
+@Observable
+final class ShellTiebaSignState {
+  static let shared = ShellTiebaSignState()
+  private(set) var text: String?
+  private(set) var isSigning = false
+  private var observerID: UUID?
+
+  private init() {
+    refresh()
+    observerID = TiebaEntry.addSignProgressObserver { [weak self] text in
+      self?.text = text
+      self?.isSigning = TiebaEntry.isSigning
+    }
+  }
+
+  func refresh() {
+    text = TiebaEntry.signProgressText()
+    isSigning = TiebaEntry.isSigning
+  }
+
+  func start() {
+    TiebaEntry.startSignAll()
+    isSigning = true
+    text = "正在签到…"
+  }
+}
 
 /// 我的页账号摘要模型（阶段0止血第14项）：旧 reload 全串行
 /// await（贴吧→知乎网络→微博资料→X 资料）最后一次性赋值，
@@ -375,7 +348,7 @@ final class MyAccountsModel {
     var managedID: String?
   }
 
-  private static let cacheKey = "shell.myAccountsCache.v1"
+  private static let cacheKey = UnifiedSettings.myAccountsCacheKey
 
   private func saveCache() {
     let cached = rows.map { row in
@@ -389,14 +362,11 @@ final class MyAccountsModel {
         owner: row.authorRoute?.owner,
         managedID: row.managedID)
     }
-    if let data = try? JSONEncoder().encode(cached) {
-      UserDefaults.standard.set(data, forKey: Self.cacheKey)
-    }
+    DefaultsJSONStore.save(cached, key: Self.cacheKey)
   }
 
   private static func cachedRows() -> [ShellAccountRow]? {
-    guard let data = UserDefaults.standard.data(forKey: cacheKey),
-      let cached = try? JSONDecoder().decode([CachedRow].self, from: data),
+    guard let cached = DefaultsJSONStore.load([CachedRow].self, key: cacheKey),
       cached.count == 4
     else { return nil }
     let platforms: [ShellPlatform] = [.weibo, .tieba, .zhihu, .x]
@@ -425,17 +395,13 @@ final class MyAccountsModel {
 }
 
 struct MyPageView: View {
-  /// 兼容旧入口回调（包 D 后账号行走统一用户页/登录宿主，
-  /// 不再经此切换平台 override；保留参数防壳层调用点大改）。
-  let onOpenAccount: (ShellPlatform, Bool) -> Void
-
   private var accountsModel: MyAccountsModel { MyAccountsModel.shared }
   private var accounts: [ShellAccountRow] { accountsModel.rows }
   @State private var settingsQuery = ""
   @State private var authorRoute: UnifiedAuthorRoute?
   @State private var showingFollowingUsers = false
   @State private var showingAddAccount = false
-  @State private var loginPlatform: ShellLoginPlatform?
+  @State private var loginPlatform: UnifiedPlatform?
   @State private var removingAccount: ShellAccountRow?
   @State private var removeError: String?
 
@@ -488,8 +454,8 @@ struct MyPageView: View {
     .confirmationDialog(
       "添加账号", isPresented: $showingAddAccount, titleVisibility: .visible
     ) {
-      ForEach([ShellLoginPlatform.weibo, .tieba, .zhihu, .x]) { platform in
-        Button(platform.label) { loginPlatform = platform }
+      ForEach([UnifiedPlatform.weibo, .tieba, .zhihu, .x]) { platform in
+        Button(platform.rawValue) { loginPlatform = platform }
       }
       Button("取消", role: .cancel) {}
     }
@@ -510,17 +476,9 @@ struct MyPageView: View {
     } message: {
       Text("只清除本机保存的该账号登录状态，不影响平台账号本身；之后可重新添加。")
     }
-    .alert("移除失败", isPresented: Binding(
-      get: { removeError != nil },
-      set: { if !$0 { removeError = nil } }
-    )) {
-      Button("好", role: .cancel) {}
-    } message: {
-      Text(removeError ?? "")
-    }
+    .errorAlert($removeError, title: "移除失败")
     .sheet(item: $loginPlatform, onDismiss: { Task { await reload() } }) { platform in
-      loginHost(platform)
-        .ignoresSafeArea()
+      LoginSheet(platform: platform)
     }
     .task { await accountsModel.loadIfNeeded() }
     .refreshable { await reload() }
@@ -532,27 +490,14 @@ struct MyPageView: View {
       if account.isLoggedIn, let route = account.authorRoute {
         authorRoute = route
       } else {
-        switch account.platform {
-        case .weibo: loginPlatform = .weibo
-        case .tieba: loginPlatform = .tieba
-        case .zhihu: loginPlatform = .zhihu
-        case .x: loginPlatform = .x
-        case .aggregate:
-          onOpenAccount(account.platform, account.isLoggedIn)
-        }
+        loginPlatform = account.platform.unified
       }
     } label: {
       HStack(spacing: 12) {
-        CachedRemoteImage(url: account.avatarURL) { image in
-          image.resizable().scaledToFill()
-        } placeholder: {
-          Image(systemName: account.platform.icon)
-            .frame(width: 40, height: 40)
-            .background(account.platform.tint.opacity(0.14), in: Circle())
-            .foregroundStyle(account.platform.tint)
-        }
-        .frame(width: 40, height: 40)
-        .clipShape(Circle())
+        AvatarView(
+          url: account.avatarURL, size: 40,
+          placeholderIcon: account.platform.icon,
+          placeholderTint: account.platform.tint)
 
         VStack(alignment: .leading, spacing: 2) {
           Text(account.isLoggedIn ? (account.name ?? account.platform.rawValue) : "未登录")
@@ -567,11 +512,9 @@ struct MyPageView: View {
           }
         }
         Spacer()
-        Text(account.platform.rawValue)
-          .font(.caption2.weight(.semibold))
-          .padding(.horizontal, 8).padding(.vertical, 3)
-          .background(account.platform.tint.opacity(0.14), in: Capsule())
-          .foregroundStyle(account.platform.tint)
+        if let unified = account.platform.unified {
+          PlatformBadge(platform: unified)
+        }
         Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
       }
       .contentShape(Rectangle())
@@ -586,25 +529,6 @@ struct MyPageView: View {
         }
         .accessibilityLabel("移除\(account.platform.rawValue)账号登录状态")
       }
-    }
-  }
-
-  /// 各平台现有登录宿主（直达网页登录界面）。
-  @ViewBuilder
-  private func loginHost(_ platform: ShellLoginPlatform) -> some View {
-    switch platform {
-    case .weibo:
-      CachedHostedViewController(
-        make: { WeiboEntry.makeLoginViewController(feed: "weibo") })
-    case .x:
-      CachedHostedViewController(
-        make: { WeiboEntry.makeLoginViewController(feed: "x") })
-    case .zhihu:
-      CachedHostedViewController(
-        make: { ZhihuEntry.makeLoginViewController() })
-    case .tieba:
-      CachedHostedViewController(
-        make: { TiebaEntry.makeLoginViewController() })
     }
   }
 
@@ -647,6 +571,59 @@ struct MyPageView: View {
 // 分区：外观 / 阅读 / 启动与刷新 / 内容过滤 / 屏蔽 /
 // 互动与发布 / 通知与签到 / 账号与数据 / 检测更新 / 关于。
 
+/// 设置快照一份 store（微博/知乎/贴吧三快照 + refresh + 泛型绑定，
+/// 设置页与屏蔽/阅读子页共用，不再各持一份 @State 快照）。
+@MainActor
+@Observable
+final class SettingsStore {
+  var weibo = WeiboEntry.settingsSnapshot()
+  var zhihu = ZhihuEntry.settingsSnapshot()
+  var store.refreshTieba()
+
+  func refresh() {
+    refreshWeibo(); refreshZhihu(); refreshTieba()
+  }
+  func refreshWeibo() { weibo = WeiboEntry.settingsSnapshot() }
+  func refreshZhihu() { zhihu = ZhihuEntry.settingsSnapshot() }
+  func refreshTieba() { store.refreshTieba() }
+
+  func weiboBinding<Value>(
+    _ key: WritableKeyPath<WeiboSettingsSnapshot, Value>,
+    update: @escaping (Value) -> Void
+  ) -> Binding<Value> {
+    Binding(
+      get: { self.weibo[keyPath: key] },
+      set: { value in
+        self.weibo[keyPath: key] = value
+        update(value)
+      })
+  }
+
+  func zhihuBinding<Value>(
+    _ key: WritableKeyPath<ZhihuSettingsSnapshot, Value>,
+    update: @escaping (Value) -> Void
+  ) -> Binding<Value> {
+    Binding(
+      get: { self.zhihu[keyPath: key] },
+      set: { value in
+        self.zhihu[keyPath: key] = value
+        update(value)
+      })
+  }
+
+  func tiebaBinding<Value>(
+    _ key: WritableKeyPath<TiebaSettingsSnapshot, Value>,
+    update: @escaping (Value) -> Void
+  ) -> Binding<Value> {
+    Binding(
+      get: { self.tieba[keyPath: key] },
+      set: { value in
+        self.tieba[keyPath: key] = value
+        update(value)
+      })
+  }
+}
+
 struct UnifiedSettingsView: View {
   let accounts: [ShellAccountRow]
   /// 我的页顶栏搜索设置项的过滤词（包 D）：空 = 全部显示，
@@ -665,21 +642,19 @@ struct UnifiedSettingsView: View {
     }
   }
 
-  @AppStorage("shell.themeMode") private var themeMode = "system"
+  @AppStorage(UnifiedSettings.themeModeKey) private var themeMode = "system"
   @AppStorage(UnifiedSettings.showSensitiveMediaKey)
   private var showSensitiveMedia = false
   @AppStorage(UnifiedSettings.refreshOnLaunchKey)
   private var refreshOnLaunch = false
-  @State private var weibo = WeiboEntry.settingsSnapshot()
-  @State private var zhihu = ZhihuEntry.settingsSnapshot()
-  @State private var tieba = TiebaEntry.settingsSnapshot()
+  @State private var store = SettingsStore()
+  private var weibo: WeiboSettingsSnapshot { store.weibo }
+  private var zhihu: ZhihuSettingsSnapshot { store.zhihu }
+  private var tieba: TiebaSettingsSnapshot { store.tieba }
   @State private var confirmingClearCache = false
   @State private var confirmingTiebaLogout = false
   @State private var tiebaLoggedOut = false
   @State private var tiebaLogoutError: String?
-  @State private var signText = TiebaEntry.signProgressText()
-  @State private var isSigning = TiebaEntry.isSigning
-  @State private var signObserverID: UUID?
 
   private var tiebaLoggedIn: Bool {
     !tiebaLoggedOut
@@ -717,8 +692,8 @@ struct UnifiedSettingsView: View {
           }
           if show("缓存", "图片缓存") {
             Picker(
-              "图片缓存上限（微博 / X）",
-              selection: weiboIntBinding(\.imageCacheLimitMB)
+              "图片缓存上限",
+              selection: imageCacheLimitBinding
             ) {
               ForEach([100, 300, 500, 1024], id: \.self) { mb in
                 Text(mb >= 1024 ? "1 GB" : "\(mb) MB").tag(mb)
@@ -726,7 +701,7 @@ struct UnifiedSettingsView: View {
             }
           }
           if show("缓存", "清除") {
-            Button("清除图片缓存（微博 / X）") { confirmingClearCache = true }
+            Button("清除图片缓存") { confirmingClearCache = true }
               .badge(Text(weibo.imageCacheUsageText))
           }
         } header: {
@@ -739,7 +714,7 @@ struct UnifiedSettingsView: View {
         Section {
           if show("阅读", "字体", "贴吧") {
             NavigationLink {
-              TiebaReadingSettingsView(tieba: $tieba)
+              TiebaReadingSettingsView(store: store)
             } label: {
               Label("贴吧阅读设置（字体/间距/回复排序）", systemImage: "textformat.size")
             }
@@ -747,7 +722,9 @@ struct UnifiedSettingsView: View {
           if show("实况", "自动播放") {
             Toggle(
               "自动播放实况照片（微博 / X）",
-              isOn: weiboBoolBinding(\.autoplayLivePhotos))
+              isOn: store.weiboBinding(\.autoplayLivePhotos) {
+                WeiboEntry.updateSettings(autoplayLivePhotos: $0)
+              })
           }
         } header: {
           Text("阅读")
@@ -770,15 +747,25 @@ struct UnifiedSettingsView: View {
             Toggle("显示被标记为敏感内容的媒体", isOn: $showSensitiveMedia)
           }
           if show("质量过滤", "知乎") {
-            Toggle("知乎质量过滤", isOn: zhihuBoolBinding(\.qualityFilter))
+            Toggle(
+              "知乎质量过滤",
+              isOn: store.zhihuBinding(\.qualityFilter) {
+                ZhihuEntry.updateSettings(qualityFilter: $0)
+              })
           }
           if show("盐选", "付费") {
-            Toggle("屏蔽知乎盐选付费内容", isOn: zhihuBoolBinding(\.blockPaidContent))
+            Toggle(
+              "屏蔽知乎盐选付费内容",
+              isOn: store.zhihuBinding(\.blockPaidContent) {
+                ZhihuEntry.updateSettings(blockPaidContent: $0)
+              })
           }
           if show("占位", "屏蔽") {
             Toggle(
               "显示被屏蔽内容占位（知乎）",
-              isOn: zhihuBoolBinding(\.showFilteredPlaceholder))
+              isOn: store.zhihuBinding(\.showFilteredPlaceholder) {
+                ZhihuEntry.updateSettings(showFilteredPlaceholder: $0)
+              })
           }
         } header: {
           Text("内容过滤")
@@ -789,7 +776,7 @@ struct UnifiedSettingsView: View {
       if show("屏蔽", "过滤词", "关键词", "用户", "吧") {
         Section {
           NavigationLink {
-            BlocklistHubView(weibo: $weibo, zhihu: $zhihu, tieba: $tieba)
+            BlocklistHubView(store: store)
           } label: {
             HStack {
               Text("屏蔽管理（词 / 用户 / 吧）")
@@ -806,17 +793,17 @@ struct UnifiedSettingsView: View {
       if show("发帖", "回帖", "点赞", "互动", "发布") {
         Section {
           if show("发帖") {
-            Toggle("允许发帖（贴吧）", isOn: tiebaBoolBinding(\.newThreadsEnabled) {
+            Toggle("允许发帖（贴吧）", isOn: store.tiebaBinding(\.newThreadsEnabled) {
               TiebaEntry.updateSettings(newThreadsEnabled: $0)
             })
           }
           if show("回帖") {
-            Toggle("允许回帖（贴吧）", isOn: tiebaBoolBinding(\.repliesEnabled) {
+            Toggle("允许回帖（贴吧）", isOn: store.tiebaBinding(\.repliesEnabled) {
               TiebaEntry.updateSettings(repliesEnabled: $0)
             })
           }
           if show("点赞") {
-            Toggle("允许点赞（贴吧）", isOn: tiebaBoolBinding(\.likesEnabled) {
+            Toggle("允许点赞（贴吧）", isOn: store.tiebaBinding(\.likesEnabled) {
               TiebaEntry.updateSettings(likesEnabled: $0)
             })
           }
@@ -831,22 +818,22 @@ struct UnifiedSettingsView: View {
           if show("签到") {
             Toggle(
               "每日自动签到（贴吧）",
-              isOn: tiebaBoolBinding(\.automaticSignEnabled) {
+              isOn: store.tiebaBinding(\.automaticSignEnabled) {
                 TiebaEntry.updateSettings(automaticSignEnabled: $0)
               })
             Button {
-              TiebaEntry.startSignAll()
-              isSigning = true
-              signText = "正在签到…"
+              ShellTiebaSignState.shared.start()
             } label: {
               HStack {
                 Label("立即签到（贴吧）", systemImage: "hand.tap")
                 Spacer()
-                if isSigning { ProgressView().controlSize(.small) }
+                if ShellTiebaSignState.shared.isSigning {
+                  ProgressView().controlSize(.small)
+                }
               }
             }
-            .disabled(isSigning || !tiebaLoggedIn)
-            if let signText {
+            .disabled(ShellTiebaSignState.shared.isSigning || !tiebaLoggedIn)
+            if let signText = ShellTiebaSignState.shared.text {
               Text(signText).font(.footnote).foregroundStyle(.secondary)
             }
           }
@@ -865,10 +852,17 @@ struct UnifiedSettingsView: View {
               Label("微博 / X 账号管理", systemImage: "person.2")
             }
           }
+          if show("本地收藏", "收藏", "数据") {
+            NavigationLink {
+              LocalCollectionsView()
+            } label: {
+              Label("本地收藏（微博 / X）", systemImage: "star")
+            }
+          }
           if show("本地保存", "贴吧", "数据") {
             NavigationLink {
               TiebaSavedThreadsSettingsView {
-                tieba = TiebaEntry.settingsSnapshot()
+                store.refreshTieba()
               }
             } label: {
               HStack {
@@ -910,11 +904,12 @@ struct UnifiedSettingsView: View {
       Button("清除", role: .destructive) {
         Task {
           await WeiboEntry.clearImageCache()
-          weibo = WeiboEntry.settingsSnapshot()
+          UnifiedImageCache.shared.clear()
+          store.refreshWeibo()
         }
       }
     } message: {
-      Text("已下载的微博 / X 图片会被删除，之后浏览时重新下载。")
+      Text("已下载的图片会被删除（微博 / X 与壳层缓存一并清除），之后浏览时重新下载。")
     }
     .confirmationDialog("退出贴吧登录？", isPresented: $confirmingTiebaLogout, titleVisibility: .visible) {
       Button("退出登录", role: .destructive) {
@@ -931,36 +926,14 @@ struct UnifiedSettingsView: View {
     } message: {
       Text("这会清除本机保存的百度登录状态。")
     }
-    .alert("退出贴吧失败", isPresented: Binding(
-      get: { tiebaLogoutError != nil },
-      set: { if !$0 { tiebaLogoutError = nil } }
-    )) {
-      Button("好", role: .cancel) {}
-    } message: {
-      Text(tiebaLogoutError ?? "")
-    }
+    .errorAlert($tiebaLogoutError, title: "退出贴吧失败")
     .onChange(of: themeMode) { _, mode in
       WeiboEntry.updateSettings(themeMode: mode)
       TiebaEntry.setAppearance(rawValue: mode)
     }
     .onAppear {
-      weibo = WeiboEntry.settingsSnapshot()
-      zhihu = ZhihuEntry.settingsSnapshot()
-      tieba = TiebaEntry.settingsSnapshot()
-      signText = TiebaEntry.signProgressText()
-      isSigning = TiebaEntry.isSigning
-      if signObserverID == nil {
-        signObserverID = TiebaEntry.addSignProgressObserver { text in
-          signText = text
-          isSigning = TiebaEntry.isSigning
-        }
-      }
-    }
-    .onDisappear {
-      if let signObserverID {
-        TiebaEntry.removeSignProgressObserver(signObserverID)
-        self.signObserverID = nil
-      }
+      store.refresh()
+      ShellTiebaSignState.shared.refresh()
     }
   }
 
@@ -980,7 +953,7 @@ struct UnifiedSettingsView: View {
     Binding(
       get: { weibo.textSize },
       set: { level in
-        weibo.textSize = level
+        store.weibo.textSize = level
         WeiboEntry.updateSettings(textSize: level)
         let zhihuSize: Double
         switch level {
@@ -990,10 +963,10 @@ struct UnifiedSettingsView: View {
         case "extraLarge": zhihuSize = 21
         default: zhihuSize = 17
         }
-        zhihu.fontSize = zhihuSize
+        store.zhihu.fontSize = zhihuSize
         ZhihuEntry.updateSettings(fontSize: zhihuSize)
         let tiebaSize = level == "extraSmall" ? "small" : level
-        tieba.readingFontSize = tiebaSize
+        store.tieba.readingFontSize = tiebaSize
         TiebaEntry.updateSettings(readingFontSize: tiebaSize)
       })
   }
@@ -1009,70 +982,39 @@ struct UnifiedSettingsView: View {
       set: { level in
         switch level {
         case "manual":
-          weibo.imageQuality = "dataSaver"
+          store.weibo.imageQuality = "dataSaver"
           WeiboEntry.updateSettings(imageQuality: "dataSaver")
-          tieba.readingMediaLoading = "manual"
+          store.tieba.readingMediaLoading = "manual"
           TiebaEntry.updateSettings(readingMediaLoading: "manual")
         case "dataSaver":
-          weibo.imageQuality = "dataSaver"
+          store.weibo.imageQuality = "dataSaver"
           WeiboEntry.updateSettings(imageQuality: "dataSaver")
-          tieba.readingMediaLoading = "dataSaving"
+          store.tieba.readingMediaLoading = "dataSaving"
           TiebaEntry.updateSettings(readingMediaLoading: "dataSaving")
         case "original":
-          weibo.imageQuality = "original"
+          store.weibo.imageQuality = "original"
           WeiboEntry.updateSettings(imageQuality: "original")
-          tieba.readingMediaLoading = "automatic"
+          store.tieba.readingMediaLoading = "automatic"
           TiebaEntry.updateSettings(readingMediaLoading: "automatic")
         default:
-          weibo.imageQuality = "standard"
+          store.weibo.imageQuality = "standard"
           WeiboEntry.updateSettings(imageQuality: "standard")
-          tieba.readingMediaLoading = "automatic"
+          store.tieba.readingMediaLoading = "automatic"
           TiebaEntry.updateSettings(readingMediaLoading: "automatic")
         }
       })
   }
 
-  // MARK: 单平台绑定（改动即同步模块原 store）
-
-  private func weiboBoolBinding(_ key: WritableKeyPath<WeiboSettingsSnapshot, Bool>) -> Binding<Bool> {
+  /// 图片缓存上限一份口径：同步微博模块 + 壳层缓存 + 存储键。
+  private var imageCacheLimitBinding: Binding<Int> {
     Binding(
-      get: { weibo[keyPath: key] },
+      get: { store.weibo.imageCacheLimitMB },
       set: { value in
-        weibo[keyPath: key] = value
-        WeiboEntry.updateSettings(autoplayLivePhotos: value)
-      })
-  }
-
-  private func weiboIntBinding(_ key: WritableKeyPath<WeiboSettingsSnapshot, Int>) -> Binding<Int> {
-    Binding(
-      get: { weibo[keyPath: key] },
-      set: { value in
-        weibo[keyPath: key] = value
+        store.weibo.imageCacheLimitMB = value
         WeiboEntry.updateSettings(imageCacheLimitMB: value)
-      })
-  }
-
-  private func zhihuBoolBinding(_ key: WritableKeyPath<ZhihuSettingsSnapshot, Bool>) -> Binding<Bool> {
-    Binding(
-      get: { zhihu[keyPath: key] },
-      set: { value in
-        zhihu[keyPath: key] = value
-        ZhihuEntry.updateSettings(
-          qualityFilter: key == \.qualityFilter ? value : nil,
-          blockPaidContent: key == \.blockPaidContent ? value : nil,
-          showFilteredPlaceholder: key == \.showFilteredPlaceholder ? value : nil)
-      })
-  }
-
-  private func tiebaBoolBinding(
-    _ key: WritableKeyPath<TiebaSettingsSnapshot, Bool>,
-    update: @escaping (Bool) -> Void
-  ) -> Binding<Bool> {
-    Binding(
-      get: { tieba[keyPath: key] },
-      set: { value in
-        tieba[keyPath: key] = value
-        update(value)
+        UserDefaults.standard.set(
+          value, forKey: UnifiedSettings.imageCacheLimitMBKey)
+        UnifiedImageCache.shared.applyLimit(megabytes: value)
       })
   }
 }
@@ -1080,9 +1022,10 @@ struct UnifiedSettingsView: View {
 // MARK: - 统一设置子页：屏蔽管理（词/用户/吧合并入口）
 
 struct BlocklistHubView: View {
-  @Binding var weibo: WeiboSettingsSnapshot
-  @Binding var zhihu: ZhihuSettingsSnapshot
-  @Binding var tieba: TiebaSettingsSnapshot
+  let store: SettingsStore
+  private var weibo: WeiboSettingsSnapshot { store.weibo }
+  private var zhihu: ZhihuSettingsSnapshot { store.zhihu }
+  private var tieba: TiebaSettingsSnapshot { store.tieba }
 
   var body: some View {
     List {
@@ -1096,7 +1039,7 @@ struct BlocklistHubView: View {
             keywords: weibo.filterKeywords
           ) { updated in
             WeiboEntry.updateSettings(filterKeywords: updated)
-            weibo = WeiboEntry.settingsSnapshot()
+            store.refreshWeibo()
           }
         } label: {
           HStack {
@@ -1111,7 +1054,7 @@ struct BlocklistHubView: View {
 
       Section {
         NavigationLink {
-          ZhihuBlocklistSettingsView(zhihu: $zhihu)
+          ZhihuBlocklistSettingsView(store: store)
         } label: {
           HStack {
             Text("知乎屏蔽词与用户")
@@ -1126,7 +1069,7 @@ struct BlocklistHubView: View {
 
       Section {
         NavigationLink {
-          TiebaBlocklistSettingsView(tieba: $tieba)
+          TiebaBlocklistSettingsView(store: store)
         } label: {
           HStack {
             Text("贴吧屏蔽关键词 / 用户 / 吧")
@@ -1140,11 +1083,7 @@ struct BlocklistHubView: View {
     }
     .navigationTitle("屏蔽管理")
     .navigationBarTitleDisplayMode(.inline)
-    .onAppear {
-      weibo = WeiboEntry.settingsSnapshot()
-      zhihu = ZhihuEntry.settingsSnapshot()
-      tieba = TiebaEntry.settingsSnapshot()
-    }
+    .onAppear { store.refresh() }
   }
 }
 
@@ -1216,6 +1155,13 @@ struct BlocklistSectionView<Item: Identifiable>: View {
   private func add() {
     let value = trimmedInput
     guard !value.isEmpty, !isFull, let onAdd else { return }
+    // 去重一份语义（不区分大小写，三平台编辑器共用）。
+    guard !items.contains(where: {
+      label($0).lowercased() == value.lowercased()
+    }) else {
+      input = ""
+      return
+    }
     onAdd(value)
     input = ""
   }
@@ -1225,6 +1171,19 @@ struct BlocklistSectionView<Item: Identifiable>: View {
 struct BlocklistWord: Identifiable {
   let word: String
   var id: String { word }
+}
+
+/// 屏蔽编辑器容器一份（List/标题/EditButton，三平台共用）。
+struct BlocklistEditorView<Content: View>: View {
+  let title: String
+  @ViewBuilder var content: () -> Content
+
+  var body: some View {
+    List { content() }
+      .navigationTitle(title)
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar { EditButton() }
+  }
 }
 
 struct KeywordListEditorView: View {
@@ -1251,7 +1210,7 @@ struct KeywordListEditorView: View {
   }
 
   var body: some View {
-    List {
+    BlocklistEditorView(title: title) {
       BlocklistSectionView(
         header: nil, prompt: prompt, emptyText: emptyText,
         items: keywords.map(BlocklistWord.init),
@@ -1269,30 +1228,28 @@ struct KeywordListEditorView: View {
           onChange(keywords)
         })
     }
-    .navigationTitle(title)
-    .navigationBarTitleDisplayMode(.inline)
-    .toolbar { EditButton() }
   }
 }
 
 struct ZhihuBlocklistSettingsView: View {
-  @Binding var zhihu: ZhihuSettingsSnapshot
+  let store: SettingsStore
+  private var zhihu: ZhihuSettingsSnapshot { store.zhihu }
 
   var body: some View {
-    List {
+    BlocklistEditorView(title: "知乎屏蔽设置") {
       BlocklistSectionView(
         header: "屏蔽词", prompt: "添加屏蔽词", emptyText: "暂无屏蔽词",
         items: zhihu.blockedKeywords.map(BlocklistWord.init),
         label: { $0.word },
         onAdd: { value in
           ZhihuEntry.updateSettings(blockedKeywords: zhihu.blockedKeywords + [value])
-          zhihu = ZhihuEntry.settingsSnapshot()
+          store.refreshZhihu()
         },
         onDelete: { offsets in
           var updated = zhihu.blockedKeywords
           updated.remove(atOffsets: offsets)
           ZhihuEntry.updateSettings(blockedKeywords: updated)
-          zhihu = ZhihuEntry.settingsSnapshot()
+          store.refreshZhihu()
         })
       BlocklistSectionView(
         header: "屏蔽用户", prompt: "", emptyText: "长按信息流中的内容可以屏蔽作者",
@@ -1301,17 +1258,15 @@ struct ZhihuBlocklistSettingsView: View {
         onDelete: { offsets in
           let ids = offsets.map { zhihu.blockedUsers[$0].id }
           ZhihuEntry.updateSettings(removeBlockedUserIDs: ids)
-          zhihu = ZhihuEntry.settingsSnapshot()
+          store.refreshZhihu()
         })
     }
-    .navigationTitle("知乎屏蔽设置")
-    .navigationBarTitleDisplayMode(.inline)
-    .toolbar { EditButton() }
   }
 }
 
 struct TiebaBlocklistSettingsView: View {
-  @Binding var tieba: TiebaSettingsSnapshot
+  let store: SettingsStore
+  private var tieba: TiebaSettingsSnapshot { store.tieba }
   @State private var clearKind: String?
 
   private let kinds: [(kind: String, header: String, prompt: String, empty: String)] = [
@@ -1321,7 +1276,7 @@ struct TiebaBlocklistSettingsView: View {
   ]
 
   var body: some View {
-    List {
+    BlocklistEditorView(title: "贴吧屏蔽设置") {
       ForEach(kinds, id: \.kind) { section in
         let entries = tieba.blocklist.filter { $0.kind == section.kind }
         BlocklistSectionView(
@@ -1333,18 +1288,15 @@ struct TiebaBlocklistSettingsView: View {
           },
           onAdd: { value in
             TiebaEntry.addBlocklistEntry(kind: section.kind, value: value)
-            tieba = TiebaEntry.settingsSnapshot()
+            store.refreshTieba()
           },
           onDelete: { offsets in
             TiebaEntry.removeBlocklistEntries(ids: offsets.map { entries[$0].id })
-            tieba = TiebaEntry.settingsSnapshot()
+            store.refreshTieba()
           },
           onClear: { clearKind = section.kind })
       }
     }
-    .navigationTitle("贴吧屏蔽设置")
-    .navigationBarTitleDisplayMode(.inline)
-    .toolbar { EditButton() }
     .confirmationDialog(
       "清空\(header(for: clearKind))屏蔽？",
       isPresented: Binding(
@@ -1355,7 +1307,7 @@ struct TiebaBlocklistSettingsView: View {
       Button("清空", role: .destructive) {
         if let clearKind {
           TiebaEntry.clearBlocklist(kind: clearKind)
-          tieba = TiebaEntry.settingsSnapshot()
+          store.refreshTieba()
         }
         clearKind = nil
       }
@@ -1373,7 +1325,8 @@ struct TiebaBlocklistSettingsView: View {
 // MARK: - 统一设置子页：贴吧阅读设置
 
 struct TiebaReadingSettingsView: View {
-  @Binding var tieba: TiebaSettingsSnapshot
+  let store: SettingsStore
+  private var tieba: TiebaSettingsSnapshot { store.tieba }
   @State private var showsFontImporter = false
   @State private var isImportingFont = false
   @State private var pendingFontDeletion: TiebaImportedFontSummary?
@@ -1427,16 +1380,6 @@ struct TiebaReadingSettingsView: View {
       }
 
       Section {
-        Picker("字号", selection: stringBinding(\.readingFontSize) {
-          TiebaEntry.updateSettings(readingFontSize: $0)
-        }) {
-          Text("小").tag("small")
-          Text("标准").tag("standard")
-          Text("大").tag("large")
-          Text("特大").tag("extraLarge")
-        }
-        .pickerStyle(.segmented)
-
         Picker("正文间距", selection: stringBinding(\.readingLineSpacing) {
           TiebaEntry.updateSettings(readingLineSpacing: $0)
         }) {
@@ -1466,44 +1409,16 @@ struct TiebaReadingSettingsView: View {
       }
 
       Section {
-        Picker("媒体加载", selection: stringBinding(\.readingMediaLoading) {
-          TiebaEntry.updateSettings(readingMediaLoading: $0)
-        }) {
-          VStack(alignment: .leading, spacing: 2) {
-            Text("自动加载")
-            Text("自动加载媒体，失败时尝试备用地址")
-              .font(.footnote).foregroundStyle(.secondary)
-          }
-          .tag("automatic")
-          VStack(alignment: .leading, spacing: 2) {
-            Text("节省流量")
-            Text("自动加载预览，不额外请求备用原图")
-              .font(.footnote).foregroundStyle(.secondary)
-          }
-          .tag("dataSaving")
-          VStack(alignment: .leading, spacing: 2) {
-            Text("手动加载")
-            Text("仅在点击后加载媒体")
-              .font(.footnote).foregroundStyle(.secondary)
-          }
-          .tag("manual")
-        }
-        .pickerStyle(.inline)
-      } header: {
-        Text("图片与视频")
-      }
-
-      Section {
         Button("恢复默认设置", role: .destructive) {
           TiebaEntry.resetReadingPreferences()
-          tieba = TiebaEntry.settingsSnapshot()
+          store.refreshTieba()
         }
         .disabled(isDefaultReading)
       }
     }
     .navigationTitle("贴吧阅读设置")
     .navigationBarTitleDisplayMode(.inline)
-    .onAppear { tieba = TiebaEntry.settingsSnapshot() }
+    .onAppear { store.refreshTieba() }
     .fileImporter(
       isPresented: $showsFontImporter,
       allowedContentTypes: [UTType(filenameExtension: "ttf"), UTType(filenameExtension: "otf")]
@@ -1524,7 +1439,7 @@ struct TiebaReadingSettingsView: View {
           do {
             try TiebaEntry.removeImportedReaderFont(
               postScriptName: pendingFontDeletion.postScriptName)
-            tieba = TiebaEntry.settingsSnapshot()
+            store.refreshTieba()
           } catch {
             fontError = error.localizedDescription
           }
@@ -1535,14 +1450,7 @@ struct TiebaReadingSettingsView: View {
     } message: {
       Text("删除后使用这个字体的阅读设置会恢复为系统默认。")
     }
-    .alert("字体操作失败", isPresented: Binding(
-      get: { fontError != nil },
-      set: { if !$0 { fontError = nil } }
-    )) {
-      Button("好", role: .cancel) {}
-    } message: {
-      Text(fontError ?? "")
-    }
+    .errorAlert($fontError, title: "字体操作失败")
   }
 
   private var isDefaultReading: Bool {
@@ -1572,21 +1480,13 @@ struct TiebaReadingSettingsView: View {
     _ key: WritableKeyPath<TiebaSettingsSnapshot, String>,
     update: @escaping (String) -> Void
   ) -> Binding<String> {
-    Binding(
-      get: { tieba[keyPath: key] },
-      set: { value in
-        tieba[keyPath: key] = value
-        update(value)
-      })
+    store.tiebaBinding(key, update: update)
   }
 
   private var replySortBinding: Binding<Int> {
-    Binding(
-      get: { tieba.readingReplySort },
-      set: { value in
-        tieba.readingReplySort = value
-        TiebaEntry.updateSettings(readingReplySort: value)
-      })
+    store.tiebaBinding(\.readingReplySort) {
+      TiebaEntry.updateSettings(readingReplySort: $0)
+    }
   }
 
   private func handleFontImport(_ result: Result<[URL], Error>) {
@@ -1596,7 +1496,7 @@ struct TiebaReadingSettingsView: View {
       Task {
         do {
           try await TiebaEntry.importReaderFont(from: url)
-          tieba = TiebaEntry.settingsSnapshot()
+          store.refreshTieba()
         } catch {
           fontError = error.localizedDescription
         }
@@ -1686,14 +1586,7 @@ struct TiebaSavedThreadsSettingsView: View {
     } message: {
       Text("帖子快照和离线媒体都会从这台设备删除。")
     }
-    .alert("操作失败", isPresented: Binding(
-      get: { errorMessage != nil },
-      set: { if !$0 { errorMessage = nil } }
-    )) {
-      Button("好", role: .cancel) {}
-    } message: {
-      Text(errorMessage ?? "")
-    }
+    .errorAlert($errorMessage)
   }
 
 
@@ -1726,8 +1619,7 @@ struct WeiboAccountsSettingsView: View {
   @State private var accounts = WeiboEntry.managedAccounts()
   @State private var removing: WeiboManagedAccount?
   @State private var errorMessage: String?
-  @State private var loginFeed: String?
-  @State private var showingLogin = false
+  @State private var loginPlatform: UnifiedPlatform?
 
   var body: some View {
     List {
@@ -1761,13 +1653,10 @@ struct WeiboAccountsSettingsView: View {
     .navigationTitle("微博 / X 账号管理")
     .navigationBarTitleDisplayMode(.inline)
     .onAppear { accounts = WeiboEntry.managedAccounts() }
-    .sheet(isPresented: $showingLogin, onDismiss: {
+    .sheet(item: $loginPlatform, onDismiss: {
       accounts = WeiboEntry.managedAccounts()
-    }) {
-      CachedHostedViewController(make: {
-        WeiboEntry.makeLoginViewController(feed: loginFeed ?? "weibo")
-      })
-      .ignoresSafeArea()
+    }) { platform in
+      LoginSheet(platform: platform)
     }
     .confirmationDialog(
       "移除账号",
@@ -1792,14 +1681,7 @@ struct WeiboAccountsSettingsView: View {
     } message: { account in
       Text("移除 \(account.platformLabel) · \(account.name)？其他账号保持登录。")
     }
-    .alert("操作失败", isPresented: Binding(
-      get: { errorMessage != nil },
-      set: { if !$0 { errorMessage = nil } }
-    )) {
-      Button("好", role: .cancel) {}
-    } message: {
-      Text(errorMessage ?? "")
-    }
+    .errorAlert($errorMessage)
   }
 
   private func statusText(_ account: WeiboManagedAccount) -> String {
@@ -1809,22 +1691,70 @@ struct WeiboAccountsSettingsView: View {
   }
 
   private func login(_ platform: String) {
-    loginFeed = platform
-    showingLogin = true
+    loginPlatform = platform == "x" ? .x : .weibo
+  }
+}
+
+// MARK: - 本地收藏夹列表（微博 / X 无收藏真接口）
+
+struct LocalCollectionsView: View {
+  @State private var posts = LocalCollectionStore.all()
+  @State private var selectedPost: UnifiedPost?
+
+  var body: some View {
+    List {
+      if posts.isEmpty {
+        ContentUnavailableView(
+          "暂无本地收藏", systemImage: "star",
+          description: Text("在微博 / X 详情点收藏后，会保存在本机这里。"))
+      }
+      ForEach(posts) { post in
+        UnifiedPostCard(post: post) {
+          selectedPost = post.freshPushCopy()
+        }
+        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+        .listRowSeparator(.hidden)
+        .swipeActions(edge: .trailing) {
+          Button(role: .destructive) {
+            _ = LocalCollectionStore.toggle(post)
+            posts = LocalCollectionStore.all()
+          } label: {
+            Image(systemName: "trash")
+          }
+          .accessibilityLabel("取消收藏")
+        }
+      }
+    }
+    .listStyle(.plain)
+    .navigationTitle("本地收藏")
+    .navigationBarTitleDisplayMode(.inline)
+    .navigationDestination(item: $selectedPost) { post in
+      UnifiedDetailDestination(
+        post: post,
+        onOpenRelated: { selectedPost = $0.freshPushCopy() },
+        onClose: { selectedPost = nil })
+    }
+    .onAppear { posts = LocalCollectionStore.all() }
   }
 }
 
 // MARK: - 统一设置子页：模块关于文本（隐私 / 条款 / 许可）
 
+/// 关于文本一份（隐私/条款/许可证共用段落渲染）。
 struct ModuleAboutTextView: View {
   let title: String
   let text: String?
   let onlineURL: URL?
   var monospaced = false
+  var intro: String? = nil
+  var onlineTitle = "查看在线版本"
 
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 14) {
+        if let intro {
+          Text(intro).font(.footnote).foregroundStyle(.secondary)
+        }
         if let text {
           ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, paragraph in
             if paragraph.hasPrefix("# ") {
@@ -1841,7 +1771,7 @@ struct ModuleAboutTextView: View {
           Text("暂时无法读取随包文本。").foregroundStyle(.secondary)
         }
         if let onlineURL {
-          Link("查看在线版本", destination: onlineURL)
+          Link(onlineTitle, destination: onlineURL)
         }
       }
       .frame(maxWidth: 640, alignment: .leading)

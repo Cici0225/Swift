@@ -253,6 +253,19 @@ struct XUnifiedAdapter: UnifiedPlatformAdapter {
 /// 时间混排（微博热门每页 10 条、贴吧逐吧一批 5 吧，量级相近，
 /// 不另加权）。
 enum UnifiedAdapters {
+  /// 平台 -> 适配器一份工厂（搜索/关注用户/热榜/话题共用，
+  /// 不再各处 switch 分发）。
+  static func adapter(for platform: UnifiedPlatform)
+    -> any UnifiedPlatformAdapter
+  {
+    switch platform {
+    case .weibo: return WeiboUnifiedAdapter()
+    case .tieba: return TiebaUnifiedAdapter()
+    case .zhihu: return ZhihuUnifiedAdapter()
+    case .x: return XUnifiedAdapter()
+    }
+  }
+
   static func aggregate(mode: FeedMode) -> [any UnifiedPlatformAdapter] {
     switch mode {
     case .recommend:
@@ -280,7 +293,17 @@ extension ZhihuUnifiedAdapter {
       nextCursor: page.nextCursor, hasMore: page.hasMore)
   }
 
-  func searchPage(query: String, cursor: String?) async throws
+  func searchPage(query: String, cursor: String?) async throws -> UnifiedPage {
+    let page = try await searchPageWithPeople(query: query, cursor: cursor)
+    return UnifiedPage(
+      items: page.items, nextCursor: page.nextCursor, hasMore: page.hasMore)
+  }
+
+  func searchPeople(query: String) async throws -> [ZhihuPersonSummary] {
+    try await searchPageWithPeople(query: query, cursor: nil).people
+  }
+
+  private func searchPageWithPeople(query: String, cursor: String?) async throws
     -> (items: [UnifiedPost], people: [ZhihuPersonSummary], nextCursor: String?, hasMore: Bool)
   {
     let page = try await ZhihuEntry.searchPage(query: query, cursor: cursor)
@@ -736,6 +759,32 @@ extension XUnifiedAdapter {
   }
 }
 
+// MARK: - 热榜词（适配器协议一份分发）
+
+extension WeiboUnifiedAdapter {
+  func hotWords() async throws -> [String] {
+    try await WeiboEntry.hotSearchWords()
+  }
+}
+
+extension TiebaUnifiedAdapter {
+  func hotWords() async throws -> [String] {
+    try await TiebaEntry.hotThreadTitles()
+  }
+}
+
+extension ZhihuUnifiedAdapter {
+  func hotWords() async throws -> [String] {
+    try await ZhihuEntry.hotSearchWords()
+  }
+}
+
+extension XUnifiedAdapter {
+  func hotWords() async throws -> [String] {
+    try await WeiboEntry.xTrendWords()
+  }
+}
+
 // MARK: - 本地收藏夹（微博 / X 无收藏真接口）
 
 /// 微博模块/API 无 favorites create/destroy、X 无 bookmark 接口
@@ -743,7 +792,7 @@ extension XUnifiedAdapter {
 /// UnifiedPost 快照（Codable），按 platform:rawID 索引。
 /// UI 必须标注「本地收藏」，不冒充平台收藏；知乎/贴吧走真接口不用此店。
 enum LocalCollectionStore {
-  private static let key = "shell.localCollections.v1"
+  private static let key = UnifiedSettings.localCollectionsKey
 
   static func isCollected(_ post: UnifiedPost) -> Bool {
     load()[post.id.key] != nil
@@ -771,17 +820,14 @@ enum LocalCollectionStore {
   }
 
   private static func load() -> [String: UnifiedPost] {
-    guard let data = UserDefaults.standard.data(forKey: key),
-      let decoded = try? JSONDecoder().decode([String: UnifiedPost].self, from: data)
-    else { return [:] }
-    return decoded
+    DefaultsJSONStore.load([String: UnifiedPost].self, key: key) ?? [:]
   }
 
   private static func save(_ all: [String: UnifiedPost]) {
     if all.isEmpty {
-      UserDefaults.standard.removeObject(forKey: key)
-    } else if let data = try? JSONEncoder().encode(all) {
-      UserDefaults.standard.set(data, forKey: key)
+      DefaultsJSONStore.remove(key: key)
+    } else {
+      DefaultsJSONStore.save(all, key: key)
     }
   }
 }

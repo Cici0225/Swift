@@ -113,14 +113,17 @@ struct UnifiedRichTextView: View {
   let rich: RichText
   var onTopic: ((String) -> Void)? = nil
   var onMention: ((String) -> Void)? = nil
+  /// 卡片形态：话题/@恒高亮（无回调时不高亮挂链接、不抢整卡点击）。
+  var highlightAlways = false
 
   init(
     rich: RichText, onTopic: ((String) -> Void)? = nil,
-    onMention: ((String) -> Void)? = nil
+    onMention: ((String) -> Void)? = nil, highlightAlways: Bool = false
   ) {
     self.rich = rich
     self.onTopic = onTopic
     self.onMention = onMention
+    self.highlightAlways = highlightAlways
   }
 
   init(
@@ -142,14 +145,23 @@ struct UnifiedRichTextView: View {
     for segment in rich.segments {
       var piece = AttributedString(segment.text)
       switch segment {
-      case .topic where onTopic != nil:
-        let name = segment.text.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
-        piece.link = Self.link(scheme: "swift-topic", value: name)
-        piece.foregroundColor = .accentColor
-      case .mention where onMention != nil:
-        let name = segment.text.trimmingCharacters(in: CharacterSet(charactersIn: "@"))
-        piece.link = Self.link(scheme: "swift-mention", value: name)
-        piece.foregroundColor = .accentColor
+      case .topic(let text):
+        let name = UnifiedTopicRoute.normalizedName(text)
+        if highlightAlways || onTopic != nil {
+          piece.foregroundColor = .accentColor
+        }
+        if onTopic != nil, !name.isEmpty {
+          piece.link = Self.link(scheme: "swift-topic", value: name)
+        }
+      case .mention(let text):
+        let name = (text.hasPrefix("@") ? String(text.dropFirst()) : text)
+          .trimmingCharacters(in: .whitespacesAndNewlines)
+        if highlightAlways || onMention != nil {
+          piece.foregroundColor = .accentColor
+        }
+        if onMention != nil, !name.isEmpty {
+          piece.link = Self.link(scheme: "swift-mention", value: name)
+        }
       case .link(_, let url):
         if let url {
           piece.link = url
@@ -198,41 +210,45 @@ struct UnifiedRichTextView: View {
 /// 不动外层 NavigationStack(path:[UnifiedPost])，避免 path 与
 /// navigationDestination(item:) 互相打架。详情内再点相关帖替换当前
 /// 详情（返回仍回话题页），话题/作者路由由详情自身继续 push。
-struct UnifiedTopicDestinationView: View {
-  let route: UnifiedTopicRoute
+/// 目的地容器一份：话题/作者页点帖在本层 push 统一详情，
+/// 不动外层 NavigationStack(path:[UnifiedPost])；详情内相关帖
+/// 替换当前详情（返回仍回本页）。
+struct PostPushContainer<Content: View>: View {
   @State private var selectedPost: UnifiedPost?
+  @State private var deduper = PushDeduper()
+  @ViewBuilder var content: (@escaping (UnifiedPost) -> Void) -> Content
 
   var body: some View {
-    UnifiedTopicView(route: route) { post in
-      if selectedPost?.id.key != post.id.key {
-        selectedPost = post.freshPushCopy()
-      }
+    content { post in
+      guard deduper.shouldPush(post) else { return }
+      selectedPost = post.freshPushCopy()
     }
     .navigationDestination(item: $selectedPost) { post in
       UnifiedDetailDestination(
         post: post,
-        onOpenRelated: { if selectedPost?.id.key != $0.id.key { selectedPost = $0.freshPushCopy() } },
+        onOpenRelated: { related in
+          guard deduper.shouldPush(related) else { return }
+          selectedPost = related.freshPushCopy()
+        },
         onClose: { selectedPost = nil })
     }
   }
 }
 
-/// 作者主页容器：同上，点帖在本层 push 统一详情。
+struct UnifiedTopicDestinationView: View {
+  let route: UnifiedTopicRoute
+  var body: some View {
+    PostPushContainer { open in
+      UnifiedTopicView(route: route, onOpenPost: open)
+    }
+  }
+}
+
 struct UnifiedAuthorDestinationView: View {
   let route: UnifiedAuthorRoute
-  @State private var selectedPost: UnifiedPost?
-
   var body: some View {
-    UnifiedAuthorView(route: route) { post in
-      if selectedPost?.id.key != post.id.key {
-        selectedPost = post.freshPushCopy()
-      }
-    }
-    .navigationDestination(item: $selectedPost) { post in
-      UnifiedDetailDestination(
-        post: post,
-        onOpenRelated: { if selectedPost?.id.key != $0.id.key { selectedPost = $0.freshPushCopy() } },
-        onClose: { selectedPost = nil })
+    PostPushContainer { open in
+      UnifiedAuthorView(route: route, onOpenPost: open)
     }
   }
 }
@@ -263,8 +279,30 @@ struct UnifiedAuthorView: View {
   @Environment(\.dismiss) private var dismiss
 
   var body: some View {
-    ScrollView {
-      LazyVStack(alignment: .leading, spacing: 0) {
+    UnifiedPostListView(
+      items: items, isLoading: loading, hasLoaded: loaded,
+      hasMore: hasMore, error: error,
+      topID: "author-top", topPadding: 12, bottomPadding: 84,
+      errorTitle: "加载失败",
+      emptyTitle: "暂无内容", emptyIcon: "person.crop.circle",
+      emptyDescription: "该用户暂无可显示的内容。",
+      onOpen: onOpenPost,
+      onLoadMore: {
+        if hasMore, !loading { Task { await load(reset: false) } }
+      },
+      onRetry: { Task { await load(reset: true) } },
+      refresh: { await load(reset: true) },
+      loadIfNeeded: { await load(reset: true) },
+      onTopic: { name in
+        topicRoute = UnifiedTopicRoute(
+          name: name, scope: route.platform == .x ? .x : .combined)
+      },
+      onMention: { name in
+        mentionRoute = .mention(
+          platform: route.platform, name: name, owner: route.owner)
+      }
+    ) {
+      VStack(alignment: .leading, spacing: 0) {
         header
         if route.platform == .zhihu {
           Picker("内容", selection: $zhihuArticles) {
@@ -273,48 +311,10 @@ struct UnifiedAuthorView: View {
           }
           .pickerStyle(.segmented)
         }
-        if let error {
-          HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle")
-            Text(error).font(.footnote).lineLimit(3)
-            Spacer()
-            Button("重试") { Task { await load(reset: true) } }
-              .font(.footnote.weight(.semibold))
-          }
-          .padding(12)
-          .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
-        }
-        ForEach(items) { item in
-          UnifiedPostCard(
-            post: item, onOpen: { onOpenPost(item) },
-            onTopic: {
-                topicRoute = UnifiedTopicRoute(
-                  name: $0, scope: route.platform == .x ? .x : .combined)
-              },
-              onMention: {
-                mentionRoute = .mention(
-                  platform: route.platform, name: $0, owner: route.owner)
-              })
-            .onAppear {
-              if item.id.key == items.last?.id.key, hasMore, !loading {
-                Task { await load(reset: false) }
-              }
-            }
-        }
-        if loading {
-          ProgressView().frame(maxWidth: .infinity).padding(.vertical, 16)
-        } else if loaded, items.isEmpty, error == nil {
-          ContentUnavailableView("暂无内容", systemImage: "person.crop.circle")
-            .padding(.top, 24)
-        } else if loaded, !hasMore, !items.isEmpty {
-          Text("没有更多了").font(.footnote).foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity).padding(.vertical, 8)
-        }
       }
-      .padding(.horizontal, 16)
-      .padding(.vertical, 12)
+    } errorAccessory: {
+      EmptyView()
     }
-    .background(Color(.systemBackground))
     .navigationTitle(displayName)
     .navigationBarTitleDisplayMode(.inline)
     .toolbar(.hidden, for: .tabBar)
@@ -324,8 +324,6 @@ struct UnifiedAuthorView: View {
     .navigationDestination(item: $mentionRoute) { route in
       UnifiedAuthorDestinationView(route: route)
     }
-    .refreshable { await load(reset: true) }
-    .task { await load(reset: true) }
     .confirmationDialog(
       unfollowTitle, isPresented: $confirmingUnfollow, titleVisibility: .visible
     ) {
@@ -336,14 +334,7 @@ struct UnifiedAuthorView: View {
     } message: {
       Text("取消后将不再看到对方的新内容（聚合关注流同步变化）。")
     }
-    .alert("操作失败", isPresented: Binding(
-      get: { followError != nil },
-      set: { if !$0 { followError = nil } }
-    )) {
-      Button("好", role: .cancel) {}
-    } message: {
-      Text(followError ?? "")
-    }
+    .errorAlert($followError)
     .onChange(of: zhihuArticles) { _, _ in
       Task { await load(reset: true) }
     }
@@ -376,16 +367,8 @@ struct UnifiedAuthorView: View {
       .clipped()
 
       HStack(alignment: .top, spacing: 12) {
-        CachedRemoteImage(url: profile?.author.avatarURL ?? route.avatarURL) { image in
-          image.resizable().scaledToFill()
-        } placeholder: {
-          Image(systemName: "person.crop.circle.fill")
-            .resizable().scaledToFit().foregroundStyle(.secondary)
-            .padding(8)
-            .background(Color(.tertiarySystemFill), in: Circle())
-        }
-        .frame(width: 56, height: 56)
-        .clipShape(Circle())
+        AvatarView(
+          url: profile?.author.avatarURL ?? route.avatarURL, size: 56)
         VStack(alignment: .leading, spacing: 3) {
           HStack(spacing: 4) {
             Text(displayName).font(.headline).lineLimit(1)
@@ -402,10 +385,7 @@ struct UnifiedAuthorView: View {
             Text(handle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
           }
           HStack(spacing: 6) {
-            Text(route.platform.rawValue)
-              .font(.caption2.weight(.semibold))
-              .padding(.horizontal, 8).padding(.vertical, 3)
-              .background(route.platform.tint.opacity(0.14), in: Capsule())
+            PlatformBadge(platform: route.platform)
               .foregroundStyle(route.platform.tint)
             if profile?.followsMe == true, profile?.isFollowing != true {
               Text("关注了你").font(.caption2).foregroundStyle(.secondary)
@@ -598,10 +578,10 @@ struct UnifiedAuthorView: View {
 
   private func append(_ page: UnifiedPage, reset: Bool) {
     if reset {
-      items = page.items
+      items = page.items.unifiedFiltered
     } else {
       var seen = Set(items.map(\.id.key))
-      items += page.items.filter { seen.insert($0.id.key).inserted }
+      items += page.items.unifiedFiltered.filter { seen.insert($0.id.key).inserted }
     }
     cursor = page.nextCursor
     hasMore = page.hasMore
@@ -630,8 +610,8 @@ struct UnifiedAuthorView: View {
     } else if let name = route.screenName, !name.isEmpty {
       // 正文 @只有名字：经知乎搜索 people 精确同名解析；
       // 无精确同名不猜，报错如实呈现。
-      let page = try await adapter.searchPage(query: name, cursor: nil)
-      guard let match = page.people.first(where: { $0.name == name }),
+      let people = try await adapter.searchPeople(query: name)
+      guard let match = people.first(where: { $0.name == name }),
         let profileKey = match.profileKey, !profileKey.isEmpty
       else {
         throw UnifiedAuthorError.message("知乎搜索未找到名为「\(name)」的用户主页")

@@ -158,11 +158,8 @@ struct FollowingUsersView: View {
             .font(.caption).foregroundStyle(.secondary)
         }
       case .failed(let message):
-        VStack(alignment: .leading, spacing: 6) {
-          Label(message, systemImage: "exclamationmark.triangle")
-            .font(.subheadline).foregroundStyle(.secondary)
-          Button("重试") { Task { await load(platform, reset: true) } }
-            .font(.subheadline.weight(.semibold))
+        InlineErrorBar(message: message) {
+          Task { await load(platform, reset: true) }
         }
       case .loaded:
         loadedContent(platform, state: state)
@@ -199,22 +196,14 @@ struct FollowingUsersView: View {
       }
     }
     if let inlineError = state.inlineError {
-      HStack(spacing: 8) {
-        Image(systemName: "exclamationmark.triangle")
-          .font(.caption).foregroundStyle(.secondary)
-        Text(inlineError).font(.caption).foregroundStyle(.secondary)
-          .lineLimit(2)
-        Spacer()
-        Button("重试") {
-          Task {
-            if state.hasMore, state.cursor != nil {
-              await loadMore(platform)
-            } else {
-              await load(platform, reset: true)
-            }
+      InlineErrorBar(message: inlineError) {
+        Task {
+          if state.hasMore, state.cursor != nil {
+            await loadMore(platform)
+          } else {
+            await load(platform, reset: true)
           }
         }
-        .font(.caption.weight(.semibold))
       }
     } else if state.loadingMore {
       ProgressView().frame(maxWidth: .infinity)
@@ -235,16 +224,7 @@ struct FollowingUsersView: View {
   /// 统一行形态：头像/昵称+认证/副标题（handle 或简介）/平台徽标。
   private func userRow(_ user: UnifiedFollowingUser) -> some View {
     HStack(spacing: 12) {
-      CachedRemoteImage(url: user.avatarURL) { image in
-        image.resizable().scaledToFill()
-      } placeholder: {
-        Image(systemName: "person.crop.circle.fill")
-          .resizable().scaledToFit().foregroundStyle(.secondary)
-          .padding(6)
-          .background(Color(.tertiarySystemFill), in: Circle())
-      }
-      .frame(width: 44, height: 44)
-      .clipShape(Circle())
+      AvatarView(url: user.avatarURL, size: 44)
       VStack(alignment: .leading, spacing: 2) {
         HStack(spacing: 4) {
           Text(user.name).font(.subheadline.weight(.semibold)).lineLimit(1)
@@ -259,11 +239,7 @@ struct FollowingUsersView: View {
         }
       }
       Spacer(minLength: 8)
-      Text(user.platform.rawValue)
-        .font(.caption2.weight(.semibold))
-        .padding(.horizontal, 8).padding(.vertical, 3)
-        .background(user.platform.tint.opacity(0.14), in: Capsule())
-        .foregroundStyle(user.platform.tint)
+      PlatformBadge(platform: user.platform)
       Image(systemName: "chevron.right")
         .font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
     }
@@ -391,16 +367,8 @@ struct FollowingUsersView: View {
   private func fetchPage(
     _ platform: UnifiedPlatform, cursor: String?
   ) async throws -> UnifiedFollowingUsersPage {
-    switch platform {
-    case .weibo:
-      return try await WeiboUnifiedAdapter().followingUsersPage(cursor: cursor)
-    case .tieba:
-      return try await TiebaUnifiedAdapter().followingUsersPage(cursor: cursor)
-    case .zhihu:
-      return try await ZhihuUnifiedAdapter().followingUsersPage(cursor: cursor)
-    case .x:
-      return try await XUnifiedAdapter().followingUsersPage(cursor: cursor)
-    }
+    try await UnifiedAdapters.adapter(for: platform)
+      .followingUsersPage(cursor: cursor)
   }
 
   private func deduped(

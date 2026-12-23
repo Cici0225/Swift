@@ -13,13 +13,26 @@ final class UnifiedImageCache {
   private var inFlight: [URL: Task<UIImage?, Never>] = [:]
 
   private init() {
+    applyLimit(megabytes: UnifiedSettings.imageCacheLimitMB)
+  }
+
+  /// 图片缓存上限一份口径：设置 Picker 同步到壳层内存/磁盘缓存
+  /// （此前只作用微博模块，壳层固定值与设置脱节）。
+  func applyLimit(megabytes: Int) {
+    let mb = max(50, megabytes)
     memory.countLimit = 300
-    memory.totalCostLimit = 128 * 1024 * 1024
-    if URLCache.shared.memoryCapacity < 32 * 1024 * 1024 {
+    memory.totalCostLimit = min(128, mb) * 1024 * 1024
+    if URLCache.shared.diskCapacity != mb * 1024 * 1024 {
       URLCache.shared = URLCache(
         memoryCapacity: 32 * 1024 * 1024,
-        diskCapacity: 300 * 1024 * 1024)
+        diskCapacity: mb * 1024 * 1024)
     }
+  }
+
+  func clear() {
+    memory.removeAllObjects()
+    inFlight.removeAll()
+    URLCache.shared.removeAllCachedResponses()
   }
 
   func cached(_ url: URL) -> UIImage? {
@@ -51,12 +64,6 @@ final class UnifiedImageCache {
     return image
   }
 
-  /// 预加载（设置项后续接入）：批量暖缓存，不阻塞 UI。
-  func prefetch(_ urls: [URL]) {
-    for url in urls where cached(url) == nil {
-      Task { _ = await load(url) }
-    }
-  }
 }
 
 /// 与 AsyncImage 同形态的统一缓存图：content 拿 SwiftUI Image，
