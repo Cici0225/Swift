@@ -36,11 +36,19 @@ struct PicInfo: Sendable, Hashable, Identifiable {
     /// The smallest rendition whose shorter side covers [pixels], or the largest
     /// available. A rendition of unknown size is taken to cover it.
     func variant(for pixels: Double) -> PicVariant {
-        for v in variants {
-            let shorter = min(v.width, v.height)
-            if Double(shorter) >= pixels || shorter == 0 { return v }
+        // 无尺寸图（评论图）旧逻辑把 thumbnail 当覆盖尺寸直接选，
+        // thumbnail 档常 403/不存在致评论图恒灰块（2026-12-23）。
+        // 全无尺寸时选 large 档（listVariants 第 3 档），
+        // 有尺寸时只在有尺寸档里选。
+        let known = variants.filter { $0.width > 0 && $0.height > 0 }
+        if known.isEmpty {
+            return variants[min(2, variants.count - 1)]
         }
-        return variants.last!
+        for v in known {
+            let shorter = min(v.width, v.height)
+            if Double(shorter) >= pixels { return v }
+        }
+        return known.last!
     }
 
     /// What the image viewer shows: the largest list rendition (up to about

@@ -60,11 +60,25 @@ final class UnifiedImageCache {
     let task = Task<UIImage?, Never> {
       var request = URLRequest(url: url)
       request.cachePolicy = .returnCacheDataElseLoad
+      // 防盗链：微博图床无 Referer/浏览器 UA 回 403（模块
+      // ImageLoader 同口径）；X 图床同理。
       if let host = url.host, host.contains("sinaimg") || host.contains("weibo") {
         request.setValue("https://weibo.com/", forHTTPHeaderField: "Referer")
+      } else if let host = url.host, host.hasSuffix("twimg.com") {
+        request.setValue("https://x.com/", forHTTPHeaderField: "Referer")
       }
-      guard let (data, _) = try? await URLSession.shared.data(for: request)
-      else { return nil }
+      request.setValue(
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+          + "(KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36",
+        forHTTPHeaderField: "User-Agent")
+      guard let (data, response) = try? await URLSession.shared.data(for: request),
+        (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true
+      else {
+        // 失败响应可能已被 URLCache 缓存（403 灰块恒不加载），
+        // 清掉该 URL 缓存，下次重试走网络。
+        URLCache.shared.removeCachedResponse(for: request)
+        return nil
+      }
       // 降采样后台解码（2026-12-23 横滑掉帧）：原图全尺寸在
       // 主线程解码+上屏缩放是滑动卡顿源；缩到屏宽级 1200px。
       return await Task.detached(priority: .userInitiated) {
