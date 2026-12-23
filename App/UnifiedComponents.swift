@@ -465,6 +465,96 @@ struct UnifiedMediaSection: View {
   }
 }
 
+/// 详情顶部大图轮播（2026-12-23 用户补充）：先展示第一张
+/// 大图满宽，后面的图片左右滑动切换（系统 TabView 分页 +
+/// 页码点）；点图进大图查看器，视频点按播放。敏感/手动
+/// 加载门控与媒体区同口径。
+struct UnifiedHeroCarousel: View {
+  let media: [UnifiedMedia]
+  var onPlayVideo: ((URL) -> Void)? = nil
+  @AppStorage(UnifiedSettings.showSensitiveMediaKey)
+  private var showSensitiveMedia = false
+  @AppStorage(UnifiedSettings.readingMediaLoadingKey)
+  private var mediaLoading = "automatic"
+  @State private var revealedSensitive = false
+  @State private var revealedManual = false
+  @State private var viewerRequest: UnifiedImageViewerRequest?
+  @State private var page = 0
+
+  var body: some View {
+    if !media.isEmpty {
+      if media.contains(where: \.isSensitive), !showSensitiveMedia,
+        !revealedSensitive
+      {
+        placeholder(
+          icon: "eye.slash", title: "媒体已隐藏",
+          actionTitle: "显示此条媒体") { revealedSensitive = true }
+      } else if mediaLoading == "manual", !revealedManual {
+        placeholder(
+          icon: "photo.on.rectangle",
+          title: "加载媒体（\(media.count)）",
+          actionTitle: "加载") { revealedManual = true }
+      } else {
+        carousel
+      }
+    }
+  }
+
+  private var carousel: some View {
+    let aspect = min(max(media[0].aspectRatio ?? 4.0 / 3.0, 0.6), 1.8)
+    return TabView(selection: $page) {
+      ForEach(Array(media.enumerated()), id: \.offset) { offset, item in
+        CachedRemoteImage(url: item.displayURL) { image in
+          image.resizable().scaledToFill()
+        } placeholder: {
+          Color(.tertiarySystemFill)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+        .overlay {
+          if item.kind == .video {
+            Image(systemName: "play.circle.fill")
+              .font(.largeTitle).foregroundStyle(.white.opacity(0.92))
+              .shadow(radius: 4)
+          }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+          if item.kind == .video {
+            onPlayVideo?(item.url)
+          } else {
+            let images = media.filter { $0.kind != .video }
+            let start = images.firstIndex(where: { $0.id == item.id }) ?? 0
+            viewerRequest = UnifiedImageViewerRequest(
+              urls: images.map(\.url), index: start)
+          }
+        }
+        .tag(offset)
+      }
+    }
+    .tabViewStyle(.page(indexDisplayMode: media.count > 1 ? .always : .never))
+    .aspectRatio(aspect, contentMode: .fit)
+    .frame(maxWidth: .infinity)
+    .unifiedImageViewer($viewerRequest)
+  }
+
+  private func placeholder(
+    icon: String, title: String, actionTitle: String,
+    action: @escaping () -> Void
+  ) -> some View {
+    VStack(spacing: 8) {
+      Image(systemName: icon).font(.title3)
+      Text(title).font(.subheadline.weight(.semibold))
+      Button(actionTitle, action: action)
+        .font(.footnote.weight(.semibold))
+        .buttonStyle(.glass)
+    }
+    .frame(maxWidth: .infinity)
+    .padding(.vertical, 28)
+    .background(Color.primary.opacity(0.05))
+  }
+}
+
 /// 条件挂点按：enabled=false 时不挂手势，点按穿透到外层
 /// （整卡进详情）。
 private struct MediaTapModifier: ViewModifier {

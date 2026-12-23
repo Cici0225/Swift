@@ -179,9 +179,7 @@ struct UnifiedZhihuDetailView: View {
         // 置顶满宽，正文在图下；知乎长文同此布局，不再图文
         // 混排/图片堆文末。bodyBlocks 只取文本段（图已置顶，
         // 不重复渲染）。
-        UnifiedMediaSection(media: detail.media, layout: .stack, maxCount: 99) {
-          playingVideo = $0
-        }
+        UnifiedHeroCarousel(media: detail.media) { playingVideo = $0 }
         .padding(.horizontal, -16)
         .padding(.top, -12)
         if let title = detail.title, !title.isEmpty {
