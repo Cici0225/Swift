@@ -6,37 +6,6 @@
 import AVKit
 import SwiftUI
 
-/// 进帖 zoom 转场命名空间（2026-12-23 参考视频大改）：根视图
-/// 注入，信息流卡片媒体区 matchedTransitionSource、详情
-/// navigationTransition(.zoom) 共用，点卡片图放大进详情、
-/// 返回缩回原图（系统原生转场，不手搓动画）。
-private struct HeroNamespaceKey: EnvironmentKey {
-  static let defaultValue: Namespace.ID? = nil
-}
-
-extension EnvironmentValues {
-  var heroNamespace: Namespace.ID? {
-    get { self[HeroNamespaceKey.self] }
-    set { self[HeroNamespaceKey.self] = newValue }
-  }
-}
-
-/// 详情 zoom 转场一份：有图帖从卡片图放大进入，无图/无
-/// 命名空间走系统默认 push。
-struct DetailZoomTransition: ViewModifier {
-  let post: UnifiedPost
-  @Environment(\.heroNamespace) private var namespace
-
-  func body(content: Content) -> some View {
-    if let namespace, !post.media.isEmpty {
-      content.navigationTransition(
-        .zoom(sourceID: post.id.key, in: namespace))
-    } else {
-      content
-    }
-  }
-}
-
 /// 详情计数条数据项（赞/踩/转发/回答数等，动作在平台闭包）。
 struct DetailCountItem: Identifiable {
   let id: String

@@ -69,7 +69,6 @@ struct UnifiedDetailDestination: View {
         UnifiedXDetailView(post: post, onClose: onClose, onOpenRelated: onOpenRelated)
       }
     }
-    .modifier(DetailZoomTransition(post: post))
     .onAppear { BrowsingHistoryStore.record(post) }
     .hidesShellChrome()
     // per-push identity：同一帖子再打开也是全新目的地视图，
