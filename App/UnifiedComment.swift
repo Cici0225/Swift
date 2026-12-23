@@ -405,7 +405,7 @@ private struct UnifiedCommentThreadSheet: View {
         LazyVStack(alignment: .leading, spacing: 12) {
           UnifiedCommentRow(
             comment: parent, isChild: false, isLoggedIn: isLoggedIn,
-            onLike: onLike, onReply: { closeThen { onReply($0) } },
+            onLike: onLike, onReply: { c in closeThen { onReply(c) } },
             onExpand: { _ in },
             onAuthor: onAuthor.map { cb in { c in closeThen { cb(c) } } },
             onTopic: onTopic.map { cb in { t in closeThen { cb(t) } } },
@@ -422,7 +422,7 @@ private struct UnifiedCommentThreadSheet: View {
                 toggleLocalLike(target)
                 onLike(target)
               },
-              onReply: { closeThen { onReply($0) } },
+              onReply: { c in closeThen { onReply(c) } },
               onExpand: { _ in },
               onAuthor: onAuthor.map { cb in { c in closeThen { cb(c) } } },
               onTopic: onTopic.map { cb in { t in closeThen { cb(t) } } },
