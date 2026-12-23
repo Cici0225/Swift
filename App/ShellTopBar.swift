@@ -179,40 +179,37 @@ struct ShellTopBarCircleIcon: View {
   }
 }
 
-/// 顶栏中段搜索栏形态（关注页内搜索入口 / 我的搜索设置项 /
-/// 搜索页搜索框 / 关注用户搜索共用一份）：平时扁平灰底，
-/// 点击聚焦后弹出（微放大 + 阴影）变液态玻璃高光，右侧
-/// 滑出独立圆形 × 关闭搜索（清空 + 收键盘），与参考视频
-/// （2026-12-23 用户定：只要动效不改布局）同口径。所有
-/// 搜索框共用本组件，动效只此一份；系统 .searchable
-/// （本地保存帖子等）由系统自带同类 morph，不另做。
+/// 顶栏搜索框统一形态（2026-12-23 参考视频重做，液态玻璃
+/// 原生控件实现、不手搓模拟）：平时扁平灰胶囊+占位词，
+/// 点击聚焦原生玻璃 morph 展开、右侧独立圆形 × 关闭
+/// （清空+收键盘）。玻璃用系统 glassEffect/GlassEffectContainer
+/// + glassEffectID 同容器形变，不叠渐变/描边/阴影/缩放模拟。
+/// 搜索页/搜设置项/我的/关注页内搜索/关注用户搜索共用一份。
 struct ShellTopBarSearchField: View {
   let placeholder: String
   @Binding var text: String
   var focused: FocusState<Bool>.Binding? = nil
   var onSubmit: (() -> Void)? = nil
 
-  /// 无外部焦点绑定时自管焦点（我的/关注用户）；有外部
-  /// 绑定时（搜索页/关注弹框）认外部，两路任一聚焦即激活。
   @FocusState private var internalFocused: Bool
+  @Namespace private var glassNamespace
 
   private var isActive: Bool {
     internalFocused || (focused?.wrappedValue ?? false)
   }
 
-  private static let popAnimation =
-    Animation.spring(response: 0.38, dampingFraction: 0.82)
-
   var body: some View {
-    HStack(spacing: isActive ? 8 : 0) {
-      fieldCapsule
-      if isActive {
-        closeButton
-          .transition(.scale(scale: 0.6).combined(with: .opacity))
+    GlassEffectContainer(spacing: 8) {
+      HStack(spacing: 8) {
+        fieldCapsule
+          .glassEffectID("searchField", in: glassNamespace)
+        if isActive {
+          closeButton
+            .glassEffectID("searchClose", in: glassNamespace)
+        }
       }
     }
-    .animation(Self.popAnimation, value: isActive)
-    .animation(Self.popAnimation, value: text.isEmpty)
+    .animation(.spring(response: 0.38, dampingFraction: 0.82), value: isActive)
   }
 
   private var fieldCapsule: some View {
@@ -235,47 +232,23 @@ struct ShellTopBarSearchField: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("清空")
-        .transition(.scale(scale: 0.6).combined(with: .opacity))
       }
     }
     .padding(.horizontal, 12)
     .frame(maxWidth: .infinity)
     .frame(height: ShellTopBarMetrics.controlHeight)
-    // 扁平 -> 高光玻璃：玻璃层常驻在灰底之下，激活时灰底
-    // 淡到 translucent 露出玻璃，再叠顶部高光渐变与描边；
-    // 全程只动透明度/缩放/阴影，不切换视图身份，焦点不丢。
+    // 未聚焦扁平灰胶囊；聚焦切原生液态玻璃（系统 morph）。
     .background {
-      Capsule()
-        .fill(
-          Color(.secondarySystemBackground)
-            .opacity(isActive ? 0.25 : 1))
+      if !isActive {
+        Capsule().fill(Color(.secondarySystemBackground))
+      }
     }
-    .glassEffect(.regular, in: Capsule())
-    .overlay {
-      Capsule()
-        .fill(
-          LinearGradient(
-            colors: [
-              Color.white.opacity(isActive ? 0.35 : 0),
-              Color.white.opacity(0),
-            ],
-            startPoint: .top, endPoint: .center))
-        .allowsHitTesting(false)
-    }
-    .overlay {
-      Capsule()
-        .strokeBorder(
-          Color.primary.opacity(isActive ? 0.18 : 0), lineWidth: 1)
-        .allowsHitTesting(false)
-    }
-    .scaleEffect(isActive ? 1.02 : 1)
-    .shadow(
-      color: Color.black.opacity(isActive ? 0.18 : 0),
-      radius: isActive ? 12 : 0, y: isActive ? 4 : 0)
+    .glassEffect(
+      isActive ? .regular.interactive() : .identity, in: Capsule())
+    .contentShape(Capsule())
   }
 
-  /// 右侧独立圆形 ×：关闭搜索（清空文本 + 收键盘），
-  /// 搜索页清空即回落地、设置/关注过滤即恢复全量。
+  /// 右侧独立圆形 ×：原生玻璃按钮，关闭搜索（清空+收键盘）。
   private var closeButton: some View {
     Button {
       text = ""
@@ -284,14 +257,12 @@ struct ShellTopBarSearchField: View {
     } label: {
       Image(systemName: "xmark")
         .font(.body.weight(.semibold))
-        .foregroundStyle(.primary)
         .frame(
           width: ShellTopBarMetrics.controlHeight,
           height: ShellTopBarMetrics.controlHeight)
-        .glassEffect(.regular.interactive(), in: Circle())
-        .contentShape(Circle())
     }
-    .buttonStyle(.plain)
+    .buttonStyle(.glass)
+    .buttonBorderShape(.circle)
     .accessibilityLabel("关闭搜索")
   }
 
@@ -308,9 +279,8 @@ struct ShellTopBarSearchField: View {
   }
 }
 
-/// 顶栏假搜索入口（关注页点开弹框过滤）：与搜索栏同外观
-/// 一份；按下时同款弹出 + 高光（弹框内真搜索框再接
-/// 聚焦动效与右侧 ×），搜索行为全程一种动效语言。
+/// 顶栏假搜索入口（关注页点开搜索）：扁平灰胶囊占位词，
+/// 原生玻璃按钮按下 morph，点开后真搜索框同形态接续。
 struct ShellTopBarSearchEntry: View {
   let placeholder: String
   let action: () -> Void
@@ -327,41 +297,9 @@ struct ShellTopBarSearchEntry: View {
       }
       .padding(.horizontal, 12)
       .frame(height: ShellTopBarMetrics.controlHeight)
-      .background(Color(.secondarySystemBackground), in: Capsule())
       .contentShape(Capsule())
     }
-    .buttonStyle(SearchEntryPopStyle())
-  }
-
-  private struct SearchEntryPopStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-      configuration.label
-        .overlay {
-          Capsule()
-            .fill(
-              LinearGradient(
-                colors: [
-                  Color.white.opacity(configuration.isPressed ? 0.35 : 0),
-                  Color.white.opacity(0),
-                ],
-                startPoint: .top, endPoint: .center))
-            .allowsHitTesting(false)
-        }
-        .overlay {
-          Capsule()
-            .strokeBorder(
-              Color.primary.opacity(configuration.isPressed ? 0.18 : 0),
-              lineWidth: 1)
-            .allowsHitTesting(false)
-        }
-        .scaleEffect(configuration.isPressed ? 1.02 : 1)
-        .shadow(
-          color: Color.black.opacity(configuration.isPressed ? 0.18 : 0),
-          radius: configuration.isPressed ? 12 : 0,
-          y: configuration.isPressed ? 4 : 0)
-        .animation(
-          .spring(response: 0.38, dampingFraction: 0.82),
-          value: configuration.isPressed)
-    }
+    .buttonStyle(.glass)
+    .buttonBorderShape(.capsule)
   }
 }

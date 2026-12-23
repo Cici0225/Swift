@@ -627,6 +627,8 @@ struct UnifiedSearchView: View {
   /// 自带可见搜索框文本（不再依赖系统 searchable，键盘弹起时
   /// 搜索框仍固定在顶部可见）。
   @State private var queryText = ""
+  @AppStorage(UnifiedSettings.searchHistoryKey)
+  private var searchHistoryData = Data()
   @FocusState private var searchFocused: Bool
   @State private var showingPlatformFilter = false
   @State private var submitted = ""
@@ -888,6 +890,44 @@ struct UnifiedSearchView: View {
     [.weibo, .tieba, .zhihu].filter { isSelected($0) }
   }
 
+  private var searchHistory: [String] {
+    (try? JSONDecoder().decode([String].self, from: searchHistoryData)) ?? []
+  }
+  private func recordSearchHistory(_ query: String) {
+    var history = searchHistory.filter { $0 != query }
+    history.insert(query, at: 0)
+    searchHistoryData =
+      (try? JSONEncoder().encode(Array(history.prefix(20)))) ?? Data()
+  }
+  /// 历史标签（参考视频：展开搜索页先见历史/热门标签）。
+  @ViewBuilder
+  private var historySection: some View {
+    if !searchHistory.isEmpty {
+      VStack(alignment: .leading, spacing: 10) {
+        HStack {
+          Text("搜索历史").font(.headline)
+          Spacer()
+          Button("清空") { searchHistoryData = Data() }
+            .font(.subheadline).foregroundStyle(.secondary)
+        }
+        LazyVGrid(
+          columns: [GridItem(.adaptive(minimum: 88), spacing: 8)],
+          alignment: .leading, spacing: 8
+        ) {
+          ForEach(searchHistory, id: \.self) { word in
+            Button { submit(word) } label: {
+              Text(word).font(.subheadline).lineLimit(1)
+                .padding(.horizontal, 12).padding(.vertical, 7)
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.glass)
+            .buttonBorderShape(.capsule)
+          }
+        }
+      }
+    }
+  }
+
   private var landing: some View {
     VStack(spacing: 0) {
       if !topicPlatforms.isEmpty {
@@ -902,6 +942,7 @@ struct UnifiedSearchView: View {
       if landingSegment == 0 || topicPlatforms.isEmpty {
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 20) {
+            historySection
             if selectedPlatforms.isEmpty {
               ContentUnavailableView(
                 "未勾选平台", systemImage: "line.3.horizontal.decrease.circle",
@@ -1208,6 +1249,7 @@ struct UnifiedSearchView: View {
     if queryText != query { queryText = query }
     if model.searchQuery != query { model.searchQuery = query }
     searchFocused = false
+    recordSearchHistory(query)
     submitted = query
     results = []
     errors = [:]

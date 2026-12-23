@@ -412,6 +412,7 @@ enum UnifiedSettings {
   /// 存储键一份定义（字符串值不变，改名只改常量名不丢用户数据）。
   static let themeModeKey = "shell.themeMode"
   static let searchIncludeWeiboKey = "shell.searchIncludeWeibo"
+  static let searchHistoryKey = "shell.searchHistory"
   static let searchIncludeTiebaKey = "shell.searchIncludeTieba"
   static let searchIncludeZhihuKey = "shell.searchIncludeZhihu"
   static let myAccountsCacheKey = "shell.myAccountsCache.v1"
