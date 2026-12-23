@@ -577,6 +577,11 @@ final class TiebaRuntime: ObservableObject {
 
     private init() {
         environment = AppEnvironment.live()
+        // 互动与发布开关已从设置删除（2026-12-23）：发帖/回帖/
+        // 点赞恒开，点赞保留且可取消；旧开关关过也不被卡住。
+        environment.contentSubmissionSettingsStore.setNewThreadsEnabled(true)
+        environment.contentSubmissionSettingsStore.setRepliesEnabled(true)
+        environment.contentSubmissionSettingsStore.setLikesEnabled(true)
         appearanceStore = AppAppearanceStore.live()
         readingPreferencesStore = ReadingPreferencesStore.live()
         readerFontStore = ReaderFontStore.shared

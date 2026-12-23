@@ -568,7 +568,8 @@ struct MyPageView: View {
 // 账号区在「我的」页本体，账号管理入口只在「账号与数据」
 // 分区保留一份（账号区下重复入口已删）。
 // 分区：外观 / 阅读 / 启动与刷新 / 内容过滤 / 屏蔽 /
-// 互动与发布 / 通知与签到 / 账号与数据 / 检测更新 / 关于。
+// 账号与数据 / 检测更新 / 关于（互动与发布组已删，
+// 签到并入启动与刷新）。
 
 /// 设置快照一份 store（微博/知乎/贴吧三快照 + refresh + 泛型绑定，
 /// 设置页与屏蔽/阅读子页共用，不再各持一份 @State 快照）。
@@ -732,10 +733,35 @@ struct UnifiedSettingsView: View {
         }
       }
 
-      // MARK: 启动与刷新
-      if show("启动", "刷新", "缓存") {
+      // MARK: 启动与刷新（进入应用刷新 + 每日自动签到同组，
+      // 2026-12-23 用户定；立即签到随签到行一并迁入）
+      if show("启动", "刷新", "缓存", "签到") {
         Section {
-          Toggle("进入应用立刻刷新", isOn: $refreshOnLaunch)
+          if show("启动", "刷新") {
+            Toggle("进入应用立刻刷新", isOn: $refreshOnLaunch)
+          }
+          if show("签到") {
+            Toggle(
+              "每日自动签到（贴吧）",
+              isOn: store.tiebaBinding(\.automaticSignEnabled) {
+                TiebaEntry.updateSettings(automaticSignEnabled: $0)
+              })
+            Button {
+              ShellTiebaSignState.shared.start()
+            } label: {
+              HStack {
+                Label("立即签到（贴吧）", systemImage: "hand.tap")
+                Spacer()
+                if ShellTiebaSignState.shared.isSigning {
+                  ProgressView().controlSize(.small)
+                }
+              }
+            }
+            .disabled(ShellTiebaSignState.shared.isSigning || !tiebaLoggedIn)
+            if let signText = ShellTiebaSignState.shared.text {
+              Text(signText).font(.footnote).foregroundStyle(.secondary)
+            }
+          }
         } header: {
           Text("启动与刷新")
         }
@@ -787,59 +813,6 @@ struct UnifiedSettingsView: View {
           }
         } header: {
           Text("屏蔽")
-        }
-      }
-
-      // MARK: 互动与发布（贴吧独有开关）
-      if show("发帖", "回帖", "点赞", "互动", "发布") {
-        Section {
-          if show("发帖") {
-            Toggle("允许发帖（贴吧）", isOn: store.tiebaBinding(\.newThreadsEnabled) {
-              TiebaEntry.updateSettings(newThreadsEnabled: $0)
-            })
-          }
-          if show("回帖") {
-            Toggle("允许回帖（贴吧）", isOn: store.tiebaBinding(\.repliesEnabled) {
-              TiebaEntry.updateSettings(repliesEnabled: $0)
-            })
-          }
-          if show("点赞") {
-            Toggle("允许点赞（贴吧）", isOn: store.tiebaBinding(\.likesEnabled) {
-              TiebaEntry.updateSettings(likesEnabled: $0)
-            })
-          }
-        } header: {
-          Text("互动与发布")
-        }
-      }
-
-      // MARK: 通知与签到
-      if show("通知", "签到", "角标") {
-        Section {
-          if show("签到") {
-            Toggle(
-              "每日自动签到（贴吧）",
-              isOn: store.tiebaBinding(\.automaticSignEnabled) {
-                TiebaEntry.updateSettings(automaticSignEnabled: $0)
-              })
-            Button {
-              ShellTiebaSignState.shared.start()
-            } label: {
-              HStack {
-                Label("立即签到（贴吧）", systemImage: "hand.tap")
-                Spacer()
-                if ShellTiebaSignState.shared.isSigning {
-                  ProgressView().controlSize(.small)
-                }
-              }
-            }
-            .disabled(ShellTiebaSignState.shared.isSigning || !tiebaLoggedIn)
-            if let signText = ShellTiebaSignState.shared.text {
-              Text(signText).font(.footnote).foregroundStyle(.secondary)
-            }
-          }
-        } header: {
-          Text("通知与签到")
         }
       }
 
