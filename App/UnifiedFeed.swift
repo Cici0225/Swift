@@ -35,7 +35,7 @@ final class UnifiedFeedModel {
   private var seq = 0
 
   init(
-    cacheName: String?,
+    cacheName: String? = nil,
     fallbackCacheName: String? = nil,
     sortsByTime: Bool = false,
     fetch: @escaping (String?) async throws -> UnifiedFeedFetchResult
