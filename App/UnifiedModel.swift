@@ -163,6 +163,15 @@ struct UnifiedMedia: Hashable, Sendable, Identifiable, Codable {
   var displayURL: URL { thumbnailURL ?? url }
 }
 
+/// 正文图文块（知乎长文重排版）：图片留在对应段落下面，
+/// 详情按块顺序渲染；无块时回退 body 全文 + media 堆文末。
+struct UnifiedBodyBlock: Hashable, Sendable, Codable {
+  enum Kind: String, Hashable, Sendable, Codable { case text, image }
+  var kind: Kind
+  var text: String? = nil
+  var media: UnifiedMedia? = nil
+}
+
 struct UnifiedCounts: Hashable, Sendable, Codable {
   var comments: Int? = nil
   var reposts: Int? = nil
@@ -230,6 +239,8 @@ struct UnifiedPost: Identifiable, Hashable, Sendable, Codable {
   var title: String? = nil
   var body: RichText
   var media: [UnifiedMedia] = []
+  /// 图文混排块（知乎详情）；其余平台为空走旧渲染。
+  var bodyBlocks: [UnifiedBodyBlock] = []
   /// 转发原文 / 引用帖，递归同模型（微博/X 同构）。
   var quoted: UnifiedPostBox? = nil
   var repostContext: UnifiedRepostContext? = nil
@@ -462,7 +473,8 @@ enum UnifiedSettings {
 // MARK: - 启动缓存（上次时间线顶部）
 
 /// 各首页时间线首屏缓存：UserDefaults 存 JSON，按 feed 名分键，
-/// 只存前 30 条。refresh 成功后写、启动缓存优先时读；
+/// 默认存前 30 条（聚合 50，见 save 的 limit）。refresh 成功
+/// 后写、启动缓存优先时读；
 /// 解码失败（模型变更等）按无缓存处理，照常网络刷新。
 /// UserDefaults JSON 一份读写（Feed 缓存/账号摘要/本地收藏共用）。
 enum DefaultsJSONStore {
@@ -492,12 +504,13 @@ enum FeedCache {
   }
 
   /// 只在 refresh 成功后调用；成功但为空则清掉旧缓存，避免展示已不存在的内容。
-  static func save(_ feed: String, _ posts: [UnifiedPost]) {
+  /// limit 为落盘容量：默认 30，聚合首屏/预存批次 50、单平台预存 20。
+  static func save(_ feed: String, _ posts: [UnifiedPost], limit: Int = 30) {
     guard !posts.isEmpty else {
       DefaultsJSONStore.remove(key: key(feed))
       return
     }
-    DefaultsJSONStore.save(Array(posts.prefix(30)), key: key(feed))
+    DefaultsJSONStore.save(Array(posts.prefix(limit)), key: key(feed))
   }
 
   /// 缓存优先判定：开关关且有缓存才返回缓存，否则 nil（照常刷新）。
@@ -509,15 +522,17 @@ enum FeedCache {
 
   // MARK: 推荐流预缓存批次（2026-12-23 用户定，仅推荐流）
 
-  /// 预存的下一批混排推荐（约 30 条）：与首屏缓存分键，
-  /// 刷新/滑到底时整批秒开，随即后台再预存一批。
+  /// 预存的下一批推荐（聚合 50 条/单平台 20 条）：与首屏
+  /// 缓存分键，刷新/滑到底时整批秒开，随即后台再预存一批。
   /// 关注流按时间线不提前缓存，不走这里。
   static func loadPrefetch(_ feed: String) -> [UnifiedPost] {
     load(feed + ".prefetch")
   }
 
-  static func savePrefetch(_ feed: String, _ posts: [UnifiedPost]) {
-    save(feed + ".prefetch", posts)
+  static func savePrefetch(
+    _ feed: String, _ posts: [UnifiedPost], limit: Int = 30
+  ) {
+    save(feed + ".prefetch", posts, limit: limit)
   }
 
   static func clearPrefetch(_ feed: String) {
