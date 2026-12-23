@@ -43,6 +43,8 @@ struct UnifiedPostCard: View {
   @State private var authorRoute: UnifiedAuthorRoute?
   /// 连点防重：0.8 秒内重复整卡点按只认第一次，防重复 push。
   @State private var deduper = PushDeduper()
+  /// 信息流操作栏第三键收藏态（本地收藏仓，详情收藏同仓）。
+  @State private var collected: Bool? = nil
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
@@ -211,25 +213,32 @@ struct UnifiedPostCard: View {
     }
   }
 
-  /// 操作栏三键统一（图二）：大图标+计数三等分，
-  /// 点赞/评论进详情（真操作在详情底栏），分享真分享链接。
+  /// 操作栏三键统一（图二，用户更正）：大图标+计数三等分
+  /// 点赞/评论/收藏，第三键是收藏不是分享。点赞/评论进
+  /// 详情（真操作在详情底栏），收藏直接切换本地收藏仓
+  /// （与详情收藏、「我的收藏」同仓）。
+  private var isCollected: Bool {
+    collected ?? (post.viewerState.isCollected
+      || LocalCollectionStore.isCollected(post))
+  }
+
   private var actionBar: some View {
     HStack(spacing: 0) {
       actionKey(
         icon: post.viewerState.isLiked ? "hand.thumbsup.fill" : "hand.thumbsup",
         count: post.counts.likes ?? post.counts.upvotes)
       actionKey(icon: "text.bubble", count: post.counts.comments ?? post.counts.answers)
-      Group {
-        if let url = post.webURL {
-          ShareLink(item: url) {
-            actionLabel(icon: "arrowshape.turn.up.right", count: post.counts.reposts)
-          }
-          .buttonStyle(.plain)
-        } else {
-          actionKey(icon: "arrowshape.turn.up.right", count: post.counts.reposts)
-        }
+      Button {
+        collected = LocalCollectionStore.toggle(post)
+      } label: {
+        actionLabel(
+          icon: isCollected ? "star.fill" : "star",
+          count: post.counts.favorites,
+          tint: isCollected ? .orange : .secondary)
       }
+      .buttonStyle(.plain)
       .frame(maxWidth: .infinity)
+      .accessibilityLabel(isCollected ? "取消收藏" : "收藏")
     }
     .padding(.top, 2)
   }
@@ -245,14 +254,16 @@ struct UnifiedPostCard: View {
     .frame(maxWidth: .infinity)
   }
 
-  private func actionLabel(icon: String, count: Int?) -> some View {
+  private func actionLabel(
+    icon: String, count: Int?, tint: Color = .secondary
+  ) -> some View {
     HStack(spacing: 6) {
       Image(systemName: icon).font(.title3)
       if let count {
         Text(Self.format(count)).font(.body)
       }
     }
-    .foregroundStyle(.secondary)
+    .foregroundStyle(tint)
     .frame(maxWidth: .infinity, minHeight: 36)
     .contentShape(Rectangle())
   }
