@@ -139,7 +139,6 @@ struct UnifiedTopicView: View {
       }
     ) {
       VStack(alignment: .leading, spacing: 0) {
-        header
         ForEach(model.errorPlatforms, id: \.self) { platform in
           errorBanner(platform)
         }
@@ -147,8 +146,39 @@ struct UnifiedTopicView: View {
     } errorAccessory: {
       EmptyView()
     }
-    .navigationTitle(route.name.isEmpty ? "话题" : "#\(route.name)")
+    // 顶栏布置与贴吧主页一致（2026-12-23）：系统返回 +
+    // 左标题 + 右侧胶囊组（关注话题星标 + 更多菜单刷新），
+    // 标题走 leading toolbar item 显式左对齐，不再居中。
+    .navigationTitle("")
     .navigationBarTitleDisplayMode(.inline)
+    .toolbar {
+      ToolbarItem(placement: .topBarLeading) {
+        Text(route.name.isEmpty ? "话题" : "#\(route.name)")
+          .font(.headline.weight(.bold))
+          .lineLimit(1)
+      }
+      .sharedBackgroundVisibility(.hidden)
+      ToolbarItemGroup(placement: .topBarTrailing) {
+        if route.scope == .combined, !route.name.isEmpty {
+          Button {
+            isFollowing = LocalTopicStore.shared.toggle(route.name)
+          } label: {
+            Image(systemName: isFollowing ? "star.fill" : "star")
+          }
+          .accessibilityLabel(isFollowing ? "取消本地关注话题" : "本地关注话题")
+        }
+        Menu {
+          Button {
+            Task { await model.refresh() }
+          } label: {
+            Label("刷新", systemImage: "arrow.clockwise")
+          }
+        } label: {
+          Image(systemName: "ellipsis")
+        }
+        .accessibilityLabel("更多")
+      }
+    }
     .onChange(of: LocalTopicStore.shared.topics) { _, _ in
       isFollowing = LocalTopicStore.shared.isFollowing(route.name)
     }
@@ -168,32 +198,6 @@ struct UnifiedTopicView: View {
     return route.scope == .combined
       ? "微博、贴吧、知乎都没有搜到「\(route.name)」相关内容。"
       : "X 没有搜到「\(route.name)」相关内容。"
-  }
-
-  /// 页头精简（包 A，用户 2026-12-22 定）：删页内重复大标题与
-  /// 混排/本地保存说明文案，只留顶部居中话题名（导航栏标题）
-  /// + 关注话题按钮，内容直接开始。X scope 仍不放关注按钮
-  /// （本地关注列表点进的是综合话题页，见文件头说明）。
-  @ViewBuilder
-  private var header: some View {
-    if route.scope == .combined, !route.name.isEmpty {
-      Button {
-        isFollowing = LocalTopicStore.shared.toggle(route.name)
-      } label: {
-        Label(
-          isFollowing ? "已关注" : "关注话题",
-          systemImage: isFollowing ? "checkmark" : "plus")
-          .font(.subheadline.weight(.semibold))
-          .foregroundStyle(isFollowing ? Color.accentColor : Color.primary)
-          .padding(.horizontal, 14)
-          .frame(height: 38)
-          .glassEffect(.regular.interactive(), in: .capsule)
-          .contentShape(Capsule())
-      }
-      .accessibilityLabel(isFollowing ? "取消本地关注话题" : "本地关注话题")
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .padding(.vertical, 4)
-    }
   }
 
   private func errorBanner(_ platform: UnifiedPlatform) -> some View {

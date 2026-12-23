@@ -2,7 +2,6 @@ import SwiftUI
 
 struct ForumThreadsView: View {
     @EnvironmentObject private var environment: AppEnvironment
-    @EnvironmentObject private var contentSubmissionSettingsStore: ContentSubmissionSettingsStore
     @Environment(\.readerSplitOpenThread) private var readerSplitOpenThread
     @Environment(\.isReaderSplitListColumn) private var isReaderSplitListColumn
     @Environment(\.dismiss) private var dismiss
@@ -70,7 +69,10 @@ struct ForumThreadsView: View {
             forumThreadsScrollView
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .navigationTitle(forum.displayName)
+        // 顶栏布置（2026-12-23 与话题页统一）：系统返回 +
+        // 左标题 + 右侧胶囊组；标题走 leading toolbar item
+        // 显式左对齐，不靠右侧组宽度把居中标题挤偏。
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(isPresented: searchIsActive) {
             if let activeSearch {
@@ -167,6 +169,12 @@ struct ForumThreadsView: View {
             threads.removeAll { TiebaContentFilter.shouldKeep(thread: $0) == false }
         }
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Text(forum.displayName)
+                    .font(.headline.weight(.bold))
+                    .lineLimit(1)
+            }
+            .sharedBackgroundVisibility(.hidden)
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
                     if account != nil, forumMembership == nil {
@@ -190,19 +198,8 @@ struct ForumThreadsView: View {
                 .accessibilityHint(account == nil ? "登录后可以关注贴吧" : "切换当前贴吧的关注状态")
                 .accessibilityIdentifier("forum-follow-button")
 
-                if contentSubmissionSettingsStore.newThreadsEnabled {
-                    Button {
-                        openNewThreadComposer()
-                    } label: {
-                        Image(systemName: "square.and.pencil")
-                    }
-                    .minTouchTarget()
-                    .accessibilityLabel("发布新帖")
-                    .accessibilityHint(newThreadAccessibilityHint)
-                    .accessibilityIdentifier("forum-new-thread-button")
-                    .disabled(account != nil && resolvedPostingForum == nil)
-                }
-
+                // 发布按键已去掉（2026-12-23 用户定：只看不发言，
+                // 吧页右组只留关注/搜索/更多）。
                 Button {
                     launchSearch(.toolbarButton)
                 } label: {
@@ -724,23 +721,6 @@ struct ForumThreadsView: View {
         isStandaloneSearchPresented = false
     }
 
-    private func openNewThreadComposer() {
-        guard contentSubmissionSettingsStore.newThreadsEnabled else {
-            forumActionError = "请先在设置中开启“允许发帖”。"
-            return
-        }
-        guard account != nil else {
-            forumActionError = "登录后才能发布新帖。"
-            return
-        }
-        guard let resolvedPostingForum else {
-            forumActionError = "正在获取贴吧信息，请稍后重试。"
-            return
-        }
-        cancelSubmissionNavigation()
-        composerRoute = ContentComposerRoute(target: .newThread(in: resolvedPostingForum))
-    }
-
     private func handleComposerDismissed() {
         guard let receipt = pendingSubmissionReceipt,
               let submittedAccount = pendingSubmissionAccount,
@@ -771,18 +751,6 @@ struct ForumThreadsView: View {
         submissionNavigationTask?.cancel()
         submissionNavigationTask = nil
         submissionNavigationGeneration += 1
-    }
-
-    private var resolvedPostingForum: Forum? {
-        ContentSubmissionForumResolver.resolve(
-            forum,
-            fallbackID: forumMembership?.forumID
-        )
-    }
-
-    private var newThreadAccessibilityHint: String {
-        guard account != nil else { return "登录后可以在本吧发布新帖" }
-        return resolvedPostingForum == nil ? "正在获取贴吧信息" : "打开新帖编辑器"
     }
 
     /// Media in the list opens the picture or the video, the same as the home
