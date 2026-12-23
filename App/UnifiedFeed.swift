@@ -53,32 +53,75 @@ final class UnifiedFeedModel {
   /// 此前 refresh 见 isLoading 直接 return，用户下拉等于没刷
   /// （2026-12-23 真机：微博已取消且确实没刷新）。
   private var generation = 0
-  /// 推荐流预缓存（2026-12-23 用户定，仅聚合推荐开启；
-  /// 关注流按时间线不提前缓存）：提前存一批约 30 条混排
-  /// 推荐（含评论预取），刷新/滑到底先整批秒开本地存的，
-  /// 随即后台再缓存下一批。prefetched 为未展示的下一批，
-  /// 同步落盘（FeedCache prefetch 键），冷启动也可秒开。
+  /// 推荐流预缓存（2026-12-23 用户定，关注流按时间线不
+  /// 提前缓存）：提前存一批推荐（含评论预取），刷新/滑到
+  /// 底先整批秒开本地存的，随即后台再缓存下一批。
+  /// prefetched 为未展示的下一批，同步落盘（FeedCache
+  /// prefetch 键），冷启动也可秒开。批次容量：聚合 50 条
+  /// （三平台混排，单平台份额才够刷一阵，2026-12-23 用户
+  /// 提升）、单平台推荐页 20 条（此前只有聚合有预缓存，
+  /// 切到知乎等单平台页刷几条就到底且不自动续拉）。
   private let prefetchEnabled: Bool
+  private let prefetchBatchSize: Int
   private var prefetched: [UnifiedPost] = []
   private var prefetchTask: Task<Void, Never>?
   /// 预取批次号：刷新/分页抢占后旧预取结果丢弃，不回填。
   private var prefetchSeq = 0
+  /// 推荐源分页已耗尽（微博 hottimeline 假游标截断、知乎
+  /// isEnd、贴吧空页后三源 hasMore 全假）：推荐流没有「到
+  /// 底」一说，耗尽后下一批改拉新鲜一批（cursor=nil 整源
+  /// 刷新后去重追加），hasMore 对 UI 保持 true，不显「没有
+  /// 更多了」（2026-12-23 真机：推荐刷到底停住不自动加载）。
+  private var sourceExhausted = false
+  /// 连续自动分页无新条目次数（全重复/全被过滤/失败）：
+  /// 达上限暂停自动触发、页脚改手动按钮，防页脚 onAppear
+  /// 与末行触发在原地循环打接口；手动点按清零重试。
+  private var emptyLoadMoreStreak = 0
 
   init(
     cacheName: String? = nil,
     fallbackCacheName: String? = nil,
     sortsByTime: Bool = false,
     prefetchEnabled: Bool = false,
+    prefetchBatchSize: Int = 30,
     fetch: @escaping (String?) async throws -> UnifiedFeedFetchResult
   ) {
     self.cacheName = cacheName
     self.fallbackCacheName = fallbackCacheName
     self.sortsByTime = sortsByTime
     self.prefetchEnabled = prefetchEnabled
+    self.prefetchBatchSize = prefetchBatchSize
     self.fetch = fetch
   }
 
   var canLoadMore: Bool { hasMore }
+  /// 页脚自动触发是否可用：连续无新条目达上限后停自动、
+  /// 页脚显手动「加载更多」，避免原地循环请求。
+  var canAutoLoadMore: Bool { hasMore && emptyLoadMoreStreak < 3 }
+  /// 首屏落盘容量：聚合随批次升到 50，单平台保持 30。
+  private var cacheLimit: Int { max(30, prefetchBatchSize) }
+
+  /// 切入单平台推荐页时立刻补齐（2026-12-23 用户定）：
+  /// 聚合混排里单平台份额少（如知乎只有约 5 条），切过去
+  /// 刷几条就到底。可见条数不足 20 时先触发底部续拉
+  /// （loadMore 整批接上/网络分页，缓存态转刷新拿首屏），
+  /// 续拉落定后 loadMore/refresh 已随即后台预存下一批
+  /// 20 条；条数已够则只确保下一批预存已排上。聚合页
+  /// 首屏通常已 ≥20，不会被误触发整批接上。
+  func activate() async {
+    guard prefetchEnabled, hasLoaded, !isLoading else { return }
+    var attempts = 0
+    while items.count < 20, attempts < 3, canAutoLoadMore {
+      attempts += 1
+      let before = items.count
+      await loadMore()
+      // 无进展（失败/全重复/限次）不原地循环打接口。
+      if items.count == before { break }
+    }
+    if items.count >= 20 {
+      schedulePrefetch(fresh: false)
+    }
+  }
 
   func loadIfNeeded() async {
     guard !hasLoaded else { return }
@@ -113,13 +156,15 @@ final class UnifiedFeedModel {
       prefetched = []
       if let cacheName {
         FeedCache.clearPrefetch(cacheName)
-        FeedCache.save(cacheName, items)
+        FeedCache.save(cacheName, items, limit: cacheLimit)
       }
       errors = [:]
       error = nil
       isLoading = false
       hasLoaded = true
       hasMore = true
+      sourceExhausted = false
+      emptyLoadMoreStreak = 0
       isShowingCache = false
       invalidatePrefetch()
       schedulePrefetch(fresh: true)
@@ -138,14 +183,17 @@ final class UnifiedFeedModel {
       if !(result.allFailed && !items.isEmpty) {
         items = normalize(result.page.items).unifiedFiltered
         cursor = result.page.nextCursor
-        hasMore = result.page.hasMore
+        sourceExhausted = !result.page.hasMore
+        // 推荐流耗尽不等于到底：下一批拉新鲜一批，UI 恒有更多。
+        hasMore = result.page.hasMore || prefetchEnabled
+        emptyLoadMoreStreak = 0
         error = nil
         if !result.page.items.isEmpty {
           isShowingCache = false
-          if let cacheName { FeedCache.save(cacheName, items) }
+          if let cacheName { FeedCache.save(cacheName, items, limit: cacheLimit) }
         }
       }
-      // 网络刷新落定后后台预存下一批（续拉一页约 30 条）。
+      // 网络刷新落定后后台预存下一批（补齐到批次容量）。
       if gen == generation { schedulePrefetch(fresh: false) }
     } catch {
       guard gen == generation else { return }
@@ -155,8 +203,9 @@ final class UnifiedFeedModel {
     }
   }
 
-  func loadMore() async {
-    guard !isLoading, hasMore, hasLoaded else { return }
+  func loadMore(manual: Bool = false) async {
+    if manual { emptyLoadMoreStreak = 0 }
+    guard !isLoading, hasMore, hasLoaded, canAutoLoadMore else { return }
     // 滑到底秒开预存批次：整批直接接上，随即后台再缓存
     // 下一批。预取在途时先等它落定（多半已完成），
     // 拿到批次同样秒开，拿不到再走网络分页。
@@ -172,12 +221,20 @@ final class UnifiedFeedModel {
         let batch = prefetched.filter { seen.insert($0.id.key).inserted }
         prefetched = []
         if let cacheName { FeedCache.clearPrefetch(cacheName) }
-        items = normalize(items + batch).unifiedFiltered
-        isShowingCache = false
-        error = nil
-        invalidatePrefetch()
-        schedulePrefetch(fresh: false)
-        return
+        // 预存批次全与已展示重复时不原地返回（末行已出现过、
+        // onAppear 不会再触发，用户就卡在底部）：落到下方
+        // 网络分页继续拉下一批。
+        if !batch.isEmpty {
+          items = normalize(items + batch).unifiedFiltered
+          isShowingCache = false
+          error = nil
+          emptyLoadMoreStreak = 0
+          invalidatePrefetch()
+          schedulePrefetch(fresh: false)
+          return
+        }
+        emptyLoadMoreStreak += 1
+        guard canAutoLoadMore else { return }
       }
     }
     // 缓存态没有有效 cursor，滑到底转为刷新拿最新首屏（之后可正常分页）。
@@ -188,21 +245,33 @@ final class UnifiedFeedModel {
     isLoading = true
     defer { if gen == generation { isLoading = false } }
     do {
-      let result = try await fetch(cursor)
+      // 推荐源耗尽后 cursor 已无意义：拉新鲜一批去重追加，
+      // 而不是停在「没有更多了」。
+      let result = try await fetch(sourceExhausted ? nil : cursor)
       guard gen == generation else { return }
       errors.merge(result.errors) { _, new in new }
       var seen = Set(items.map(\.id.key))
       let fresh = result.page.items.filter { seen.insert($0.id.key).inserted }
       items = normalize(items + fresh).unifiedFiltered
       cursor = result.page.nextCursor
-      hasMore = result.page.hasMore
+      sourceExhausted = !result.page.hasMore
+      hasMore = result.page.hasMore || prefetchEnabled
+      // 整批全重复/全过滤：记一次空批，页脚自动触发靠它
+      // 限次（见 canAutoLoadMore），不无限循环打接口。
+      emptyLoadMoreStreak = fresh.isEmpty ? emptyLoadMoreStreak + 1 : 0
       error = nil
       if gen == generation { schedulePrefetch(fresh: false) }
     } catch {
       guard gen == generation else { return }
       if !isCancellationError(error) {
         self.error = error.localizedDescription
-        hasMore = false
+        // 推荐流一次失败不判到底：保留 hasMore，空批计数
+        // 限次自动重试，之后页脚手动按钮可再试。
+        if prefetchEnabled {
+          emptyLoadMoreStreak += 1
+        } else {
+          hasMore = false
+        }
       }
     }
   }
@@ -230,7 +299,7 @@ final class UnifiedFeedModel {
     prefetchTask = nil
   }
 
-  /// 后台预存下一批约 30 条：fresh=true 拉最新一批
+  /// 后台预存下一批（聚合 50/单平台 20）：fresh=true 拉最新一批
   /// （刷新消费预存后补仓），false 续拉下一页（滑到底
   /// 消费后补仓）。只存未展示的新条目并落盘，同时预取
   /// 这批的评论；失败/全重复则不留批次，下次走网络，
@@ -239,31 +308,54 @@ final class UnifiedFeedModel {
     guard prefetchEnabled, prefetched.isEmpty, prefetchTask == nil,
       !items.isEmpty
     else { return }
-    if !fresh, !hasMore { return }
+    // 源分页耗尽后补仓改拉新鲜一批，底部永远有下一批可接。
+    let effectiveFresh = fresh || sourceExhausted
     prefetchSeq += 1
     let seq = prefetchSeq
-    let cursorAtStart = fresh ? nil : cursor
+    var nextCursor = effectiveFresh ? nil : cursor
     prefetchTask = Task { [weak self] in
       guard let self else { return }
       defer {
         if seq == self.prefetchSeq { self.prefetchTask = nil }
       }
-      guard let result = try? await self.fetch(cursorAtStart),
-        seq == self.prefetchSeq, !result.allFailed
-      else { return }
-      let seen = Set(self.items.map(\.id.key))
+      // 一页常不足批次容量（知乎一页约 10 条、聚合三源
+      // 各一页混排也未必满 50）：续拉补齐到 prefetchBatchSize
+      // 为止，最多 4 页，防接口异常时无限深翻。超出容量
+      // 的部分截掉（推荐候选丢几条不可见，聚合的还会从
+      // 多源队列在下批再现），落盘容量可预期。
+      var batch: [UnifiedPost] = []
       var batchSeen = Set<String>()
-      let batch = Array(
-        result.page.items
-          .filter { !seen.contains($0.id.key) && batchSeen.insert($0.id.key).inserted }
-          .unifiedFiltered
-          .prefix(30))
-      guard !batch.isEmpty else { return }
+      for _ in 0..<4 {
+        guard seq == self.prefetchSeq,
+          let result = try? await self.fetch(nextCursor),
+          seq == self.prefetchSeq, !result.allFailed
+        else { break }
+        let seen = Set(self.items.map(\.id.key))
+        let freshItems = result.page.items.filter {
+          !seen.contains($0.id.key) && batchSeen.insert($0.id.key).inserted
+        }
+        batch += freshItems
+        // 即使整批全重复也要更新耗尽状态，否则下次补仓仍按
+        // 旧 cursor 续拉、永远拉不到新鲜一批。
+        self.cursor = result.page.nextCursor
+        self.sourceExhausted = !result.page.hasMore
+        // 此前这里直接 hasMore = page.hasMore：预取页恰好耗尽
+        // 三源时 hasMore 变假，loadMore 守卫在消费预存批次前
+        // 就 return，刷到底显「没有更多了」且预存永远接不上
+        // （2026-12-23 真机根因）。推荐流 UI 恒有更多。
+        self.hasMore = true
+        nextCursor = result.page.nextCursor
+        if batch.count >= self.prefetchBatchSize { break }
+        // 源已耗尽或游标不再前进：再拉也是同一批，停。
+        // 下次补仓走新鲜一批（sourceExhausted 已置位）。
+        if !result.page.hasMore || nextCursor == nil { break }
+        if freshItems.isEmpty, result.page.items.isEmpty { break }
+      }
+      batch = Array(batch.unifiedFiltered.prefix(self.prefetchBatchSize))
+      guard seq == self.prefetchSeq, !batch.isEmpty else { return }
       self.prefetched = batch
-      self.cursor = result.page.nextCursor
-      self.hasMore = result.page.hasMore
       if let cacheName = self.cacheName {
-        FeedCache.savePrefetch(cacheName, batch)
+        FeedCache.savePrefetch(cacheName, batch, limit: batch.count)
       }
       CommentPrefetchCache.shared.prefetch(posts: batch)
     }
@@ -274,7 +366,7 @@ final class UnifiedFeedModel {
     errors[platform] = nil
     hasMore = true
     if items.contains(where: { $0.id.platform == platform }) {
-      await loadMore()
+      await loadMore(manual: true)
     } else {
       await refresh()
     }
@@ -393,11 +485,23 @@ final class MultiSourceFeedModel {
       }
   }
   var anySucceeded: Bool { platforms.contains { states[$0]?.hasSucceeded == true } }
+  /// 是否已发起过首载（话题页空态判定：发起过且不在加载、
+  /// 又无结果时必须显空态/重试，不能整页空白）。
+  var hasAttempted: Bool { hasStarted }
 
   func loadIfNeeded() async {
-    guard !hasStarted else { return }
+    // 首载被转场取消时各源 error=nil（取消不算失败）、
+    // hasSucceeded=false、isLoading=false，旧守卫 hasStarted
+    // 一次性卡死，话题页整页空白无空态无重试（2026-12-23
+    // 知乎问题页点话题 tag 真机）。空白卡死态允许重跑。
+    if hasStarted, anyLoading || anySucceeded || allFailed { return }
     hasStarted = true
     await run(platforms)
+    // 本次拉取整体被取消（push 转场/视图任务取消）且仍空白：
+    // 脱离已取消上下文补拉一次，保证话题页正常显示内容。
+    if !anySucceeded, !allFailed, !anyLoading {
+      await Task { await run(platforms, force: true) }.value
+    }
   }
 
   func refresh() async {
@@ -575,8 +679,13 @@ struct UnifiedPostListView<Header: View, ErrorAccessory: View>: View {
   var ranked = false
   /// 分页形态：末行自动触发 / 底部按钮（话题页）。
   var loadMoreByButton = false
+  /// 自动分页是否可用（模型连续空批限次后为 false，页脚
+  /// 改手动按钮）；默认可用，非模型列表不受影响。
+  var autoLoadMoreEnabled = true
   let onOpen: (UnifiedPost) -> Void
   var onLoadMore: () -> Void = {}
+  /// 页脚手动「加载更多」（自动限次后重试）；nil 时同 onLoadMore。
+  var onLoadMoreManual: (() -> Void)? = nil
   var onRetry: () -> Void = {}
   var onRetryPlatform: (UnifiedPlatform) -> Void = { _ in }
   var refresh: (() async -> Void)? = nil
@@ -677,8 +786,9 @@ struct UnifiedPostListView<Header: View, ErrorAccessory: View>: View {
         emptyTitle, systemImage: emptyIcon,
         description: Text(emptyDescription))
         .padding(.top, 40)
-    } else if loadMoreByButton, hasMore, !items.isEmpty {
-      Button(action: onLoadMore) {
+    } else if hasMore, !items.isEmpty, loadMoreByButton || !autoLoadMoreEnabled {
+      // 话题页按钮形态，或自动分页连续空批限次后手动重试。
+      Button(action: { (onLoadMoreManual ?? onLoadMore)() }) {
         Text("加载更多")
           .font(.subheadline.weight(.semibold))
           .frame(maxWidth: .infinity)
@@ -687,6 +797,13 @@ struct UnifiedPostListView<Header: View, ErrorAccessory: View>: View {
       }
       .buttonStyle(.plain)
       .padding(.vertical, 4)
+    } else if hasMore, hasLoaded, !items.isEmpty {
+      // 页脚兜底触发：此前只有末行 onAppear 一个触发点，
+      // 末行已出现过（空批/预存全重复/快速滑到底）就再也
+      // 不触发，卡在底部（2026-12-23 推荐真机）。页脚一
+      // 露头就续拉；新批接上后页脚被推离屏幕自然停。
+      ProgressView().padding(.vertical, 16)
+        .onAppear { onLoadMore() }
     } else if hasLoaded, !hasMore, !items.isEmpty {
       Text("没有更多了").font(.footnote).foregroundStyle(.secondary)
         .padding(.vertical, 12)
@@ -698,7 +815,12 @@ struct UnifiedPostListView<Header: View, ErrorAccessory: View>: View {
       post: item, onOpen: { onOpen(item) },
       onTopic: onTopic, onMention: onMention)
       .onAppear {
-        if !loadMoreByButton, item.id.key == items.last?.id.key {
+        // 倒数 5 条内就提前触发续拉（此前只认末行，快速
+        // 滑到底时下一批还没开始拉、底部干等甚至不触发）；
+        // 模型 isLoading 守卫防重复，页脚另有兜底触发。
+        if !loadMoreByButton, autoLoadMoreEnabled,
+          items.suffix(5).contains(where: { $0.id.key == item.id.key })
+        {
           onLoadMore()
         }
       }
@@ -784,8 +906,10 @@ struct UnifiedFeedListView<Header: View, ErrorAccessory: View>: View {
       topID: topID, topPadding: topPadding,
       errorTitle: errorTitle, emptyTitle: emptyTitle,
       emptyIcon: emptyIcon, emptyDescription: emptyDescription,
-      ranked: ranked, onOpen: onOpen,
+      ranked: ranked, autoLoadMoreEnabled: model.canAutoLoadMore,
+      onOpen: onOpen,
       onLoadMore: { Task { await model.loadMore() } },
+      onLoadMoreManual: { Task { await model.loadMore(manual: true) } },
       onRetry: { Task { await model.refresh() } },
       onRetryPlatform: { platform in Task { await model.retry(platform) } },
       refresh: {
@@ -796,6 +920,17 @@ struct UnifiedFeedListView<Header: View, ErrorAccessory: View>: View {
       scrollToken: scrollToken, isActive: isActive,
       onTopic: onTopic, onMention: onMention,
       header: header, errorAccessory: errorAccessory)
+    // 切入可见时立刻补齐+预存下一批（单平台推荐页份额
+    // 少易到底）；首帧已可见走 task，之后切平台/双态走
+    // isActive 变化。关注流 prefetchEnabled=false，activate
+    // 直接返回，不提前缓存。
+    .task {
+      await model.loadIfNeeded()
+      if isActive { await model.activate() }
+    }
+    .onChange(of: isActive) { _, active in
+      if active { Task { await model.activate() } }
+    }
   }
 }
 
