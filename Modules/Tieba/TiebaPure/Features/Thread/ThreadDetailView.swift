@@ -236,6 +236,7 @@ struct ThreadDetailView: View {
         decoratedContent
             .navigationDestination(isPresented: $isSearchActive) {
                 SearchResultsView(account: account, scope: searchScope, initialKeyword: "")
+                    .tiebaDestinationEnvironment(environment, readingPreferences: readingPreferences)
                     .interactiveNavigationPopStateSync {
                         isSearchActive = false
                     }
@@ -248,6 +249,7 @@ struct ThreadDetailView: View {
                         sourceThreadID: threadID,
                         onReturnToSourceThread: { self.selectedUser = nil }
                     )
+                    .tiebaDestinationEnvironment(environment, readingPreferences: readingPreferences)
                     .interactiveNavigationPopStateSync {
                         self.selectedUser = nil
                     }
@@ -256,6 +258,7 @@ struct ThreadDetailView: View {
             .navigationDestination(isPresented: selectedForumIsActive) {
                 if let selectedForum {
                     ForumThreadsView(account: account, forum: selectedForum)
+                        .tiebaDestinationEnvironment(environment, readingPreferences: readingPreferences)
                         .interactiveNavigationPopStateSync {
                             self.selectedForum = nil
                     }
@@ -3261,6 +3264,7 @@ private struct SubpostListSheet: View {
                                 self.selectedUser = nil
                             }
                         )
+                        .tiebaDestinationEnvironment(environment, readingPreferences: readingPreferences)
                         .interactiveNavigationPopStateSync {
                             self.selectedUser = nil
                         }

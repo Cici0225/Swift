@@ -75,6 +75,7 @@ struct ForumThreadsView: View {
         .navigationDestination(isPresented: searchIsActive) {
             if let activeSearch {
                 SearchResultsView(account: account, scope: activeSearch.scope, initialKeyword: activeSearch.keyword)
+                    .tiebaDestinationEnvironment(environment, readingPreferences: readingPreferences)
                     .interactiveNavigationPopStateSync {
                         self.activeSearch = nil
                     }
@@ -87,6 +88,7 @@ struct ForumThreadsView: View {
                     threadID: activeThread.threadID,
                     forumID: activeThread.forumID
                 )
+                .tiebaDestinationEnvironment(environment, readingPreferences: readingPreferences)
                 .interactiveNavigationPopStateSync {
                     self.activeThread = nil
                 }
@@ -95,6 +97,7 @@ struct ForumThreadsView: View {
         .navigationDestination(isPresented: userIsActive) {
             if let selectedUser {
                 UserProfileView(account: account, user: selectedUser)
+                    .tiebaDestinationEnvironment(environment, readingPreferences: readingPreferences)
                     .interactiveNavigationPopStateSync {
                         self.selectedUser = nil
                 }
@@ -400,12 +403,13 @@ struct ForumThreadsView: View {
                 .contentShape(Rectangle())
             }
             .accessibilityIdentifier("forum-threads-scroll-view")
-            .shortPullRefresh(
-                isEnabled: didLoad && isLoading == false,
-                surface: .grouped,
-                accessibilityIdentifier: "forum-refresh-animation"
-            ) {
-                guard isLoading == false else { return }
+            // 吧页下拉刷新改系统 refreshable（2026-12-23 修下拉
+            // 卡死闪退）：自定义短拉刷新在此页（壳层栈目的地 +
+            // GeometryReader + 工具栏状态）触发手势观察/offset
+            // 保持/几何状态写入的循环；系统刷新无此状态机。
+            // 其余页面短拉刷新不变。
+            .refreshable {
+                guard didLoad, isLoading == false else { return }
                 await reload()
             }
             .background(TiebaPureTheme.ColorToken.readerGroupedBackground)
@@ -643,7 +647,11 @@ struct ForumThreadsView: View {
                   requestKey.category == selectedCategory else { return }
             let visibleNext = next.filter(TiebaContentFilter.shouldKeep(thread:))
             if requestedPage == 1 {
-                threads = visibleNext
+                // 整页替换也要按 id 去重（与 HomeFeedMerge.append
+                // 同口径）：接口偶发重复帖（置顶/精华重叠）时
+                // ForEach 重复 id 的 diff 会卡死。
+                threads = HomeFeedMerge.refresh(
+                    existing: [], incoming: visibleNext)
             } else {
                 threads = HomeFeedMerge.append(existing: threads, incoming: visibleNext)
             }

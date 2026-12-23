@@ -130,6 +130,7 @@ struct UserProfileView: View {
                     onOwnThreadDeleted: removeDeletedThread,
                     onOwnThreadDeletionNeedsRefresh: requestReadOnlyThreadRefresh
                 )
+                .tiebaDestinationEnvironment(environment, readingPreferences: readingPreferences)
                 .interactiveNavigationPopStateSync {
                     self.selectedThread = nil
                 }
@@ -138,6 +139,7 @@ struct UserProfileView: View {
         .navigationDestination(isPresented: forumIsActive) {
             if let selectedForum {
                 ForumThreadsView(account: account, forum: selectedForum)
+                    .tiebaDestinationEnvironment(environment, readingPreferences: readingPreferences)
                     .interactiveNavigationPopStateSync {
                         self.selectedForum = nil
                     }
@@ -150,6 +152,7 @@ struct UserProfileView: View {
                     user: profile.user,
                     kind: selectedRelationshipKind
                 )
+                .tiebaDestinationEnvironment(environment, readingPreferences: readingPreferences)
                 .interactiveNavigationPopStateSync {
                     self.selectedRelationshipKind = nil
                 }

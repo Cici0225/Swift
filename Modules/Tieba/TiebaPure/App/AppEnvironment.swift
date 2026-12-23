@@ -1,5 +1,26 @@
 import Foundation
+import SwiftUI
 import UIKit
+
+extension View {
+    /// 导航目的地环境重注入（2026-12-23 修帖内进吧闪退）：
+    /// SwiftUI 目的地继承的是 NavigationStack 的环境，不是源页面
+    /// 的环境。壳层把贴吧页作为目的地 push 时，tiebaEnvironment
+    /// 只注入在目的地内容本身上；帖内再 push 进吧/作者/搜索时，
+    /// 新目的地拿不到 AppEnvironment 等 EnvironmentObject，
+    /// 首次访问即 fatal。每个贴吧内 navigationDestination 的
+    /// 内容都必须经此重注入（模块内自带栈时重复注入同对象无害）。
+    func tiebaDestinationEnvironment(
+        _ environment: AppEnvironment,
+        readingPreferences: ReadingPreferences
+    ) -> some View {
+        environmentObject(environment)
+            .environmentObject(environment.contentSubmissionSettingsStore)
+            .environmentObject(environment.forumSignSettingsStore)
+            .environmentObject(environment.forumSignCoordinator)
+            .environment(\.readingPreferences, readingPreferences)
+    }
+}
 
 @MainActor
 final class AppEnvironment: ObservableObject {

@@ -105,6 +105,7 @@ struct SearchResultsView: View {
                     forumID: activeThread.forumID,
                     initialPostID: activeThread.postID
                 )
+                .tiebaDestinationEnvironment(environment, readingPreferences: readingPreferences)
                 .interactiveNavigationPopStateSync {
                     self.activeThread = nil
                 }
@@ -113,6 +114,7 @@ struct SearchResultsView: View {
         .navigationDestination(isPresented: forumIsActive) {
             if let activeForum {
                 ForumThreadsView(account: account, forum: activeForum)
+                    .tiebaDestinationEnvironment(environment, readingPreferences: readingPreferences)
                     .interactiveNavigationPopStateSync {
                         self.activeForum = nil
                     }
@@ -121,6 +123,7 @@ struct SearchResultsView: View {
         .navigationDestination(isPresented: userIsActive) {
             if let selectedUser {
                 UserProfileView(account: account, user: selectedUser)
+                    .tiebaDestinationEnvironment(environment, readingPreferences: readingPreferences)
                     .interactiveNavigationPopStateSync {
                         self.selectedUser = nil
                     }
