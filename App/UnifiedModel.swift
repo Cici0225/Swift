@@ -240,7 +240,9 @@ struct UnifiedPost: Identifiable, Hashable, Sendable, Codable {
   var body: RichText
   var media: [UnifiedMedia] = []
   /// 图文混排块（知乎详情）；其余平台为空走旧渲染。
-  var bodyBlocks: [UnifiedBodyBlock] = []
+  /// 可选：旧版落盘缓存无此键，合成 Decodable 对非可选新字段
+  /// 会整批解码失败、首页缓存全丢（run #101 首页黑空白根因之一）。
+  var bodyBlocks: [UnifiedBodyBlock]? = nil
   /// 转发原文 / 引用帖，递归同模型（微博/X 同构）。
   var quoted: UnifiedPostBox? = nil
   var repostContext: UnifiedRepostContext? = nil

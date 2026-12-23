@@ -396,7 +396,27 @@ extension ZhihuUnifiedAdapter {
       createdAt: item.date,
       title: item.title.isEmpty ? nil : item.title,
       body: RichText(plain: item.bodyText),
-      media: item.imageURLs.map { UnifiedMedia(kind: .image, url: $0) },
+      // media 与图文块同源（大图翻页池），无块回退 imageURLs。
+      media: item.bodyBlocks.isEmpty
+        ? item.imageURLs.map { UnifiedMedia(kind: .image, url: $0) }
+        : item.bodyBlocks.compactMap { block in
+            block.imageURL.map {
+              UnifiedMedia(
+                kind: .image, url: $0,
+                width: block.imageWidth, height: block.imageHeight)
+            }
+          },
+      // 图文混排（知乎重排版）：图片留在原段落下，详情按序渲染。
+      bodyBlocks: item.bodyBlocks.map { block in
+        UnifiedBodyBlock(
+          kind: block.kind == .image ? .image : .text,
+          text: block.text,
+          media: block.imageURL.map {
+            UnifiedMedia(
+              kind: .image, url: $0,
+              width: block.imageWidth, height: block.imageHeight)
+          })
+      },
       counts: UnifiedCounts(
         comments: item.commentCount, upvotes: item.voteupCount,
         answers: item.answerCount > 0 ? item.answerCount : nil,
@@ -1035,7 +1055,7 @@ enum LocalCollectionStore {
 
 // MARK: - 推荐流评论预取缓存（2026-12-23 用户定，仅推荐流）
 //
-// 预存批次（约 30 条混排）连同评论一起提前存：微博/知乎
+// 预存批次（聚合 50 条/单平台 20 条）连同评论一起提前存：微博/知乎
 // 各拉评论首屏（微博按热度，与详情默认一致），详情打开
 // 直接命中、零等待。贴吧详情走原生模块、壳层无统一评论
 // 接口，不预取；X 不在聚合推荐内，同样不预取。
@@ -1058,7 +1078,8 @@ final class CommentPrefetchCache {
   private var entries: [String: Entry] = [:]
   private var inFlight: Set<String> = []
   private let ttl: TimeInterval = 2 * 60 * 60
-  private let maxPosts = 60
+  // 聚合批次升 50 + 单平台 20 后，60 会互相挤掉；升到 100。
+  private let maxPosts = 100
   private let maxCommentsPerPost = 20
 
   private init() {

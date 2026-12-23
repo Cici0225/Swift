@@ -1,7 +1,8 @@
 // 强制统合页（第 6 步）：关注 / 搜索不随平台切换，一套界面装四平台。
 // 关注：标题居中 + 页内搜索框（弹框过滤关注吧/本地话题）+ 私信右上
-// 胶囊（用户 2026-12-22 12:16 纠正）+ 一键签到整行 + 贴吧关注吧双列
-// 网格 + 本地关注话题一列（LocalTopicStore，不按平台区分，点进综合
+// 胶囊（用户 2026-12-22 12:16 纠正）+ 贴吧关注吧双列网格 +
+// 列表下方一键签到整行（2026-12-23 移到列表下面）+
+// 本地关注话题一列（LocalTopicStore，不按平台区分，点进综合
 // 话题页）；通知区已删（通知走底栏角标/各平台消息入口）。
 // 搜索：自带可见搜索框 + 右侧筛选四平台勾选（默认微博/贴吧/知乎开、
 // X 关并记忆）+ 热榜（点词进话题页）/话题（本日各平台最热门
@@ -49,7 +50,18 @@ struct UnifiedDetailDestination: View {
             id: id, onClose: { onClose() },
             authorName: post.author.name,
             authorAvatarURL: post.author.avatarURL,
-            forumName: post.source?.name)
+            forumName: post.source?.name,
+            // 预缓存种子秒开（2026-12-23）：信息流已有标题/
+            // 正文/配图直接渲染主楼，砍全屏加载动画。
+            seed: TiebaThreadSeed(
+              title: post.title, text: post.body.plainText,
+              imageURLs: post.media.filter { $0.kind == .image }.map(\.url),
+              authorID: Int64(post.author.id) ?? 0,
+              authorName: post.author.name,
+              authorPortrait: post.author.portrait,
+              createdAt: post.createdAt,
+              likeCount: post.counts.likes ?? 0,
+              isLiked: post.viewerState.isLiked))
         } else {
           ContentUnavailableView("无法打开详情", systemImage: "exclamationmark.triangle")
         }
@@ -207,21 +219,6 @@ struct UnifiedFollowingView: View {
     NavigationStack(path: $path) {
       List {
         Section {
-          Button { model.signAllTieba() } label: {
-            HStack(spacing: 12) {
-              Image(systemName: "checkmark.seal")
-                .frame(width: 32, height: 32)
-                .background(Color.blue.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
-                .foregroundStyle(.blue)
-              VStack(alignment: .leading, spacing: 2) {
-                Text("一键签到").foregroundStyle(.primary)
-                Text(ShellTiebaSignState.shared.text ?? "签到全部关注的吧")
-                  .font(.footnote).foregroundStyle(.secondary)
-              }
-              Spacer()
-              if ShellTiebaSignState.shared.isSigning { ProgressView() }
-            }
-          }
           if let forumsError {
             Text("关注的吧加载失败：\(forumsError)")
               .font(.footnote).foregroundStyle(.secondary)
@@ -244,6 +241,28 @@ struct UnifiedFollowingView: View {
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
           }
+          // 一键签到放贴吧列表下面（2026-12-23 用户要求），
+          // 原生胶囊控件（.glass 液态玻璃按钮，不手搓形状）。
+          Button { model.signAllTieba() } label: {
+            HStack(spacing: 12) {
+              Image(systemName: "checkmark.seal")
+                .foregroundStyle(.blue)
+              VStack(alignment: .leading, spacing: 2) {
+                Text("一键签到").foregroundStyle(.primary)
+                Text(ShellTiebaSignState.shared.text ?? "签到全部关注的吧")
+                  .font(.footnote).foregroundStyle(.secondary)
+              }
+              Spacer()
+              if ShellTiebaSignState.shared.isSigning { ProgressView() }
+            }
+            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Capsule())
+          }
+          .buttonStyle(.glass)
+          .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+          .listRowBackground(Color.clear)
+          .listRowSeparator(.hidden)
         } header: {
           Text("贴吧 · 关注的吧")
         }

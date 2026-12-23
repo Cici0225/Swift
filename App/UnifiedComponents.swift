@@ -329,6 +329,9 @@ struct UnifiedMediaSection: View {
   var layout: Layout = .grid
   var maxCount = 9
   var onPlayVideo: ((URL) -> Void)? = nil
+  /// 大图查看器翻页池（知乎图文混排单图渲染时传全组，
+  /// 点开仍可左右翻全部配图）；nil 用本区 shown。
+  var viewerPool: [UnifiedMedia]? = nil
   @AppStorage(UnifiedSettings.showSensitiveMediaKey)
   private var showSensitiveMedia = false
   /// 全局媒体加载（阅读设置）：manual 时壳层媒体默认不加载，
@@ -453,7 +456,7 @@ struct UnifiedMediaSection: View {
         if media.kind == .video {
           onPlayVideo?(media.url)
         } else {
-          let images = shown.filter { $0.kind != .video }
+          let images = (viewerPool ?? shown).filter { $0.kind != .video }
           let start = images.firstIndex(where: { $0.id == media.id }) ?? 0
           viewerRequest = UnifiedImageViewerRequest(
             urls: images.map(\.url), index: start)

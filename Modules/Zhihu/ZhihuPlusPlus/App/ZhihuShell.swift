@@ -185,9 +185,36 @@ public struct ZhihuSearchPage: Sendable {
     public let hasMore: Bool
 }
 
+/// 正文图文块（2026-12-23 知乎重排版）：按 HTML 原顺序拆，
+/// 图片留在对应段落下面，长文不再正文一段、图片全堆文末。
+public struct ZhihuBodyBlock: Sendable {
+    public enum Kind: Sendable { case text, image }
+    public let kind: Kind
+    public let text: String?
+    public let imageURL: URL?
+    public let imageWidth: Int?
+    public let imageHeight: Int?
+
+    public init(text: String) {
+        kind = .text
+        self.text = text
+        imageURL = nil
+        imageWidth = nil
+        imageHeight = nil
+    }
+
+    public init(imageURL: URL, width: Int?, height: Int?) {
+        kind = .image
+        text = nil
+        self.imageURL = imageURL
+        imageWidth = width
+        imageHeight = height
+    }
+}
+
 /// 统一详情 DTO：回答 / 文章 / 想法 / 问题同一结构。
-/// bodyText 为保留段落换行的纯文本，图片单独抽到 imageURLs
-/// （图文交错顺序暂丢失，统一详情先跑通，显示优化后续步）。
+/// bodyText 为保留段落换行的纯文本（搜索/摘要用），imageURLs
+/// 为全部配图，bodyBlocks 为图文混排顺序（详情渲染用）。
 public struct ZhihuDetailItem: Sendable {
     public let id: String  // "kind:rawID"，与 feed 条目 id 一致
     public let kindLabel: String
@@ -221,6 +248,8 @@ public struct ZhihuDetailItem: Sendable {
     public var topics: [String] = []
     /// 回答所属问题 id（右胶囊问题标题路由），其余形态为 nil。
     public var questionID: String? = nil
+    /// 图文混排块（HTML 原顺序）；为空时壳层回退旧渲染。
+    public var bodyBlocks: [ZhihuBodyBlock] = []
 }
 
 /// 作者主页资料 DTO（第二包 C 组：统一作者主页用，

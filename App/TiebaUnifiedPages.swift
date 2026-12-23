@@ -23,6 +23,10 @@ struct TiebaFollowingFeedView: View {
     let adapter = TiebaUnifiedAdapter()
     _model = State(initialValue: UnifiedFeedModel(
       cacheName: "tieba.\(mode.rawValue)",
+      // 单平台推荐页同开 20 条预缓存，切入立刻续拉补齐
+      // （2026-12-23 用户定）；关注态不预缓存。
+      prefetchEnabled: mode == .recommend,
+      prefetchBatchSize: 20,
       fetch: { cursor in
         UnifiedFeedFetchResult(page: mode == .following
           ? try await adapter.followingPage(cursor: cursor)

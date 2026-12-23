@@ -38,6 +38,8 @@ struct ThreadDetailView: View {
     private let initialAuthorName: String?
     private let initialAuthorAvatarURL: URL?
     private let initialForumName: String?
+    /// 种子标题（预缓存秒开）：接口返回前主楼标题占位。
+    private let initialTitle: String?
 
     @State private var threadPage: ThreadPage?
     @State private var posts: [Post] = []
@@ -129,7 +131,8 @@ struct ThreadDetailView: View {
         usesSystemBack: Bool = true,
         initialAuthorName: String? = nil,
         initialAuthorAvatarURL: URL? = nil,
-        initialForumName: String? = nil
+        initialForumName: String? = nil,
+        initialTitle: String? = nil
     ) {
         self.account = account
         self.threadID = threadID
@@ -149,6 +152,7 @@ struct ThreadDetailView: View {
         self.initialAuthorName = initialAuthorName
         self.initialAuthorAvatarURL = initialAuthorAvatarURL
         self.initialForumName = initialForumName
+        self.initialTitle = initialTitle
         _pendingInitialPostID = State(initialValue: initialPostID)
         _pendingInitialDestination = State(initialValue: initialDestination)
     }
@@ -563,10 +567,12 @@ struct ThreadDetailView: View {
 
     @ViewBuilder
     private var primaryContent: some View {
-        if isLoading && didLoad == false {
-            ReaderStateView.loading(
-                isResumingReadingPosition ? "正在恢复上次阅读位置" : "正在加载帖子"
-            )
+        if isLoading && didLoad == false && mainPost == nil {
+            // 砍加载动画（2026-12-23）：有预缓存种子/列表摘要
+            // 主楼时首帧直接渲染（见 mainPost 兜底），不再全屏
+            // 转圈；无种子才保留加载态。恢复阅读位置同理，
+            // 内容先显、定位随后跳。
+            ReaderStateView.loading("正在加载帖子")
         } else if isMainPostBlocked {
             ReaderStateScrollView(refresh: { await reload() }) {
                 ReaderStateView.empty(
@@ -622,7 +628,7 @@ struct ThreadDetailView: View {
                 }
                 PostRowView(
                     post: mainPost,
-                    threadTitle: threadPage?.thread.title,
+                    threadTitle: threadPage?.thread.title ?? initialTitle,
                     threadAuthorID: threadAuthorID,
                     isMainPost: true,
                     onOpenSubposts: openSubpostsIfPossible,
@@ -684,7 +690,7 @@ struct ThreadDetailView: View {
         let visibleReplyPosts = replyPosts
         let visibleReplyCount = visibleReplyPosts.count
 
-        if visibleReplyPosts.isEmpty, isLoading == false {
+        if visibleReplyPosts.isEmpty, isLoading == false, didLoad {
             ReaderStateView.empty(
                 title: "暂无回复",
                 message: seeLz ? "这个帖子暂时没有楼主回复。" : "这个帖子暂时没有更多回复。",
@@ -1600,6 +1606,9 @@ struct ThreadDetailView: View {
 
     private var mainPost: Post? {
         threadPage?.mainPost ?? posts.first { $0.floor == 1 }
+            // 种子秒开：接口未返回前用预缓存/列表摘要主楼渲染，
+            // 返回后 threadPage 真主楼自然替换。
+            ?? mainPostFallback?.post(for: threadID)
     }
 
     private var resolvedOwnThreadDeletionTarget: OwnThreadDeletionTarget? {

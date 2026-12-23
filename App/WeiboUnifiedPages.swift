@@ -60,6 +60,10 @@ struct WeiboFeedListView: View {
     let adapter = WeiboUnifiedAdapter()
     _model = State(initialValue: UnifiedFeedModel(
       cacheName: mode == .recommend ? "weibo.recommend" : "weibo.home",
+      // 单平台推荐页同开 20 条预缓存，切入立刻续拉补齐
+      // （聚合份额少易到底，2026-12-23 用户定）；关注不预缓存。
+      prefetchEnabled: mode == .recommend,
+      prefetchBatchSize: 20,
       fetch: { cursor in
         UnifiedFeedFetchResult(page: mode == .recommend
           ? try await adapter.recommendPage(cursor: cursor)

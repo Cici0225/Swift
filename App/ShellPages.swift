@@ -68,9 +68,11 @@ struct AggregateFeedView: View {
       fallbackCacheName: nil,
       // 只有聚合关注按时间线；推荐交错混排保留各平台推荐序。
       sortsByTime: mode == .following,
-      // 只有推荐流预缓存下一批（约 30 条含评论预取），
-      // 关注流按时间线不提前缓存（2026-12-23 用户定）。
+      // 只有推荐流预缓存下一批（含评论预取），关注流按
+      // 时间线不提前缓存（2026-12-23 用户定）。聚合批次
+      // 容量 50 条：三平台混排单平台份额才够（同日提升）。
       prefetchEnabled: mode == .recommend,
+      prefetchBatchSize: 50,
       fetch: { cursor in try await fetcher.fetch(cursor: cursor) }))
   }
 

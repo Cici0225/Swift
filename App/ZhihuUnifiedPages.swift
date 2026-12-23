@@ -61,6 +61,11 @@ struct ZhihuFeedListView: View {
     }
     _model = State(initialValue: UnifiedFeedModel(
       cacheName: cacheName,
+      // 单平台推荐（home）同开 20 条预缓存，切入立刻续拉
+      // 补齐（聚合里知乎份额少刷几条就到底，2026-12-23
+      // 用户定）；关注/发现/热榜不预缓存。
+      prefetchEnabled: surface == .home,
+      prefetchBatchSize: 20,
       fetch: { cursor in
         UnifiedFeedFetchResult(
           page: try await adapter.feedPage(surface: surface, cursor: cursor))
@@ -173,19 +178,32 @@ struct UnifiedZhihuDetailView: View {
         if let title = detail.title, !title.isEmpty {
           Text(title).font(.title3.weight(.bold))
         }
-        ForEach(Array(paragraphs(detail.body.plainText).enumerated()), id: \.offset) { _, paragraph in
-          UnifiedRichTextView(
-            parsing: paragraph,
-            onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .combined) },
-            onMention: { authorRoute = .mention(platform: .zhihu, name: $0) })
-            .font(UnifiedReadingStyle.font(
-              family: readingFontFamily,
-              size: UnifiedReadingStyle.bodyFontSize(level: readingFontSize)))
-            .lineSpacing(UnifiedReadingStyle.lineSpacing(level: readingLineSpacing))
-            .textSelection(.enabled)
-        }
-        UnifiedMediaSection(media: detail.media, layout: .stack, maxCount: 99) {
-          playingVideo = $0
+        // 知乎重排版（2026-12-23 用户）：长文配图留在原位置，
+        // 按图文块顺序渲染，图片在对应段落行下面；无块（旧
+        // 快照/接口无图）回退全文 + 图片堆文末。
+        if detail.bodyBlocks?.isEmpty != false {
+          ForEach(Array(paragraphs(detail.body.plainText).enumerated()), id: \.offset) { _, paragraph in
+            paragraphView(paragraph)
+          }
+          UnifiedMediaSection(media: detail.media, layout: .stack, maxCount: 99) {
+            playingVideo = $0
+          }
+        } else {
+          ForEach(Array((detail.bodyBlocks ?? []).enumerated()), id: \.offset) { _, block in
+            switch block.kind {
+            case .text:
+              if let text = block.text, !text.isEmpty {
+                paragraphView(text)
+              }
+            case .image:
+              if let media = block.media {
+                UnifiedMediaSection(
+                  media: [media], layout: .stack, maxCount: 1,
+                  onPlayVideo: { playingVideo = $0 },
+                  viewerPool: detail.media)
+              }
+            }
+          }
         }
         countsBar(detail)
         if !related.isEmpty {
@@ -262,6 +280,18 @@ struct UnifiedZhihuDetailView: View {
     } else {
       actionError = "该作者为匿名用户，没有可打开的主页"
     }
+  }
+
+  private func paragraphView(_ paragraph: String) -> some View {
+    UnifiedRichTextView(
+      parsing: paragraph,
+      onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .combined) },
+      onMention: { authorRoute = .mention(platform: .zhihu, name: $0) })
+      .font(UnifiedReadingStyle.font(
+        family: readingFontFamily,
+        size: UnifiedReadingStyle.bodyFontSize(level: readingFontSize)))
+      .lineSpacing(UnifiedReadingStyle.lineSpacing(level: readingLineSpacing))
+      .textSelection(.enabled)
   }
 
   private func paragraphs(_ text: String) -> [String] {

@@ -117,15 +117,48 @@ public final class TiebaShellController {
     }
 }
 
+/// 帖子种子（2026-12-23）：壳层预缓存/信息流已有的标题、正文、
+/// 配图随路由进详情，首帧直接渲染主楼秒开，不再全屏转圈；
+/// 接口返回后以真数据为准替换。字段均为宿主已知信息。
+public struct TiebaThreadSeed: Equatable, Sendable {
+    public let title: String?
+    public let text: String
+    public let imageURLs: [URL]
+    public let authorID: Int64
+    public let authorName: String
+    public let authorPortrait: String?
+    public let createdAt: Date?
+    public let likeCount: Int
+    public let isLiked: Bool
+
+    public init(
+        title: String?, text: String, imageURLs: [URL],
+        authorID: Int64, authorName: String, authorPortrait: String?,
+        createdAt: Date?, likeCount: Int, isLiked: Bool
+    ) {
+        self.title = title
+        self.text = text
+        self.imageURLs = imageURLs
+        self.authorID = authorID
+        self.authorName = authorName
+        self.authorPortrait = authorPortrait
+        self.createdAt = createdAt
+        self.likeCount = likeCount
+        self.isLiked = isLiked
+    }
+}
+
 /// 呈现型路由（模块内部）。
 enum TiebaShellRoute: Equatable {
     case settings
     case forum(name: String, id: Int64)
     /// authorName/authorAvatarURL/forumName 为宿主已知信息，
-    /// 供统一详情 chrome 加载前占位（加载后以接口为准）。
+    /// 供统一详情 chrome 加载前占位（加载后以接口为准）；
+    /// seed 为预缓存种子主楼，首帧秒开（2026-12-23）。
     case thread(
         id: Int64, authorName: String? = nil,
-        authorAvatarURL: URL? = nil, forumName: String? = nil)
+        authorAvatarURL: URL? = nil, forumName: String? = nil,
+        seed: TiebaThreadSeed? = nil)
 }
 
 // MARK: - 壳层 DTO
@@ -1621,14 +1654,18 @@ private struct TiebaRouteRootView: View {
                     threadCount: 0
                 )
             )
-        case let .thread(id, authorName, authorAvatarURL, forumName):
+        case let .thread(id, authorName, authorAvatarURL, forumName, seed):
             ThreadDetailView(
                 account: runtime.account, threadID: id,
+                mainPostFallback: seed.flatMap {
+                    ThreadMainPostFallback(seed: $0, threadID: id)
+                },
                 unifiedChrome: true, onClose: onClose,
                 usesSystemBack: embedded,
                 initialAuthorName: authorName,
                 initialAuthorAvatarURL: authorAvatarURL,
-                initialForumName: forumName)
+                initialForumName: forumName,
+                initialTitle: seed?.title)
         }
     }
 }
@@ -1883,17 +1920,19 @@ extension TiebaEntry {
         private let authorName: String?
         private let authorAvatarURL: URL?
         private let forumName: String?
+        private let seed: TiebaThreadSeed?
         private let onClose: @MainActor () -> Void
 
         public init(
             id: Int64, onClose: @escaping @MainActor () -> Void,
             authorName: String? = nil, authorAvatarURL: URL? = nil,
-            forumName: String? = nil
+            forumName: String? = nil, seed: TiebaThreadSeed? = nil
         ) {
             self.id = id
             self.authorName = authorName
             self.authorAvatarURL = authorAvatarURL
             self.forumName = forumName
+            self.seed = seed
             self.onClose = onClose
         }
 
@@ -1902,7 +1941,8 @@ extension TiebaEntry {
             TiebaRouteRootView(
                 route: .thread(
                     id: id, authorName: authorName,
-                    authorAvatarURL: authorAvatarURL, forumName: forumName),
+                    authorAvatarURL: authorAvatarURL, forumName: forumName,
+                    seed: seed),
                 runtime: runtime,
                 readingPreferencesStore: runtime.readingPreferencesStore,
                 onClose: onClose, embedded: true)

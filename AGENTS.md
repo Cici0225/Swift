@@ -9,8 +9,10 @@ Swift 是贴吧 + 知乎 + 微博/X 三合一 iOS 客户端（自用侧载，不
   以贴吧为基底，把其他平台核心内容拆到只剩内容接口接入，先跑起来
   再整体统一视觉，不搞两层妥协。用户只看不发言，优先级按阅读体验排。
 - 聚合混排只含微博/贴吧/知乎；X 需梯子，只保留独立入口与可选搜索位。
-- 图标：纯白底黑色液态玻璃雨燕（占宽约 72% 居中）；入仓 SVG 为描摹近似版，
-  定稿图由用户在侧载工具更换，不重新描摹出包。
+- 图标：纯白底黑色液态玻璃雨燕（占宽约 72% 居中）；2026-12-23 用户定
+  下一版起用定稿图彩色分层描摹 SVG（workspace/imagine_media/
+  swift-black-icon-final.svg）替换 App/AppIcon.icon/Assets/swift.svg 入仓，
+  攒下一包 CI + 真机验 Icon Composer 兼容与桌面效果。
 
 ## 架构边界（2026-12-22 统一架构现状）
 - 全 SwiftUI + XcodeGen（project.yml：TiebaModule/ZhihuModule/WeiboModule

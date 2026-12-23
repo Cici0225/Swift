@@ -208,6 +208,7 @@ extension ZhihuEntry {
             // 回答右胶囊是问题标题（非话题）：带 questionID 点进问题详情，
             // topics 保持空——详情接口未返回所属问题的话题，不冒充。
             item.questionID = detail.questionID
+            item.bodyBlocks = bodyBlocks(fromHTML: detail.html, cover: detail.titleImage)
             return item
         case .pin:
             let pin = try await ZhihuAPI.pin(rawID)
@@ -229,6 +230,7 @@ extension ZhihuEntry {
                 relatedItems: [])
             item.authorID = pin.author?.id ?? ""
             item.authorProfileKey = pin.author?.profileKey
+            item.bodyBlocks = bodyBlocks(fromHTML: pin.html, cover: nil)
             return item
         case .question:
             let question = try await ZhihuAPI.question(rawID)
@@ -263,6 +265,7 @@ extension ZhihuEntry {
             item.authorProfileKey = question.author?.profileKey
             // 真话题来源：问题详情 topics 字段（questionInclude 含 topics）。
             item.topics = question.topics
+            item.bodyBlocks = bodyBlocks(fromHTML: question.detailHTML, cover: nil)
             return item
         default:
             throw ZhihuError(message: "暂不支持打开该知乎内容")
@@ -557,8 +560,84 @@ extension ZhihuEntry {
             if let url = URL(string: raw), !urls.contains(url) {
                 urls.append(url)
             }
-            if urls.count >= 20 { break }
+            if urls.count >= 99 { break }
         }
         return urls
+    }
+
+    /// 图文混排拆块（2026-12-23 知乎重排版）：以 <img> 为界切
+    /// HTML，图片前后的文字各自成段、图片留在原位置；图注
+    /// figcaption 在图后文字段里，自然落在图片下面。封面图
+    /// 不在正文里时置于最前（与旧 imageURLs 口径一致），
+    /// 已在正文出现则不重复。公式图等小图同样按原位展示。
+    static func bodyBlocks(fromHTML html: String, cover: URL?) -> [ZhihuBodyBlock] {
+        var blocks: [ZhihuBodyBlock] = []
+        var seenImages: Set<String> = []
+        func appendText(_ segment: String) {
+            for paragraph in bodyText(fromHTML: segment)
+                .components(separatedBy: "\n")
+            {
+                let trimmed = paragraph.trimmingCharacters(in: .whitespaces)
+                if !trimmed.isEmpty {
+                    blocks.append(ZhihuBodyBlock(text: trimmed))
+                }
+            }
+        }
+        func appendImage(url: URL, width: Int?, height: Int?) {
+            guard seenImages.insert(url.absoluteString).inserted else { return }
+            blocks.append(ZhihuBodyBlock(
+                imageURL: url, width: width, height: height))
+        }
+        // 封面已在正文里出现时不置顶，留在它原来的位置。
+        if let cover, !html.contains(cover.absoluteString) {
+            appendImage(url: cover, width: nil, height: nil)
+        }
+        let pattern = "<img\\b[^>]*>"
+        guard let regex = try? NSRegularExpression(
+            pattern: pattern, options: .caseInsensitive)
+        else {
+            appendText(html)
+            return blocks
+        }
+        var cursor = html.startIndex
+        var imageCount = 0
+        for match in regex.matches(
+            in: html, range: NSRange(html.startIndex..., in: html))
+        {
+            guard let range = Range(match.range, in: html) else { continue }
+            appendText(String(html[cursor..<range.lowerBound]))
+            cursor = range.upperBound
+            let tag = String(html[range])
+            // 原图优先 data-original / data-actualsrc，src 兜底
+            // （懒加载占位图不能当正文图）。
+            guard let raw = attribute("data-original", in: tag)
+                ?? attribute("data-actualsrc", in: tag)
+                ?? attribute("src", in: tag),
+                let url = URL(string: HTML.decodeEntities(raw)),
+                url.scheme == "http" || url.scheme == "https"
+            else { continue }
+            appendImage(
+                url: url,
+                width: attribute("data-rawwidth", in: tag).flatMap(Int.init)
+                    ?? attribute("width", in: tag).flatMap(Int.init),
+                height: attribute("data-rawheight", in: tag).flatMap(Int.init)
+                    ?? attribute("height", in: tag).flatMap(Int.init))
+            imageCount += 1
+            if imageCount >= 99 { break }
+        }
+        appendText(String(html[cursor...]))
+        return blocks
+    }
+
+    private static func attribute(_ name: String, in tag: String) -> String? {
+        let pattern = "\(name)\\s*=\\s*\"([^\"]+)\""
+        guard let regex = try? NSRegularExpression(
+            pattern: pattern, options: .caseInsensitive),
+            let match = regex.firstMatch(
+                in: tag, range: NSRange(tag.startIndex..., in: tag)),
+            let range = Range(match.range(at: 1), in: tag)
+        else { return nil }
+        let value = String(tag[range])
+        return value.isEmpty ? nil : value
     }
 }

@@ -144,6 +144,11 @@ final class UnifiedFeedModel {
       }
     }
     await refresh()
+    // 首载被转场/分页取消时 hasLoaded 仍假、列表纯空白：
+    // 脱离已取消上下文补拉一次（话题页同族修法）。
+    if !hasLoaded {
+      await Task { await self.refresh() }.value
+    }
   }
 
   func refresh() async {
@@ -779,7 +784,8 @@ struct UnifiedPostListView<Header: View, ErrorAccessory: View>: View {
 
   @ViewBuilder
   private var footer: some View {
-    if isLoading {
+    if isLoading || !hasLoaded {
+      // 未加载完成绝不纯空白（run #101 首页黑空白）：转圈兜底。
       ProgressView().padding(.vertical, 16)
     } else if showsEmptyState, hasLoaded, items.isEmpty, error == nil {
       ContentUnavailableView(

@@ -36,6 +36,30 @@ struct ThreadMainPostFallback: Equatable, Hashable, Sendable {
         isLiked = thread.isLiked
     }
 
+    /// 壳层预缓存种子转主楼兜底（2026-12-23 秒开）：正文与
+    /// 配图按种子顺序拼块，接口返回后被真主楼替换。
+    init?(seed: TiebaThreadSeed, threadID: Int64) {
+        var seedBlocks: [ContentBlock] = []
+        let text = seed.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty == false { seedBlocks.append(.text(text)) }
+        seedBlocks += seed.imageURLs.map {
+            .image(ImageContent(
+                thumbnailURL: $0, originalURL: $0,
+                width: 1200, height: 900, showOriginalButton: false))
+        }
+        guard seedBlocks.isEmpty == false else { return nil }
+        self.threadID = threadID
+        postID = nil
+        author = UserSummary(
+            id: seed.authorID, name: seed.authorName,
+            displayName: seed.authorName,
+            portrait: seed.authorPortrait ?? "")
+        createdAt = seed.createdAt
+        blocks = seedBlocks
+        likeCount = seed.likeCount
+        isLiked = seed.isLiked
+    }
+
     func post(for requestedThreadID: Int64) -> Post? {
         guard requestedThreadID == threadID, blocks.isEmpty == false else { return nil }
         return Post(

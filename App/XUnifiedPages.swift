@@ -60,6 +60,10 @@ struct XFeedListView: View {
     let adapter = XUnifiedAdapter()
     _model = State(initialValue: UnifiedFeedModel(
       cacheName: mode == .recommend ? "x.forYou" : "x.home",
+      // 单平台推荐（为你）同开 20 条预缓存，切入立刻续拉
+      // 补齐（2026-12-23 用户定）；关注时间线不预缓存。
+      prefetchEnabled: mode == .recommend,
+      prefetchBatchSize: 20,
       fetch: { cursor in
         UnifiedFeedFetchResult(page: mode == .recommend
           ? try await adapter.forYouPage(cursor: cursor)
