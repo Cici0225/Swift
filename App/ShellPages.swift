@@ -408,8 +408,17 @@ struct MyPageView: View {
   var topBarCollapsed = false
   private var accountsModel: MyAccountsModel { MyAccountsModel.shared }
   private var accounts: [ShellAccountRow] { accountsModel.rows }
+  private var query: String {
+    myQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+  private func matches(_ texts: String...) -> Bool {
+    query.isEmpty || texts.contains {
+      $0.localizedCaseInsensitiveContains(query)
+    }
+  }
   @State private var authorRoute: UnifiedAuthorRoute?
   @State private var showingSettings = false
+  @State private var myQuery = ""
   @State private var showingAddAccount = false
   @State private var loginPlatform: UnifiedPlatform?
   @State private var removingAccount: ShellAccountRow?
@@ -420,7 +429,9 @@ struct MyPageView: View {
       List {
         // 账号信息留在我的页本体（不进设置页，2026-12-23 重构）。
         Section {
-          ForEach(accounts) { account in
+          ForEach(accounts.filter {
+            matches($0.name ?? "", $0.platform.rawValue, $0.detail ?? "")
+          }) { account in
             accountRow(account)
           }
           Button { showingAddAccount = true } label: {
@@ -433,25 +444,33 @@ struct MyPageView: View {
 
         // 依次：关注用户 / 浏览历史 / 我的收藏 / 离线缓存。
         Section {
+          if matches("关注用户") {
           NavigationLink {
             FollowingUsersView()
           } label: {
             Label("关注用户", systemImage: "person.2")
           }
+          }
+          if matches("浏览历史") {
           NavigationLink {
             BrowsingHistoryView()
           } label: {
             Label("浏览历史", systemImage: "clock.arrow.circlepath")
           }
+          }
+          if matches("我的收藏", "收藏") {
           NavigationLink {
             MyFavoritesView()
           } label: {
             Label("我的收藏", systemImage: "star")
           }
+          }
+          if matches("离线缓存", "本地保存") {
           NavigationLink {
             OfflineCacheView()
           } label: {
             Label("离线缓存", systemImage: "arrow.down.doc")
+          }
           }
         }
       }
@@ -466,6 +485,8 @@ struct MyPageView: View {
       .toolbar(.hidden, for: .navigationBar)
       .safeAreaInset(edge: .top, spacing: 0) {
         ShellTopBar(title: "我的") {
+          ShellTopBarSearchField(placeholder: "搜索", text: $myQuery)
+        } trailing: {
           Button { showingSettings = true } label: {
             ShellTopBarCircleIcon(systemName: "gearshape")
           }
