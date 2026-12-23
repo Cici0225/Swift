@@ -374,6 +374,13 @@ struct UnifiedFollowingUsersPage: Sendable {
   var totalCount: Int? = nil
 }
 
+/// 用户页计数点开的关系列表种类（四平台同口径）。
+enum UnifiedRelationshipKind: String, Hashable, Sendable {
+  case followers
+  case following
+  var title: String { self == .followers ? "关注者" : "关注了" }
+}
+
 /// 未登录与加载失败分开：分区占位提示登录，不冒充空列表，
 /// 也不与网络/接口错误混为一谈。
 enum UnifiedFollowingError: Error, LocalizedError {

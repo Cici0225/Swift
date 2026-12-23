@@ -57,6 +57,34 @@ final class UnifiedImageCache {
     memory.object(forKey: url as NSURL)
   }
 
+  /// 大图查看器原图加载：不降采样（列表图 1200px 降采样
+  /// 放大看会糊），Referer/UA 与列表同口径；结果回填内存
+  /// 缓存，列表同 URL 之后直接命中。
+  func loadFull(_ url: URL) async -> UIImage? {
+    var request = URLRequest(url: url)
+    request.cachePolicy = .returnCacheDataElseLoad
+    if let host = url.host, host.contains("sinaimg") || host.contains("weibo") {
+      request.setValue("https://weibo.com/", forHTTPHeaderField: "Referer")
+    } else if let host = url.host, host.hasSuffix("twimg.com") {
+      request.setValue("https://x.com/", forHTTPHeaderField: "Referer")
+    }
+    request.setValue(
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+        + "(KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36",
+      forHTTPHeaderField: "User-Agent")
+    guard let (data, response) = try? await URLSession.shared.data(for: request),
+      (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
+      let image = UIImage(data: data)
+    else {
+      URLCache.shared.removeCachedResponse(for: request)
+      return cached(url)
+    }
+    memory.setObject(
+      image, forKey: url as NSURL,
+      cost: Int(image.size.width * image.size.height * 4))
+    return image
+  }
+
   func load(_ url: URL) async -> UIImage? {
     if let hit = cached(url) { return hit }
     if let task = inFlight[url] { return await task.value }

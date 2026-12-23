@@ -7,7 +7,6 @@ struct UnifiedCommentRow: View {
   let comment: UnifiedComment
   let isChild: Bool
   let isLoggedIn: Bool
-  let expanded: Bool
   let onLike: (UnifiedComment) -> Void
   let onReply: (UnifiedComment) -> Void
   let onExpand: (UnifiedComment) -> Void
@@ -15,12 +14,29 @@ struct UnifiedCommentRow: View {
   var onAuthor: ((UnifiedComment) -> Void)? = nil
   var onTopic: ((String) -> Void)? = nil
   var onMention: ((String) -> Void)? = nil
+  /// sheet 内父评论行隐藏预览框（回复在下方列表全量展示）。
+  var showsChildren = true
   @AppStorage(UnifiedSettings.readingFontFamilyKey)
   private var readingFontFamily = "system"
   @AppStorage(UnifiedSettings.readingFontSizeKey)
   private var readingFontSize = "standard"
   @AppStorage(UnifiedSettings.readingLineSpacingKey)
   private var readingLineSpacing = "standard"
+  @State private var viewerRequest: UnifiedImageViewerRequest?
+
+  private var previewChildren: [UnifiedComment] {
+    Array(comment.children.prefix(3).map(\.comment))
+  }
+  private var showsOpenAll: Bool {
+    comment.childCount > previewChildren.count
+      || comment.children.count > previewChildren.count
+      || (comment.childCount == 0 && !comment.children.isEmpty)
+  }
+  private var openAllTitle: String {
+    let total = max(comment.childCount, comment.children.count)
+    return total > previewChildren.count
+      ? "查看全部\(total)条回复" : "查看全部回复"
+  }
 
   var body: some View {
   VStack(alignment: .leading, spacing: 6) {
@@ -69,7 +85,7 @@ struct UnifiedCommentRow: View {
         .lineSpacing(UnifiedReadingStyle.lineSpacing(level: readingLineSpacing))
         .textSelection(.enabled)
     }
-    ForEach(comment.media) { media in
+    ForEach(Array(comment.media.enumerated()), id: \.offset) { offset, media in
       CachedRemoteImage(url: media.displayURL) { image in
         image.resizable().scaledToFit()
       } placeholder: {
@@ -77,36 +93,54 @@ struct UnifiedCommentRow: View {
       }
       .frame(maxWidth: 220, alignment: .leading)
       .clipShape(RoundedRectangle(cornerRadius: 10))
-    }
-    HStack(spacing: 16) {
-      if isLoggedIn {
-        Button("回复") { onReply(comment) }
-          .font(.caption)
+      .contentShape(Rectangle())
+      // 评论图点开大图，与帖子媒体同一查看器（整组翻页）。
+      .onTapGesture {
+        let images = comment.media.filter { $0.kind != .video }
+        let start = images.firstIndex(where: { $0.id == media.id }) ?? offset
+        viewerRequest = UnifiedImageViewerRequest(
+          urls: images.map(\.url), index: start)
       }
-      if !isChild, comment.childCount > comment.children.count,
-        !expanded
-      {
-        Button("展开 \(comment.childCount) 条回复") {
-          onExpand(comment)
-        }
+    }
+    if isLoggedIn {
+      Button("回复") { onReply(comment) }
         .font(.caption)
-      }
     }
-    if !comment.children.isEmpty {
+    // 楼中楼打开方式与贴吧统一（2026-12-23 用户定）：灰框预览
+    // 前 3 条 +「查看全部N条回复 >」，点开 sheet 看全部（父评论
+    // 置顶 + 回复列表分页），不再行内展开。微博此前行内展开
+    // 拉取失败/为空时按钮消失且无重试，看起来打不开；sheet 内
+    // 有加载/失败重试/空态。childCount 接口未下发（0）但已有
+    // 预览时也给入口，不把楼中楼堵死。
+    if showsChildren, !isChild, !previewChildren.isEmpty || comment.childCount > 0 {
       VStack(alignment: .leading, spacing: 10) {
-        ForEach(comment.children.map(\.comment)) { child in
+        ForEach(previewChildren) { child in
           UnifiedCommentRow(
               comment: child, isChild: true, isLoggedIn: isLoggedIn,
-              expanded: true, onLike: onLike, onReply: onReply, onExpand: onExpand,
+              onLike: onLike, onReply: onReply, onExpand: onExpand,
               onAuthor: onAuthor, onTopic: onTopic, onMention: onMention)
         }
+        if showsOpenAll {
+          Button { onExpand(comment) } label: {
+            HStack(spacing: 2) {
+              Text(openAllTitle)
+              Image(systemName: "chevron.right")
+                .font(.footnote.weight(.semibold))
+            }
+            .font(.footnote)
+            .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+        }
       }
-      .padding(.leading, 18)
+      .padding(.horizontal, 12)
       .padding(.vertical, 8)
       .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
     }
   }
   .padding(.vertical, 4)
+  .unifiedImageViewer($viewerRequest)
 }
 }
 
@@ -123,7 +157,6 @@ final class CommentThreadModel {
   private(set) var hasMore = false
   private(set) var loaded = false
   private(set) var error: String?
-  private(set) var expanded: Set<String> = []
   private var cursor: String?
 
   func load(
@@ -149,18 +182,6 @@ final class CommentThreadModel {
     }
   }
 
-  /// 展开楼中楼：先标记展开再拉取，失败由调用方报错。
-  func expand(
-    _ comment: UnifiedComment,
-    fetch: () async throws -> [UnifiedComment]
-  ) async throws {
-    expanded.insert(comment.id.rawID)
-    let children = try await fetch()
-    if let index = comments.firstIndex(where: { $0.id == comment.id }) {
-      comments[index].children = children.map(UnifiedCommentBox.init)
-    }
-  }
-
   func update(_ id: UnifiedPostID, _ mutate: (inout UnifiedComment) -> Void) {
     for index in comments.indices {
       if comments[index].id == id {
@@ -177,7 +198,7 @@ final class CommentThreadModel {
     }
   }
 
-  /// 插入刚发表的评论。回复顶层评论→挂到其楼中楼并展开；
+  /// 插入刚发表的评论。回复顶层评论→挂到其楼中楼预览；
   /// 新评论→插顶。回复楼中楼子评论（父级不在顶层）返回 false，
   /// 由调用方决定刷新回读还是插顶，不在此编造位置。
   @discardableResult
@@ -187,7 +208,6 @@ final class CommentThreadModel {
       else { return false }
       comments[index].children.append(UnifiedCommentBox(created))
       comments[index].childCount += 1
-      expanded.insert(replyTo.id.rawID)
       return true
     }
     comments.insert(created, at: 0)
@@ -199,28 +219,123 @@ final class CommentThreadModel {
   }
 }
 
-/// 评论区版式一份（标题行槽位放微博排序 Picker，知乎传空）。
-struct UnifiedCommentsSection<Header: View>: View {
+
+/// 评论区头统一（2026-12-23 用户定）：全平台同一条——
+/// 左「全部回复 / 只看作者」，右胶囊「热门 / 正序 / 倒序」，
+/// 与贴吧 ReplyControlBar 同形态（贴吧「只看楼主」改名
+/// 「只看作者」）。排序语义：热门=服务端热度序原样，
+/// 正序/倒序=按时间升/降（微博/知乎切服务端时间序重拉后
+/// 本地再排方向，X 无排序接口本地排）。
+enum UnifiedReplySort: String, CaseIterable, Identifiable {
+  case hot, ascending, descending
+  var id: String { rawValue }
+  var title: String {
+    switch self {
+    case .hot: return "热门"
+    case .ascending: return "正序"
+    case .descending: return "倒序"
+    }
+  }
+}
+
+struct UnifiedReplyControlBar: View {
+  @Binding var onlyAuthor: Bool
+  @Binding var sort: UnifiedReplySort
+
+  var body: some View {
+    HStack(spacing: 16) {
+      filterButton("全部回复", selected: !onlyAuthor) { onlyAuthor = false }
+      filterButton("只看作者", selected: onlyAuthor) { onlyAuthor = true }
+      Spacer(minLength: 8)
+      HStack(spacing: 0) {
+        ForEach(UnifiedReplySort.allCases) { item in
+          Button { sort = item } label: {
+            Text(item.title)
+              .font(.subheadline.weight(sort == item ? .semibold : .regular))
+              .foregroundStyle(sort == item ? Color.primary : Color.secondary)
+              .lineLimit(1)
+              .fixedSize(horizontal: true, vertical: false)
+              .frame(minWidth: 48, minHeight: 36)
+              .background(
+                Capsule(style: .continuous)
+                  .fill(sort == item ? Color(uiColor: .systemBackground) : Color.clear)
+                  .padding(3))
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel("按\(item.title)排列回复")
+          .accessibilityAddTraits(sort == item ? [.isSelected] : [])
+        }
+      }
+      .background(
+        Capsule(style: .continuous).fill(Color.primary.opacity(0.06)))
+    }
+    .accessibilityElement(children: .contain)
+  }
+
+  private func filterButton(
+    _ title: String, selected: Bool, action: @escaping () -> Void
+  ) -> some View {
+    Button(action: action) {
+      Text(title)
+        .font(.body.weight(selected ? .bold : .regular))
+        .foregroundStyle(selected ? Color.primary : Color.secondary)
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+        .frame(minHeight: 36)
+    }
+    .buttonStyle(.plain)
+    .accessibilityAddTraits(selected ? [.isSelected] : [])
+  }
+}
+
+/// 评论区版式一份（头统一为全部回复/只看作者 + 热门/正序/倒序）。
+/// 楼中楼打开方式与贴吧统一：预览框「查看全部N条回复」→ sheet
+/// （父评论置顶 + 全部回复分页），微博/知乎同一套，平台差异只
+/// 在 loadChildren 接口（微博游标分页，知乎一次全量）。
+struct UnifiedCommentsSection: View {
   let thread: CommentThreadModel
   let isLoggedIn: Bool
+  /// 帖子作者 id，「只看作者」按此过滤已加载评论。
+  let authorID: String
   let onRetry: () -> Void
   let onLoadMore: () -> Void
   let onLike: (UnifiedComment) -> Void
   let onReply: (UnifiedComment) -> Void
-  let onExpand: (UnifiedComment) -> Void
+  let loadChildren: (UnifiedComment, String?) async throws
+    -> (items: [UnifiedComment], nextCursor: String?, hasMore: Bool)
   var onAuthor: ((UnifiedComment) -> Void)? = nil
   var onTopic: ((String) -> Void)? = nil
   var onMention: ((String) -> Void)? = nil
-  @ViewBuilder var header: () -> Header
+  /// 排序切换通知详情页切服务端序重拉（热门/时间）。
+  var onSortChange: ((UnifiedReplySort) -> Void)? = nil
+  @State private var threadParent: UnifiedComment?
+  @State private var onlyAuthor = false
+  @State private var sort: UnifiedReplySort = .hot
+
+  private var displayed: [UnifiedComment] {
+    var items = thread.comments
+    if onlyAuthor {
+      items = items.filter { $0.author.id == authorID }
+    }
+    switch sort {
+    case .hot:
+      return items
+    case .ascending:
+      return items.sorted {
+        ($0.createdAt ?? .distantPast) < ($1.createdAt ?? .distantPast)
+      }
+    case .descending:
+      return items.sorted {
+        ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast)
+      }
+    }
+  }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       Divider()
-      HStack {
-        Text("评论").font(.headline)
-        Spacer()
-        header()
-      }
+      UnifiedReplyControlBar(onlyAuthor: $onlyAuthor, sort: $sort)
+        .onChange(of: sort) { _, newValue in onSortChange?(newValue) }
       if let error = thread.error {
         HStack(spacing: 8) {
           Text("评论加载失败：\(error)").font(.footnote).lineLimit(2)
@@ -229,16 +344,17 @@ struct UnifiedCommentsSection<Header: View>: View {
             .font(.footnote.weight(.semibold))
         }
       }
-      ForEach(thread.comments) { comment in
+      ForEach(displayed) { comment in
         UnifiedCommentRow(
           comment: comment, isChild: false,
           isLoggedIn: isLoggedIn,
-          expanded: thread.expanded.contains(comment.id.rawID),
-          onLike: onLike, onReply: onReply, onExpand: onExpand,
+          onLike: onLike, onReply: onReply,
+          onExpand: { threadParent = $0 },
           onAuthor: onAuthor, onTopic: onTopic, onMention: onMention)
       }
-      if thread.loaded, thread.comments.isEmpty, thread.error == nil {
-        Text("还没有评论").font(.footnote).foregroundStyle(.secondary)
+      if thread.loaded, displayed.isEmpty, thread.error == nil {
+        Text(onlyAuthor ? "作者还没有回复" : "还没有评论")
+          .font(.footnote).foregroundStyle(.secondary)
       }
       if thread.hasMore {
         Button("加载更多评论", action: onLoadMore)
@@ -246,6 +362,150 @@ struct UnifiedCommentsSection<Header: View>: View {
           .frame(maxWidth: .infinity)
           .padding(.vertical, 8)
       }
+    }
+    .sheet(item: $threadParent) { parent in
+      UnifiedCommentThreadSheet(
+        parent: parent, isLoggedIn: isLoggedIn,
+        loadChildren: loadChildren,
+        onLike: onLike, onReply: onReply,
+        onAuthor: onAuthor, onTopic: onTopic, onMention: onMention)
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+    }
+  }
+}
+
+/// 楼中楼 sheet（贴吧 SubpostListSheet 同形态）：父评论置顶、
+/// 分隔线、全部回复列表分页；加载/失败重试/空态都在 sheet 内，
+/// 不再行内展开后无声消失。回复/作者/话题需回详情层呈现，
+/// 先关 sheet 再回调，避免双 sheet 冲突。
+private struct UnifiedCommentThreadSheet: View {
+  let parent: UnifiedComment
+  let isLoggedIn: Bool
+  let loadChildren: (UnifiedComment, String?) async throws
+    -> (items: [UnifiedComment], nextCursor: String?, hasMore: Bool)
+  let onLike: (UnifiedComment) -> Void
+  let onReply: (UnifiedComment) -> Void
+  var onAuthor: ((UnifiedComment) -> Void)? = nil
+  var onTopic: ((String) -> Void)? = nil
+  var onMention: ((String) -> Void)? = nil
+  @Environment(\.dismiss) private var dismiss
+  @State private var children: [UnifiedComment] = []
+  @State private var cursor: String?
+  @State private var hasMore = false
+  @State private var loaded = false
+  @State private var loading = false
+  @State private var error: String?
+
+  private var total: Int { max(parent.childCount, children.count) }
+
+  var body: some View {
+    NavigationStack {
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: 12) {
+          UnifiedCommentRow(
+            comment: parent, isChild: false, isLoggedIn: isLoggedIn,
+            onLike: onLike, onReply: { closeThen { onReply($0) } },
+            onExpand: { _ in },
+            onAuthor: onAuthor.map { cb in { c in closeThen { cb(c) } } },
+            onTopic: onTopic.map { cb in { t in closeThen { cb(t) } } },
+            onMention: onMention.map { cb in { m in closeThen { cb(m) } } },
+            showsChildren: false)
+          Divider()
+          if loading, !loaded, children.isEmpty {
+            ProgressView().frame(maxWidth: .infinity).padding(.vertical, 24)
+          }
+          ForEach(children) { child in
+            UnifiedCommentRow(
+              comment: child, isChild: true, isLoggedIn: isLoggedIn,
+              onLike: { target in
+                toggleLocalLike(target)
+                onLike(target)
+              },
+              onReply: { closeThen { onReply($0) } },
+              onExpand: { _ in },
+              onAuthor: onAuthor.map { cb in { c in closeThen { cb(c) } } },
+              onTopic: onTopic.map { cb in { t in closeThen { cb(t) } } },
+              onMention: onMention.map { cb in { m in closeThen { cb(m) } } })
+              .onAppear {
+                if child.id == children.last?.id, hasMore, !loading {
+                  Task { await load(reset: false) }
+                }
+              }
+          }
+          if let error {
+            HStack(spacing: 8) {
+              Text("回复加载失败：\(error)").font(.footnote).lineLimit(2)
+              Spacer()
+              Button("重试") { Task { await load(reset: !loaded) } }
+                .font(.footnote.weight(.semibold))
+            }
+          } else if loaded, children.isEmpty {
+            Text("还没有回复").font(.footnote).foregroundStyle(.secondary)
+          }
+          if hasMore, !loading {
+            Button("加载更多回复") { Task { await load(reset: false) } }
+              .font(.footnote.weight(.semibold))
+              .frame(maxWidth: .infinity).padding(.vertical, 8)
+          }
+          if loading, loaded {
+            ProgressView().frame(maxWidth: .infinity).padding(.vertical, 8)
+          }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+      }
+      .navigationTitle(total > 0 ? "本楼的回复(\(total)条)" : "本楼的回复")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .topBarTrailing) {
+          Button { dismiss() } label: {
+            Image(systemName: "xmark.circle.fill")
+              .foregroundStyle(.secondary)
+          }
+          .accessibilityLabel("关闭楼中楼")
+        }
+      }
+      .task { await load(reset: true) }
+    }
+  }
+
+  private func closeThen(_ action: @escaping () -> Void) {
+    dismiss()
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: action)
+  }
+
+  private func toggleLocalLike(_ target: UnifiedComment) {
+    guard let index = children.firstIndex(where: { $0.id == target.id })
+    else { return }
+    children[index].isLiked = !target.isLiked
+    children[index].likeCount = max(
+      0, (target.likeCount ?? 0) + (target.isLiked ? -1 : 1))
+  }
+
+  private func load(reset: Bool) async {
+    guard !loading else { return }
+    loading = true
+    defer { loading = false }
+    // 先拿预览垫底，拉取失败/为空也不把已有回复弄没。
+    if reset, children.isEmpty {
+      children = parent.children.map(\.comment)
+    }
+    do {
+      let page = try await loadChildren(parent, reset ? nil : cursor)
+      if reset {
+        if !page.items.isEmpty { children = page.items }
+      } else {
+        var seen = Set(children.map(\.id.key))
+        children += page.items.filter { seen.insert($0.id.key).inserted }
+      }
+      cursor = page.nextCursor
+      hasMore = page.hasMore
+      loaded = true
+      error = nil
+    } catch {
+      loaded = true
+      self.error = error.localizedDescription
     }
   }
 }

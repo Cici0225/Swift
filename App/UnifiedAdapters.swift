@@ -409,10 +409,10 @@ extension ZhihuUnifiedAdapter {
     return (post, item.relatedItems.map(Self.post(from:)), item)
   }
 
-  func commentsPage(id: String, cursor: String?) async throws
+  func commentsPage(id: String, cursor: String?, hot: Bool = true) async throws
     -> (items: [UnifiedComment], nextCursor: String?, hasMore: Bool)
   {
-    let page = try await ZhihuEntry.commentsPage(id: id, cursor: cursor)
+    let page = try await ZhihuEntry.commentsPage(id: id, cursor: cursor, hot: hot)
     return (page.items.map(Self.comment(from:)), page.nextCursor, page.hasMore)
   }
 
@@ -772,6 +772,29 @@ extension WeiboUnifiedAdapter {
       nextCursor: page.nextCursor, hasMore: page.hasMore,
       totalCount: page.totalCount)
   }
+
+  /// 任意用户关注者/关注了（用户页计数点开），映射同上。
+  func relationshipsPage(
+    authorID: String, kind: UnifiedRelationshipKind, cursor: String?
+  ) async throws -> UnifiedFollowingUsersPage {
+    guard await MainActor.run(body: { WeiboEntry.isWeiboLoggedIn }) else {
+      throw UnifiedFollowingError.notLoggedIn(.weibo)
+    }
+    let page = try await WeiboEntry.relationshipsPage(
+      uid: authorID, fans: kind == .followers, cursor: cursor)
+    return UnifiedFollowingUsersPage(
+      users: page.items.map { dto in
+        UnifiedFollowingUser(
+          platform: .weibo, authorID: dto.id, name: dto.name,
+          subtitle: dto.description ?? dto.verifiedReason,
+          avatarURL: dto.avatarURL, isVerified: dto.verified,
+          route: UnifiedAuthorRoute(
+            platform: .weibo, authorID: dto.id, screenName: dto.name,
+            name: dto.name, avatarURL: dto.avatarURL))
+      },
+      nextCursor: page.nextCursor, hasMore: page.hasMore,
+      totalCount: page.totalCount)
+  }
 }
 
 extension ZhihuUnifiedAdapter {
@@ -782,6 +805,31 @@ extension ZhihuUnifiedAdapter {
       throw UnifiedFollowingError.notLoggedIn(.zhihu)
     }
     let page = try await ZhihuEntry.followingUsersPage(cursor: cursor)
+    return UnifiedFollowingUsersPage(
+      users: page.people.map { person in
+        let key = person.profileKey ?? person.id
+        return UnifiedFollowingUser(
+          platform: .zhihu, authorID: key, name: person.name,
+          subtitle: person.headline.isEmpty ? nil : person.headline,
+          avatarURL: person.avatarURL,
+          route: UnifiedAuthorRoute(
+            platform: .zhihu, authorID: key, name: person.name,
+            handle: person.headline.isEmpty ? nil : person.headline,
+            avatarURL: person.avatarURL))
+      },
+      nextCursor: page.nextCursor, hasMore: page.hasMore,
+      totalCount: page.totalCount)
+  }
+
+  func relationshipsPage(
+    authorID: String, kind: UnifiedRelationshipKind, cursor: String?
+  ) async throws -> UnifiedFollowingUsersPage {
+    let summary = await ZhihuEntry.accountSummary()
+    guard summary.isLoggedIn else {
+      throw UnifiedFollowingError.notLoggedIn(.zhihu)
+    }
+    let page = try await ZhihuEntry.relationshipsPage(
+      profileKey: authorID, followers: kind == .followers, cursor: cursor)
     return UnifiedFollowingUsersPage(
       users: page.people.map { person in
         let key = person.profileKey ?? person.id
@@ -821,6 +869,30 @@ extension TiebaUnifiedAdapter {
       nextCursor: page.nextCursor, hasMore: page.hasMore,
       totalCount: page.totalCount)
   }
+
+  func relationshipsPage(
+    authorID: String, kind: UnifiedRelationshipKind, cursor: String?
+  ) async throws -> UnifiedFollowingUsersPage {
+    let summary = await TiebaEntry.accountSummary()
+    guard summary.isLoggedIn else {
+      throw UnifiedFollowingError.notLoggedIn(.tieba)
+    }
+    let page = try await TiebaEntry.relationshipsPage(
+      userID: authorID, followers: kind == .followers, cursor: cursor)
+    return UnifiedFollowingUsersPage(
+      users: page.users.map { dto in
+        UnifiedFollowingUser(
+          platform: .tieba, authorID: dto.id, name: dto.displayName,
+          subtitle: dto.name.isEmpty || dto.name == dto.displayName
+            ? nil : dto.name,
+          avatarURL: dto.avatarURL,
+          route: UnifiedAuthorRoute(
+            platform: .tieba, authorID: dto.id, name: dto.displayName,
+            avatarURL: dto.avatarURL, portrait: dto.portrait))
+      },
+      nextCursor: page.nextCursor, hasMore: page.hasMore,
+      totalCount: page.totalCount)
+  }
 }
 
 extension XUnifiedAdapter {
@@ -844,6 +916,32 @@ extension XUnifiedAdapter {
             avatarURL: dto.avatarURL, owner: page.owner))
       },
       nextCursor: page.nextCursor, hasMore: page.hasMore,
+      totalCount: nil)
+  }
+
+  func relationshipsPage(
+    authorID: String, kind: UnifiedRelationshipKind, owner: String,
+    cursor: String?
+  ) async throws -> UnifiedFollowingUsersPage {
+    guard await MainActor.run(body: { WeiboEntry.isXLoggedIn }) else {
+      throw UnifiedFollowingError.notLoggedIn(.x)
+    }
+    let page = try await WeiboEntry.xRelationshipsPage(
+      authorID: authorID, followers: kind == .followers,
+      owner: owner, cursor: cursor)
+    return UnifiedFollowingUsersPage(
+      users: page.items.map { dto in
+        UnifiedFollowingUser(
+          platform: .x, authorID: dto.id, name: dto.name,
+          subtitle: dto.description.map { "@\(dto.handle) · \($0)" }
+            ?? "@\(dto.handle)",
+          avatarURL: dto.avatarURL, isVerified: dto.verified,
+          route: UnifiedAuthorRoute(
+            platform: .x, authorID: dto.id, screenName: dto.handle,
+            name: dto.name, handle: "@\(dto.handle)",
+            avatarURL: dto.avatarURL, owner: page.owner))
+      },
+      nextCursor: page.nextCursor, hasMore: page.nextCursor != nil,
       totalCount: nil)
   }
 }

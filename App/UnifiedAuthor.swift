@@ -278,6 +278,9 @@ struct UnifiedAuthorView: View {
   @State private var followBusy = false
   @State private var confirmingUnfollow = false
   @State private var followError: String?
+  @State private var viewerRequest: UnifiedImageViewerRequest?
+  @State private var relationshipKind: UnifiedRelationshipKind?
+  @State private var contentScrollToken = 0
   @Environment(\.dismiss) private var dismiss
 
   var body: some View {
@@ -295,6 +298,7 @@ struct UnifiedAuthorView: View {
       onRetry: { Task { await load(reset: true) } },
       refresh: { await load(reset: true) },
       loadIfNeeded: { await load(reset: true) },
+      contentScrollToken: contentScrollToken,
       onTopic: { name in
         topicRoute = UnifiedTopicRoute(
           name: name, scope: route.platform == .x ? .x : .combined)
@@ -326,6 +330,17 @@ struct UnifiedAuthorView: View {
     .navigationDestination(item: $mentionRoute) { route in
       UnifiedAuthorDestinationView(route: route)
     }
+    .navigationDestination(
+      isPresented: Binding(
+        get: { relationshipKind != nil },
+        set: { if !$0 { relationshipKind = nil } })
+    ) {
+      if let relationshipKind {
+        AuthorRelationshipsView(
+          route: effectiveRoute, kind: relationshipKind,
+          authorName: displayName)
+      }
+    }
     .confirmationDialog(
       unfollowTitle, isPresented: $confirmingUnfollow, titleVisibility: .visible
     ) {
@@ -342,14 +357,23 @@ struct UnifiedAuthorView: View {
     }
   }
 
+  /// 关系列表用已解析的作者 id（只有名字进主页时 route 里
+  /// authorID 为空，资料回来后以 profile 为准）。
+  private var effectiveRoute: UnifiedAuthorRoute {
+    var route = route
+    if let id = profile?.author.id, !id.isEmpty { route.authorID = id }
+    return route
+  }
+
   private var displayName: String {
     let name = profile?.author.name ?? route.name
     return name.isEmpty ? "\(route.platform.rawValue)用户" : name
   }
 
-  /// 统一页头骨架（包 D 四平台一致）：头图（无头图用平台色
-  /// 渐变占位）/ 头像 / 昵称+认证 / handle / 平台徽标 /
-  /// 关注钮 / 简介 / 位置 / 计数行。
+  /// 统一页头（2026-12-23 去灰底重排）：头图通栏、头像压
+  /// 头图下沿、昵称/handle/平台徽标一行信息、关注钮右对齐、
+  /// 简介/位置、计数行可点（关注者/关注了进关系列表，
+  /// 帖子/回答/文章滚到内容区，赞同纯展示）。
   private var header: some View {
     VStack(alignment: .leading, spacing: 10) {
       ZStack(alignment: .bottomLeading) {
@@ -367,35 +391,43 @@ struct UnifiedAuthorView: View {
       .frame(height: 120)
       .clipShape(RoundedRectangle(cornerRadius: 16))
       .clipped()
-
-      HStack(alignment: .top, spacing: 12) {
-        AvatarView(
-          url: profile?.author.avatarURL ?? route.avatarURL, size: 56)
-        VStack(alignment: .leading, spacing: 3) {
-          HStack(spacing: 4) {
-            Text(displayName).font(.headline).lineLimit(1)
-            if profile?.author.isVerified == true {
-              Image(systemName: "checkmark.seal.fill")
-                .font(.caption).foregroundStyle(.blue)
-            }
-            if profile?.isProtected == true {
-              Image(systemName: "lock.fill")
-                .font(.caption2).foregroundStyle(.secondary)
-            }
-          }
-          if let handle = profile?.author.handle ?? route.handle, !handle.isEmpty {
-            Text(handle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-          }
-          HStack(spacing: 6) {
-            PlatformBadge(platform: route.platform)
-              .foregroundStyle(route.platform.tint)
-            if profile?.followsMe == true, profile?.isFollowing != true {
-              Text("关注了你").font(.caption2).foregroundStyle(.secondary)
-            }
-          }
+      .contentShape(Rectangle())
+      .onTapGesture {
+        if let cover = profile?.coverURL {
+          viewerRequest = UnifiedImageViewerRequest(urls: [cover], index: 0)
         }
+      }
+      .unifiedImageViewer($viewerRequest)
+
+      HStack(alignment: .bottom, spacing: 12) {
+        AvatarView(
+          url: profile?.author.avatarURL ?? route.avatarURL, size: 64)
+          .overlay(Circle().stroke(Color(.systemBackground), lineWidth: 3))
+          .offset(y: -28)
+          .padding(.bottom, -28)
         Spacer(minLength: 8)
         followButton
+      }
+      VStack(alignment: .leading, spacing: 3) {
+        HStack(spacing: 4) {
+          Text(displayName).font(.title3.weight(.bold)).lineLimit(1)
+          if profile?.author.isVerified == true {
+            Image(systemName: "checkmark.seal.fill")
+              .font(.caption).foregroundStyle(.blue)
+          }
+          if profile?.isProtected == true {
+            Image(systemName: "lock.fill")
+              .font(.caption2).foregroundStyle(.secondary)
+          }
+          PlatformBadge(platform: route.platform)
+            .foregroundStyle(route.platform.tint)
+        }
+        if let handle = profile?.author.handle ?? route.handle, !handle.isEmpty {
+          Text(handle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+        }
+        if profile?.followsMe == true, profile?.isFollowing != true {
+          Text("关注了你").font(.caption2).foregroundStyle(.secondary)
+        }
       }
       if let description = profile?.description, !description.isEmpty {
         Text(description).font(.subheadline).foregroundStyle(.primary.opacity(0.88))
@@ -405,10 +437,10 @@ struct UnifiedAuthorView: View {
           .font(.caption).foregroundStyle(.secondary)
       }
       statsRow
+      Divider()
     }
-    .padding(14)
+    .padding(.bottom, 4)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
   }
 
   private var coverPlaceholder: some View {
@@ -524,25 +556,64 @@ struct UnifiedAuthorView: View {
     if !stats.isEmpty {
       HStack(spacing: 0) {
         ForEach(stats, id: \.label) { stat in
-          VStack(spacing: 2) {
-            Text(UnifiedPostCard.format(stat.value)).font(.headline)
-            Text(stat.label).font(.caption).foregroundStyle(.secondary)
+          Button {
+            stat.action?()
+          } label: {
+            VStack(spacing: 2) {
+              Text(UnifiedPostCard.format(stat.value)).font(.headline)
+                .foregroundStyle(.primary)
+              Text(stat.label).font(.caption).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
           }
-          .frame(maxWidth: .infinity)
+          .buttonStyle(.plain)
+          .disabled(stat.action == nil)
+          .accessibilityLabel("\(stat.label) \(stat.value)")
         }
       }
     }
   }
 
-  private var statItems: [(label: String, value: Int)] {
+  private struct StatItem {
+    let label: String
+    let value: Int
+    var action: (() -> Void)? = nil
+  }
+
+  private var statItems: [StatItem] {
     guard let profile else { return [] }
-    var stats: [(String, Int)] = []
-    if let value = profile.followersCount { stats.append(("关注者", value)) }
-    if let value = profile.followingCount { stats.append(("关注了", value)) }
-    if let value = profile.postsCount { stats.append(("帖子", value)) }
-    if let value = profile.answersCount { stats.append(("回答", value)) }
-    if let value = profile.articlesCount { stats.append(("文章", value)) }
-    if let value = profile.voteupCount { stats.append(("赞同", value)) }
+    var stats: [StatItem] = []
+    if let value = profile.followersCount {
+      stats.append(StatItem(label: "关注者", value: value) {
+        relationshipKind = .followers
+      })
+    }
+    if let value = profile.followingCount {
+      stats.append(StatItem(label: "关注了", value: value) {
+        relationshipKind = .following
+      })
+    }
+    if let value = profile.postsCount {
+      stats.append(StatItem(label: "帖子", value: value) {
+        contentScrollToken += 1
+      })
+    }
+    if let value = profile.answersCount {
+      stats.append(StatItem(label: "回答", value: value) {
+        zhihuArticles = false
+        contentScrollToken += 1
+      })
+    }
+    if let value = profile.articlesCount {
+      stats.append(StatItem(label: "文章", value: value) {
+        zhihuArticles = true
+        contentScrollToken += 1
+      })
+    }
+    if let value = profile.voteupCount {
+      stats.append(StatItem(label: "赞同", value: value))
+    }
     return stats
   }
 

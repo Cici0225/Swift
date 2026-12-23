@@ -78,6 +78,8 @@ final class ShellModel {
     weiboController.onDetailVisibilityChanged = { [weak self] inDetail in
       self?.detailVisible[.weibo] = inDetail
     }
+    // 关注吧启动预载（缓存秒显+后台刷新），进关注页无感。
+    FollowedForumsStore.shared.preload()
     WeiboEntry.refreshUnread()
     WeiboEntry.onUnreadChange = { [weak self] unread in
       self?.weiboUnreadCount = unread
@@ -99,18 +101,19 @@ final class ShellModel {
     return ShellContentKey(platform: platform, tab: tab)
   }
 
-  /// 首页当前平台是否停在详情页。
-  var homeDetailVisible: Bool {
-    if platform == .aggregate { return !(aggregateModel.paths[.home] ?? []).isEmpty }
-    return detailVisible[platform] == true
-  }
-
   /// 顶栏显隐：聚合切换+右上 + 只在首页根页显示（用户 2026-12-22 定）；
   /// 关注/我的/搜索强制统合，无平台顶栏，故非首页恒 true。
   /// 注意：这只管顶栏，绝不能拿来算底栏——见 tabBarHidden(for:)。
   var chromeHidden: Bool {
     guard tab == .home else { return true }
-    return homeDetailVisible || ShellChromeVisibility.shared.pushedCount > 0
+    // 只认 pushedCount 一份（2026-12-23 退出帖子顶/底栏
+    // 复现延迟）：导航 path/detailVisible 在交互 pop 时
+    // 更新偏晚，与 onDisappear 计数叠加成转场结束后才
+    // 复现。pushedCount 现由探针 VC 在 viewWillDisappear
+    // （pop 转场开始）减，顶/底栏立刻出现、无动画。
+    // 首页所有详情/作者/话题目的地都挂 hidesShellChrome
+    // 登记，不靠 path 兜底。
+    return ShellChromeVisibility.shared.pushedCount > 0
   }
 
   /// 某页签内容应向 TabView 声明的底栏显隐。
@@ -129,8 +132,11 @@ final class ShellModel {
   /// （pushed 页级）负责，pop 回根页后外层 .visible 保证复现。
   func tabBarHidden(for contentTab: ShellTab) -> Bool {
     guard contentTab == tab else { return false }
-    if ShellChromeVisibility.shared.pushedCount > 0 { return true }
-    return contentTab == .home && homeDetailVisible
+    // 与 chromeHidden 同一份 pushedCount（见上）：pop 转场
+    // 开始即翻 .visible，底栏立刻复现，不等 path 更新/
+    // onDisappear。目的地自身 .toolbar(.hidden) 仍在，
+    // 进详情时隐藏口径不变。
+    return ShellChromeVisibility.shared.pushedCount > 0
   }
 
   private func markCreated() {
@@ -781,9 +787,10 @@ private struct AddPlatformView: View {
 private struct TiebaComposeForumPicker: View {
   let onPick: (TiebaForumSummary) -> Void
   @Environment(\.dismiss) private var dismiss
-  @State private var forums: [TiebaForumSummary] = []
-  @State private var loadError: String?
-  @State private var loaded = false
+  // 读关注吧预加载仓，打开即显不现场加载。
+  private var forums: [TiebaForumSummary] { FollowedForumsStore.shared.forums }
+  private var loadError: String? { FollowedForumsStore.shared.error }
+  private var loaded: Bool { FollowedForumsStore.shared.hasLoaded }
 
   var body: some View {
     NavigationStack {
@@ -815,14 +822,7 @@ private struct TiebaComposeForumPicker: View {
           Button("取消") { dismiss() }
         }
       }
-      .task {
-        do {
-          forums = try await TiebaEntry.followedForums()
-        } catch {
-          loadError = error.localizedDescription
-        }
-        loaded = true
-      }
+      .task { await FollowedForumsStore.shared.refresh() }
     }
   }
 }

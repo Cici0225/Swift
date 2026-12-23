@@ -24,10 +24,76 @@ final class ShellChromeVisibility {
 extension View {
   /// pushed 页登记：出现藏壳层顶/底栏，消失恢复。
   /// 详情目的地与作者/话题目的地统一挂此修饰。
+  ///
+  /// 时机（2026-12-23 真机视频）：旧写法 onAppear/onDisappear
+  /// 计数，onDisappear 在 pop 转场结束后才触发，顶/底栏等
+  /// 转场播完还迟一拍才无动画蹦出来。改探针 VC 的
+  /// viewWillAppear/viewWillDisappear：pop 转场一开始就减计数，
+  /// 壳层顶/底栏立刻复现（无动画，用户定），侧滑中露出的
+  /// 根页上已经有顶/底栏；侧滑取消时 willAppear 重新计数。
   func hidesShellChrome() -> some View {
-    onAppear { ShellChromeVisibility.shared.push() }
-      .onDisappear { ShellChromeVisibility.shared.pop() }
+    background { ShellChromeProbe().allowsHitTesting(false) }
       .toolbar(.hidden, for: .tabBar)
+  }
+}
+
+/// 零尺寸探针 VC：只借生命周期时机登记 pushed 计数，
+/// 不绘制、不拦截触摸。counted 防重复增减：被下一页盖住
+/// 时 willDisappear 不减（祖先未 movingFromParent），
+/// 揭开时 willAppear 不重复加（counted 仍 true）；
+/// 探针被拆（dismantle）时若仍计数则补减防泄漏。
+private struct ShellChromeProbe: UIViewControllerRepresentable {
+  func makeUIViewController(context: Context) -> ProbeViewController {
+    ProbeViewController()
+  }
+
+  func updateUIViewController(
+    _ uiViewController: ProbeViewController, context: Context
+  ) {}
+
+  static func dismantleUIViewController(
+    _ uiViewController: ProbeViewController, coordinator: ()
+  ) {
+    MainActor.assumeIsolated { uiViewController.uncountIfNeeded() }
+  }
+
+  @MainActor
+  final class ProbeViewController: UIViewController {
+    private var counted = false
+
+    override func loadView() {
+      let view = UIView()
+      view.backgroundColor = .clear
+      view.isUserInteractionEnabled = false
+      self.view = view
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+      super.viewWillAppear(animated)
+      guard !counted else { return }
+      counted = true
+      ShellChromeVisibility.shared.push()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+      super.viewWillDisappear(animated)
+      // 只有真正离开（pop/dismiss）才减；被 push 盖住、
+      // 被 sheet 盖住时祖先两标志皆 false，保持计数。
+      var ancestor: UIViewController? = self
+      while let candidate = ancestor {
+        if candidate.isMovingFromParent || candidate.isBeingDismissed {
+          uncountIfNeeded()
+          return
+        }
+        ancestor = candidate.parent
+      }
+    }
+
+    func uncountIfNeeded() {
+      guard counted else { return }
+      counted = false
+      ShellChromeVisibility.shared.pop()
+    }
   }
 }
 

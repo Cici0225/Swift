@@ -267,9 +267,21 @@ final class WeiboAPI: Sendable {
     /// 是偏移量语义，不写死页大小）；壳层另做去重与空页停，
     /// 防服务端重复回同一页时无限续拉。`total_number` 为关注总数。
     func fetchFollowing(uid: String, page: Int = 1) async throws -> Paged<UserProfile> {
+        try await fetchRelationships(uid: uid, fans: false, page: page)
+    }
+
+    /// 任意用户关注/粉丝列表（用户页计数点开）：同端点，
+    /// 粉丝带 relate=fans&type=fans（调研-关注用户与关注按钮-
+    /// 微博知乎-2026-12-22 §2 实证，WeiboSpider fan.py 同参数）。
+    func fetchRelationships(uid: String, fans: Bool, page: Int = 1)
+        async throws -> Paged<UserProfile>
+    {
+        var fields: [(String, Any?)] = [("page", max(1, page)), ("uid", uid)]
+        if fans {
+            fields += [("relate", "fans"), ("type", "fans"), ("newFollowerCount", 0)]
+        }
         let json = try await getJSON(
-            "\(Self.web)/ajax/friendships/friends",
-            [("page", max(1, page)), ("uid", uid)])
+            "\(Self.web)/ajax/friendships/friends", fields)
         let users = (json["users"]?.objects ?? []).compactMap {
             UserProfile.from(userObject: $0)
         }

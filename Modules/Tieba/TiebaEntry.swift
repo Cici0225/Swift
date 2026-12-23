@@ -331,6 +331,22 @@ public enum TiebaEntry {
         return try await runtime.followedForums()
     }
 
+    /// 订阅关注吧变化（2026-12-23 关注页预加载）：吧页关注/取消
+    /// 成功后立即回调 (吧摘要, 是否关注)；账号切换/登出回调
+    /// (nil, false)，壳层据此清缓存重拉。回调在主线程执行。
+    @discardableResult
+    public static func addFollowedForumsObserver(
+        _ observer: @escaping @MainActor (TiebaForumSummary?, Bool) -> Void
+    ) -> UUID {
+        // 触碰运行时单例确保已订阅模块内变更通知。
+        Task { @MainActor in _ = TiebaRuntime.shared }
+        return TiebaForumFollowState.shared.addObserver(observer)
+    }
+
+    public static func removeFollowedForumsObserver(_ id: UUID) {
+        TiebaForumFollowState.shared.removeObserver(id)
+    }
+
     /// 聚合流分页：首页个性化推荐（与 HomeView 同一接口 personalizedThreads），
     /// `cursor` 为页码字符串，nil 表示第一页。条目已按本机屏蔽规则过滤。
     public static func aggregatePage(cursor: String?) async throws -> TiebaAggregatePage {
@@ -411,6 +427,17 @@ public enum TiebaEntry {
     {
         let runtime = await MainActor.run { TiebaRuntime.shared }
         return try await runtime.followedUsersPage(cursor: cursor)
+    }
+
+    /// 任意用户关注/粉丝一页（用户页计数点开）：模块
+    /// userRelationships 本就按 userID+kind 取（followList/
+    /// 粉丝端点现成），此前只暴露了我关注的。
+    public static func relationshipsPage(
+        userID: String, followers: Bool, cursor: String?
+    ) async throws -> TiebaFollowedUsersPageDTO {
+        let runtime = await MainActor.run { TiebaRuntime.shared }
+        return try await runtime.relationshipsPage(
+            userID: userID, followers: followers, cursor: cursor)
     }
 
     /// 登录宿主（包 D 添加账号：直达模块现有百度网页登录，
@@ -545,6 +572,43 @@ final class TiebaSignState: @unchecked Sendable {
     }
 }
 
+/// 关注吧变化广播（线程安全，供壳层任意线程订阅）：运行时把
+/// SocialRelationshipState.forumFollowDidChange 与账号切换转发到这里。
+final class TiebaForumFollowState: @unchecked Sendable {
+    static let shared = TiebaForumFollowState()
+
+    private let lock = NSLock()
+    private var observers: [UUID: @MainActor (TiebaForumSummary?, Bool) -> Void] = [:]
+
+    func addObserver(
+        _ observer: @escaping @MainActor (TiebaForumSummary?, Bool) -> Void
+    ) -> UUID {
+        let id = UUID()
+        lock.lock()
+        observers[id] = observer
+        lock.unlock()
+        return id
+    }
+
+    func removeObserver(_ id: UUID) {
+        lock.lock()
+        observers[id] = nil
+        lock.unlock()
+    }
+
+    func notify(forum: TiebaForumSummary?, isFollowed: Bool) {
+        lock.lock()
+        let current = observers
+        lock.unlock()
+        guard current.isEmpty == false else { return }
+        Task { @MainActor in
+            for observer in current.values {
+                observer(forum, isFollowed)
+            }
+        }
+    }
+}
+
 // MARK: - 模块运行时（原 TiebaPureApp + RootView 的状态逻辑）
 
 /// 模块级单例：持有 AppEnvironment 与各 store、当前账号，并处理账号切换
@@ -624,6 +688,27 @@ final class TiebaRuntime: ObservableObject {
         environment.sessionExpirationMonitor.expiredSessions
             .sink { [weak self] session in
                 self?.handleSessionExpiration(session)
+            }
+            .store(in: &cancellables)
+
+        // 关注吧变化转发壳层（关注页预加载仓即时增删，不等进页重拉）。
+        environment.socialRelationshipState.forumFollowDidChange
+            .sink { change in
+                TiebaForumFollowState.shared.notify(
+                    forum: TiebaForumSummary(
+                        id: change.forum.id,
+                        name: change.forum.name,
+                        avatarURL: change.forum.avatarURL,
+                        levelName: "",
+                        isSign: false),
+                    isFollowed: change.isFollowed)
+            }
+            .store(in: &cancellables)
+
+        // 账号切换/登出：通知壳层清关注吧缓存并重拉。
+        environment.accountStore.accountDidChange
+            .sink { _ in
+                TiebaForumFollowState.shared.notify(forum: nil, isFollowed: false)
             }
             .store(in: &cancellables)
 
@@ -967,9 +1052,24 @@ final class TiebaRuntime: ObservableObject {
         guard let account else {
             throw TiebaEntryError(message: "请先登录贴吧")
         }
+        return try await relationshipsPage(
+            userID: account.uid, followers: false, cursor: cursor)
+    }
+
+    func relationshipsPage(
+        userID: String, followers: Bool, cursor: String?
+    ) async throws -> TiebaFollowedUsersPageDTO {
+        await ensureAccountLoaded()
+        guard let account else {
+            throw TiebaEntryError(message: "请先登录贴吧")
+        }
+        guard let target = Int64(userID), target > 0 else {
+            throw TiebaEntryError(message: "缺少作者标识")
+        }
         let pageNumber = max(1, cursor.flatMap(Int.init) ?? 1)
-        let page = try await environment.api.followedUsers(
-            account: account, page: pageNumber)
+        let page = try await environment.api.userRelationships(
+            account: account, userID: target,
+            kind: followers ? .followers : .following, page: pageNumber)
         let users = page.users.map { user in
             TiebaFollowedUserDTO(
                 id: String(user.id),

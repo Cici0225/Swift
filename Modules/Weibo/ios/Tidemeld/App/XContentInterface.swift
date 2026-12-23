@@ -410,6 +410,26 @@ extension WeiboEntry {
         }
     }
 
+    /// 任意用户关注/粉丝一页（用户页计数点开）；需梯子，
+    /// 失效如实抛错由壳层占位本页。
+    public static func xRelationshipsPage(
+        authorID: String, followers: Bool, owner: String, cursor: String?
+    ) async throws -> XFollowingUsersPage {
+        let target = authorID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else { throw WeiboError.api("缺少作者标识") }
+        return try await xRead(owner: owner) { account, api in
+            let page = try await api.relationships(
+                account.session, userID: target, followers: followers,
+                cursor: cursor, onCookies: xCookies(account))
+            return XFollowingUsersPage(
+                items: page.items.map {
+                    dto(of: $0, ownUID: account.session.account.uid)
+                },
+                nextCursor: page.nextCursor, hasMore: page.nextCursor != nil,
+                owner: account.id)
+        }
+    }
+
     /// 新发帖（右上 +；纯看不发言，入口接现有即可）。
     public static func xPublish(text: String) async throws {
         _ = try await xRead { account, api in

@@ -183,7 +183,7 @@ struct FollowingUsersView: View {
         Button {
           authorRoute = user.route
         } label: {
-          userRow(user)
+          UnifiedUserRow(user: user)
         }
         .buttonStyle(.plain)
         .onAppear {
@@ -219,31 +219,6 @@ struct FollowingUsersView: View {
         .font(.caption).foregroundStyle(.secondary)
         .frame(maxWidth: .infinity)
     }
-  }
-
-  /// 统一行形态：头像/昵称+认证/副标题（handle 或简介）/平台徽标。
-  private func userRow(_ user: UnifiedFollowingUser) -> some View {
-    HStack(spacing: 12) {
-      AvatarView(url: user.avatarURL, size: 44)
-      VStack(alignment: .leading, spacing: 2) {
-        HStack(spacing: 4) {
-          Text(user.name).font(.subheadline.weight(.semibold)).lineLimit(1)
-          if user.isVerified {
-            Image(systemName: "checkmark.seal.fill")
-              .font(.caption).foregroundStyle(.blue)
-          }
-        }
-        if let subtitle = user.subtitle, !subtitle.isEmpty {
-          Text(subtitle).font(.caption).foregroundStyle(.secondary)
-            .lineLimit(1)
-        }
-      }
-      Spacer(minLength: 8)
-      PlatformBadge(platform: user.platform)
-      Image(systemName: "chevron.right")
-        .font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
-    }
-    .contentShape(Rectangle())
   }
 
   private func filtered(_ users: [UnifiedFollowingUser]) -> [UnifiedFollowingUser] {
@@ -384,5 +359,195 @@ struct FollowingUsersView: View {
     var state = sections[platform] ?? SectionState()
     mutate(&state)
     sections[platform] = state
+  }
+}
+
+
+/// 统一用户行形态：头像/昵称+认证/副标题/平台徽标
+/// （关注用户聚合页与用户页关系列表共用一份）。
+struct UnifiedUserRow: View {
+  let user: UnifiedFollowingUser
+  var body: some View {
+  HStack(spacing: 12) {
+    AvatarView(url: user.avatarURL, size: 44)
+    VStack(alignment: .leading, spacing: 2) {
+      HStack(spacing: 4) {
+        Text(user.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+        if user.isVerified {
+          Image(systemName: "checkmark.seal.fill")
+            .font(.caption).foregroundStyle(.blue)
+        }
+      }
+      if let subtitle = user.subtitle, !subtitle.isEmpty {
+        Text(subtitle).font(.caption).foregroundStyle(.secondary)
+          .lineLimit(1)
+      }
+    }
+    Spacer(minLength: 8)
+    PlatformBadge(platform: user.platform)
+    Image(systemName: "chevron.right")
+      .font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
+  }
+  .contentShape(Rectangle())
+  }
+}
+
+/// 用户页计数点开的关系列表（关注者/关注了，四平台同形态）：
+/// 分页续拉、失败保留已加载可重试、点行进统一用户页。
+struct AuthorRelationshipsView: View {
+  let route: UnifiedAuthorRoute
+  let kind: UnifiedRelationshipKind
+  let authorName: String
+
+  @State private var users: [UnifiedFollowingUser] = []
+  @State private var cursor: String?
+  @State private var hasMore = false
+  @State private var totalCount: Int?
+  @State private var phase: Phase = .loading
+  @State private var loadingMore = false
+  @State private var inlineError: String?
+  @State private var authorRoute: UnifiedAuthorRoute?
+
+  private enum Phase: Equatable {
+    case loading, loaded, notLoggedIn, failed(String)
+  }
+
+  var body: some View {
+    List {
+      switch phase {
+      case .loading:
+        HStack(spacing: 8) {
+          ProgressView()
+          Text("加载中…").foregroundStyle(.secondary)
+        }
+      case .notLoggedIn:
+        Text("未登录\(route.platform.rawValue)，登录后可看\(kind.title)")
+          .font(.subheadline).foregroundStyle(.secondary)
+      case .failed(let message):
+        InlineErrorBar(message: message) {
+          Task { await load(reset: true) }
+        }
+      case .loaded:
+        if users.isEmpty {
+          Text(kind == .followers ? "暂无关注者" : "暂无关注的用户")
+            .font(.subheadline).foregroundStyle(.secondary)
+        }
+        ForEach(users) { user in
+          Button {
+            authorRoute = user.route
+          } label: {
+            UnifiedUserRow(user: user)
+          }
+          .buttonStyle(.plain)
+          .onAppear {
+            if user.id == users.last?.id { Task { await loadMore() } }
+          }
+        }
+        if let inlineError {
+          InlineErrorBar(message: inlineError) {
+            Task { await loadMore() }
+          }
+        } else if loadingMore {
+          ProgressView().frame(maxWidth: .infinity)
+        } else if hasMore {
+          Button {
+            Task { await loadMore() }
+          } label: {
+            Text("加载更多").font(.subheadline.weight(.semibold))
+              .frame(maxWidth: .infinity)
+          }
+        } else if !users.isEmpty {
+          Text("没有更多了").font(.caption).foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity)
+        }
+      }
+    }
+    .listStyle(.plain)
+    .navigationTitle(title)
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbar(.hidden, for: .tabBar)
+    .navigationDestination(item: $authorRoute) { route in
+      UnifiedAuthorDestinationView(route: route)
+    }
+    .task { await load(reset: true) }
+    .refreshable { await load(reset: true) }
+  }
+
+  private var title: String {
+    if let totalCount {
+      return "\(kind.title) \(UnifiedPostCard.format(totalCount))"
+    }
+    return kind.title
+  }
+
+  @MainActor
+  private func load(reset: Bool) async {
+    if users.isEmpty { phase = .loading }
+    do {
+      let page = try await fetch(cursor: nil)
+      users = deduped(page.users)
+      cursor = page.nextCursor
+      hasMore = page.hasMore && page.nextCursor != nil
+      totalCount = page.totalCount
+      phase = .loaded
+      inlineError = nil
+    } catch UnifiedFollowingError.notLoggedIn {
+      phase = .notLoggedIn
+      users = []
+    } catch {
+      if users.isEmpty {
+        phase = .failed(error.localizedDescription)
+      } else {
+        phase = .loaded
+        inlineError = error.localizedDescription
+      }
+    }
+  }
+
+  @MainActor
+  private func loadMore() async {
+    guard phase == .loaded, hasMore, !loadingMore, let cursor else { return }
+    loadingMore = true
+    defer { loadingMore = false }
+    do {
+      let page = try await fetch(cursor: cursor)
+      let before = users.count
+      users = deduped(users + page.users)
+      self.cursor = page.nextCursor
+      hasMore = page.hasMore && page.nextCursor != nil
+        && page.nextCursor != cursor && users.count > before
+      if let total = page.totalCount { totalCount = total }
+      inlineError = nil
+    } catch UnifiedFollowingError.notLoggedIn {
+      phase = .notLoggedIn
+      users = []
+    } catch {
+      inlineError = error.localizedDescription
+    }
+  }
+
+  private func fetch(cursor: String?) async throws -> UnifiedFollowingUsersPage {
+    let authorID = route.authorID
+    switch route.platform {
+    case .weibo:
+      return try await WeiboUnifiedAdapter().relationshipsPage(
+        authorID: authorID, kind: kind, cursor: cursor)
+    case .zhihu:
+      return try await ZhihuUnifiedAdapter().relationshipsPage(
+        authorID: authorID, kind: kind, cursor: cursor)
+    case .tieba:
+      return try await TiebaUnifiedAdapter().relationshipsPage(
+        authorID: authorID, kind: kind, cursor: cursor)
+    case .x:
+      return try await XUnifiedAdapter().relationshipsPage(
+        authorID: authorID, kind: kind, owner: route.owner, cursor: cursor)
+    }
+  }
+
+  private func deduped(
+    _ users: [UnifiedFollowingUser]
+  ) -> [UnifiedFollowingUser] {
+    var seen: Set<String> = []
+    return users.filter { seen.insert($0.id).inserted }
   }
 }

@@ -116,6 +116,7 @@ struct UnifiedZhihuDetailView: View {
   @State private var voteupCount = 0
   @State private var actionError: String?
   @State private var thread = CommentThreadModel()
+  @State private var commentSort: UnifiedReplySort = .hot
   @State private var composerText = ""
   @State private var replyTarget: UnifiedComment?
   @State private var showingComposer = false
@@ -278,7 +279,12 @@ struct UnifiedZhihuDetailView: View {
           text: UnifiedPostCard.format($0))
       },
     ].compactMap { $0 }) {
-      Text("评论按热度").font(.caption)
+      // 元信息行统一（2026-12-23 用户定）：平台独有（赞同/反对等）
+      // 放左，时间统一放右，与微博/X 同口径；原右槽「评论按热度」
+      // 注脚去掉（评论排序在评论区自明）。
+      if let date = detail.createdAt {
+        Text(date, style: .relative)
+      }
     }
   }
 
@@ -288,6 +294,7 @@ struct UnifiedZhihuDetailView: View {
     UnifiedCommentsSection(
       thread: thread,
       isLoggedIn: raw?.isLoggedIn == true,
+      authorID: (detail ?? post).author.id,
       onRetry: { Task { await loadComments(reset: true) } },
       onLoadMore: { Task { await loadComments(reset: false) } },
       onLike: { target in Task { await toggleCommentLike(target) } },
@@ -295,7 +302,11 @@ struct UnifiedZhihuDetailView: View {
         replyTarget = target
         showingComposer = true
       },
-      onExpand: { target in Task { await expandChildren(target) } },
+      loadChildren: { target, _ in
+        // 知乎子评论接口一次全量，无游标分页。
+        (try await ZhihuUnifiedAdapter().childComments(
+          commentID: target.id.rawID), nil, false)
+      },
       onAuthor: { target in
         if !target.author.id.isEmpty, target.author.id != "0" {
           authorRoute = UnifiedAuthorRoute(platform: .zhihu, author: target.author)
@@ -304,10 +315,15 @@ struct UnifiedZhihuDetailView: View {
         }
       },
       onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .combined) },
-      onMention: { authorRoute = .mention(platform: .zhihu, name: $0) }
-    ) {
-      EmptyView()
-    }
+      onMention: { authorRoute = .mention(platform: .zhihu, name: $0) },
+      onSortChange: { newSort in
+        let wasHot = commentSort == .hot
+        commentSort = newSort
+        if wasHot != (newSort == .hot) {
+          Task { await loadComments(reset: true) }
+        }
+      }
+    )
   }
 
   // MARK: 动作
@@ -333,24 +349,13 @@ struct UnifiedZhihuDetailView: View {
     await thread.load(reset: reset) { cursor in
       // 推荐流预取命中：评论首屏直接用预存的，零等待；
       // 命中即消费，重试走网络拿最新。
-      if reset, cursor == nil,
+      if reset, cursor == nil, commentSort == .hot,
         let entry = CommentPrefetchCache.shared.take(postID: post.id)
       {
         return (entry.items, entry.nextCursor, entry.hasMore)
       }
       return try await ZhihuUnifiedAdapter().commentsPage(
-        id: post.id.rawID, cursor: cursor)
-    }
-  }
-
-  private func expandChildren(_ comment: UnifiedComment) async {
-    do {
-      try await thread.expand(comment) {
-        try await ZhihuUnifiedAdapter().childComments(
-          commentID: comment.id.rawID)
-      }
-    } catch {
-      actionError = error.localizedDescription
+        id: post.id.rawID, cursor: cursor, hot: commentSort == .hot)
     }
   }
 

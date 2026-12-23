@@ -635,8 +635,23 @@ extension WeiboEntry {
         guard let uid = graph.session.state.uid else {
             throw WeiboError.api("请先登录微博")
         }
+        return try await relationshipsPage(uid: uid, fans: false, cursor: cursor)
+    }
+
+    /// 任意用户关注/粉丝一页（用户页计数点开）：登录态只作
+    /// 通道，uid 为目标用户；未登录抛错由壳层占位。
+    public static func relationshipsPage(uid: String, fans: Bool, cursor: String?)
+        async throws -> WeiboFollowingUsersPage
+    {
+        let graph = ensureGraph()
+        guard graph.session.state.uid != nil else {
+            throw WeiboError.api("请先登录微博")
+        }
+        let target = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else { throw WeiboError.api("缺少作者标识") }
         let pageNumber = max(1, Int(cursor ?? "1") ?? 1)
-        let page = try await graph.api.fetchFollowing(uid: uid, page: pageNumber)
+        let page = try await graph.api.fetchRelationships(
+            uid: target, fans: fans, page: pageNumber)
         return WeiboFollowingUsersPage(
             items: page.items.map(dto(of:)),
             nextCursor: page.nextCursor, hasMore: page.nextCursor != nil,

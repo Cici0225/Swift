@@ -64,6 +64,117 @@ struct UnifiedDetailDestination: View {
   }
 }
 
+// MARK: - 关注吧预加载仓
+
+/// 关注吧单例仓（2026-12-23）：启动即预载、落盘缓存冷启动秒显，
+/// 进关注页无感（不再现场加载）；吧页新关注/取消经
+/// TiebaEntry 变更通知即时增删并后台对账，账号切换清缓存重拉。
+@MainActor
+@Observable
+final class FollowedForumsStore {
+  static let shared = FollowedForumsStore()
+  private(set) var forums: [TiebaForumSummary] = []
+  private(set) var error: String?
+  /// 是否完成过一次网络拉取（未完成且无缓存时关注页不闪空态文案）。
+  private(set) var hasLoaded = false
+  private var isLoading = false
+  private var generation = 0
+  private var observerID: UUID?
+
+  private struct CachedForum: Codable {
+    let id: Int64
+    let name: String
+    let avatar: String?
+  }
+  private static let cacheKey = "shell.followedForums.cache.v1"
+
+  private init() {
+    forums = Self.loadCache()
+    observerID = TiebaEntry.addFollowedForumsObserver { [weak self] forum, isFollowed in
+      guard let self else { return }
+      guard let forum else {
+        // 账号切换/登出：清缓存马上重拉，不留上一账号的吧。
+        forums = []
+        error = nil
+        hasLoaded = false
+        Self.saveCache([])
+        Task { await self.refresh() }
+        return
+      }
+      if isFollowed {
+        if !forums.contains(where: { $0.id == forum.id }) {
+          forums.insert(forum, at: 0)
+          Self.saveCache(forums)
+        }
+      } else {
+        forums.removeAll { $0.id == forum.id }
+        Self.saveCache(forums)
+      }
+      // 后台对账：顺序/头像以服务端列表为准，不打断当前显示。
+      Task { await self.refresh() }
+    }
+  }
+
+  /// 启动预载（ShellModel 初始化时调）：有缓存先显，后台刷新。
+  func preload() {
+    Task { await refresh() }
+  }
+
+  private var pendingRefresh = false
+
+  func refresh() async {
+    guard !isLoading else {
+      // 在途期间的关注变化对账不丢：本轮结束后补拉一次。
+      pendingRefresh = true
+      return
+    }
+    isLoading = true
+    generation += 1
+    let gen = generation
+    defer {
+      isLoading = false
+      if pendingRefresh {
+        pendingRefresh = false
+        Task { await self.refresh() }
+      }
+    }
+    do {
+      let loaded = try await TiebaEntry.followedForums()
+      guard gen == generation else { return }
+      forums = loaded
+      error = nil
+      hasLoaded = true
+      Self.saveCache(loaded)
+    } catch {
+      guard gen == generation else { return }
+      hasLoaded = true
+      // 有缓存/已显示时静默保留，不拿错误横幅盖住可用列表。
+      if forums.isEmpty { self.error = error.localizedDescription }
+    }
+  }
+
+  private static func loadCache() -> [TiebaForumSummary] {
+    guard let data = UserDefaults.standard.data(forKey: cacheKey),
+      let cached = try? JSONDecoder().decode([CachedForum].self, from: data)
+    else { return [] }
+    return cached.map {
+      TiebaForumSummary(
+        id: $0.id, name: $0.name,
+        avatarURL: $0.avatar.flatMap(URL.init(string:)),
+        levelName: "", isSign: false)
+    }
+  }
+
+  private static func saveCache(_ forums: [TiebaForumSummary]) {
+    let cached = forums.map {
+      CachedForum(id: $0.id, name: $0.name, avatar: $0.avatarURL?.absoluteString)
+    }
+    if let data = try? JSONEncoder().encode(cached) {
+      UserDefaults.standard.set(data, forKey: cacheKey)
+    }
+  }
+}
+
 // MARK: - 关注页（强制统合）
 
 struct UnifiedFollowingView: View {
@@ -71,8 +182,9 @@ struct UnifiedFollowingView: View {
   /// 异构导航栈：话题页（UnifiedTopicRoute）与详情（UnifiedPost）
   /// 同栈 push/pop，话题页内点帖子 append 详情走统一目的地。
   @State private var path = NavigationPath()
-  @State private var forums: [TiebaForumSummary] = []
-  @State private var forumsError: String?
+  /// 关注吧读预加载仓（启动预载+缓存秒显+变更推送），进页无感。
+  private var forums: [TiebaForumSummary] { FollowedForumsStore.shared.forums }
+  private var forumsError: String? { FollowedForumsStore.shared.error }
   @State private var showingPrivateMessages = false
   @State private var showingLocalSearch = false
   /// 本地关注话题（不按平台区分）：话题页关注/取消经通知刷新。
@@ -113,7 +225,7 @@ struct UnifiedFollowingView: View {
             Text("关注的吧加载失败：\(forumsError)")
               .font(.footnote).foregroundStyle(.secondary)
           }
-          if forums.isEmpty, forumsError == nil {
+          if forums.isEmpty, forumsError == nil, FollowedForumsStore.shared.hasLoaded {
             Text("登录贴吧后，这里显示关注的吧").font(.footnote).foregroundStyle(.secondary)
           } else if !forums.isEmpty {
             LazyVGrid(
@@ -216,8 +328,7 @@ struct UnifiedFollowingView: View {
           showingLocalSearch = false
         })
     }
-    .task { await reloadForums() }
-    .refreshable { await reloadForums() }
+    .refreshable { await FollowedForumsStore.shared.refresh() }
     .onAppear {
       ShellTiebaSignState.shared.refresh()
     }
@@ -276,14 +387,6 @@ struct UnifiedFollowingView: View {
     }
   }
 
-  private func reloadForums() async {
-    do {
-      forums = try await TiebaEntry.followedForums()
-      forumsError = nil
-    } catch {
-      forumsError = error.localizedDescription
-    }
-  }
 }
 
 /// 关注页内搜索弹框：打开即弹键盘，实时过滤吧名与本地话题名；

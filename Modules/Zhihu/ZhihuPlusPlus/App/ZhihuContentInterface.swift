@@ -327,8 +327,27 @@ extension ZhihuEntry {
         else {
             throw ZhihuError(message: "请先登录知乎", statusCode: 401)
         }
+        return try await relationshipsPage(
+            profileKey: token, followers: false, cursor: cursor)
+    }
+
+    /// 任意用户关注/粉丝一页（用户页计数点开）：members/{token}/
+    /// followees|followers 同 include/分页（调研-关注用户与
+    /// 关注按钮-微博知乎-2026-12-22 §3 实证）。
+    public static func relationshipsPage(
+        profileKey: String, followers: Bool, cursor: String?
+    ) async throws -> ZhihuFollowingUsersPage {
+        await primeIfNeeded()
+        guard AccountStore.shared.isLoggedIn else {
+            throw ZhihuError(message: "请先登录知乎", statusCode: 401)
+        }
+        let key = profileKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty, key != "0" else {
+            throw ZhihuError(message: "该作者没有可打开的主页（匿名或缺少标识）")
+        }
+        let segment = followers ? "followers" : "followees"
         let url = cursor
-            ?? "https://www.zhihu.com/api/v4/members/\(ZhihuClient.percentEncode(token))/followees?offset=0&limit=20"
+            ?? "https://www.zhihu.com/api/v4/members/\(ZhihuClient.percentEncode(key))/\(segment)?offset=0&limit=20"
         let json = try await ZhihuClient.shared.json(
             .get, url,
             include: "data[*].answer_count,articles_count,gender,follower_count,is_followed,is_following,badge[?(type=best_answerer)].topics")
@@ -433,10 +452,11 @@ extension ZhihuEntry {
     // MARK: 评论
 
     /// cursor 为上一页返回的 paging.next 地址（不透明），nil 取第一页。
-    public static func commentsPage(id: String, cursor: String?) async throws -> ZhihuCommentsPage {
+    public static func commentsPage(id: String, cursor: String?, hot: Bool = true) async throws -> ZhihuCommentsPage {
         await primeIfNeeded()
         let (kind, rawID) = parseID(id)
-        let url = cursor ?? ZhihuAPI.rootCommentsURL(kind: kind, id: rawID, order: "score")
+        // 热门=score（默认热度序），正序/倒序=ts（时间序，方向壳层本地排）。
+        let url = cursor ?? ZhihuAPI.rootCommentsURL(kind: kind, id: rawID, order: hot ? "score" : "ts")
         let json = try await ZhihuClient.shared.json(.get, url)
         let items = json["data"].array.compactMap(Comment.init(json:)).map(commentItem(from:))
         let next = json["paging"]["next"].nonEmptyString

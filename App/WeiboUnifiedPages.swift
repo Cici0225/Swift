@@ -227,7 +227,8 @@ struct UnifiedWeiboDetailView: View {
   @State private var likeCount = 0
   @State private var actionError: String?
   @State private var thread = CommentThreadModel()
-  @State private var hotOrder = true
+  @State private var commentSort: UnifiedReplySort = .hot
+  private var hotOrder: Bool { commentSort == .hot }
   @State private var playingVideo: URL?
   @State private var topicRoute: UnifiedTopicRoute?
   @State private var authorRoute: UnifiedAuthorRoute?
@@ -368,6 +369,7 @@ struct UnifiedWeiboDetailView: View {
     UnifiedCommentsSection(
       thread: thread,
       isLoggedIn: WeiboEntry.isWeiboLoggedIn,
+      authorID: shown.author.id,
       onRetry: { Task { await loadComments(reset: true) } },
       onLoadMore: { Task { await loadComments(reset: false) } },
       onLike: { target in Task { await toggleCommentLike(target) } },
@@ -375,7 +377,11 @@ struct UnifiedWeiboDetailView: View {
         replyTarget = target
         showingComposer = true
       },
-      onExpand: { target in Task { await expandChildren(target) } },
+      loadChildren: { target, cursor in
+        try await WeiboUnifiedAdapter().commentRepliesPage(
+          commentID: target.id.rawID, authorID: shown.author.id,
+          cursor: cursor)
+      },
       onAuthor: { target in
         authorRoute = UnifiedAuthorRoute(
           platform: .weibo, author: target.author, owner: shown.routeOwner)
@@ -383,18 +389,16 @@ struct UnifiedWeiboDetailView: View {
       onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .combined) },
       onMention: {
         authorRoute = .mention(platform: .weibo, name: $0, owner: shown.routeOwner)
+      },
+      onSortChange: { newSort in
+        // 热门走服务端热度序，正序/倒序走时间序重拉、本地排方向。
+        let wasHot = hotOrder
+        commentSort = newSort
+        if wasHot != (newSort == .hot) {
+          Task { await loadComments(reset: true) }
+        }
       }
-    ) {
-      Picker("排序", selection: $hotOrder) {
-        Text("按热度").tag(true)
-        Text("按时间").tag(false)
-      }
-      .pickerStyle(.segmented)
-      .frame(width: 160)
-    }
-    .onChange(of: hotOrder) { _, _ in
-      Task { await loadComments(reset: true) }
-    }
+    )
   }
 
   // MARK: 动作
@@ -430,19 +434,6 @@ struct UnifiedWeiboDetailView: View {
         statusID: post.id.rawID, authorID: shown.author.id,
         cursor: cursor, hot: hotOrder)
       return (page.items, page.nextCursor, page.hasMore)
-    }
-  }
-
-  private func expandChildren(_ comment: UnifiedComment) async {
-    do {
-      try await thread.expand(comment) {
-        try await WeiboUnifiedAdapter().commentRepliesPage(
-          commentID: comment.id.rawID, authorID: shown.author.id,
-          cursor: nil
-        ).items
-      }
-    } catch {
-      actionError = error.localizedDescription
     }
   }
 

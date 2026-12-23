@@ -582,6 +582,8 @@ struct UnifiedPostListView<Header: View, ErrorAccessory: View>: View {
   var refresh: (() async -> Void)? = nil
   var loadIfNeeded: (() async -> Void)? = nil
   var scrollToken = 0
+  /// 递增即滚到页头下方内容起点（用户页点「帖子」计数）。
+  var contentScrollToken = 0
   var isActive = true
   var onTopic: ((String) -> Void)? = nil
   var onMention: ((String) -> Void)? = nil
@@ -594,6 +596,7 @@ struct UnifiedPostListView<Header: View, ErrorAccessory: View>: View {
         LazyVStack(spacing: 0) {
           Color.clear.frame(height: 0).id(topID)
           header()
+          Color.clear.frame(height: 0).id("\(topID)-content")
           if let errorTitle, let error {
             InlineErrorBar(message: "\(errorTitle)：\(error)", onRetry: onRetry) {
               errorAccessory()
@@ -658,6 +661,9 @@ struct UnifiedPostListView<Header: View, ErrorAccessory: View>: View {
         guard isActive, let refresh else { return }
         withAnimation { proxy.scrollTo(topID, anchor: .top) }
         Task { await refresh() }
+      }
+      .onChange(of: contentScrollToken) { _, _ in
+        withAnimation { proxy.scrollTo("\(topID)-content", anchor: .top) }
       }
     }
   }

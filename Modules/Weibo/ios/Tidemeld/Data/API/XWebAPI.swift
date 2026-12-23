@@ -482,15 +482,31 @@ final class XWebAPI: Sendable {
         _ stored: StoredSession, cursor: String?,
         onCookies: (@Sendable (Cookies) async -> Void)? = nil
     ) async throws -> Paged<XUserProfile> {
+        try await relationships(
+            stored, userID: stored.account.uid, followers: false,
+            cursor: cursor, onCookies: onCookies)
+    }
+
+    /// 任意用户关注/粉丝一页（用户页计数点开）：GraphQL
+    /// Following/Followers 同 variables 形态（userId 换目标），
+    /// Followers 种子 queryId/features 录自 fa0311/twitter-openapi
+    /// placeholder.json（2026-12-23，与 Following 同源），
+    /// 失效走 query() 自愈；响应同形复用 parseXFollowing。
+    func relationships(
+        _ stored: StoredSession, userID: String, followers: Bool, cursor: String?,
+        onCookies: (@Sendable (Cookies) async -> Void)? = nil
+    ) async throws -> Paged<XUserProfile> {
         try await withSession(stored, onCookies: onCookies) { cookies in
             var variables: [String: JSON] = [
-                "userId": .string(stored.account.uid), "count": .int(20),
+                "userId": .string(userID), "count": .int(20),
                 "includePromotedContent": .bool(false),
                 "withGrokTranslatedBio": .bool(true),
             ]
             if let cursor { variables["cursor"] = .string(cursor) }
             return try parseXFollowing(
-                await query("Following", variables: .object(variables), cookies: &cookies),
+                await query(
+                    followers ? "Followers" : "Following",
+                    variables: .object(variables), cookies: &cookies),
                 previousCursor: cursor)
         }
     }

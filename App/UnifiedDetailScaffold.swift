@@ -15,7 +15,9 @@ struct DetailCountItem: Identifiable {
   var action: (() -> Void)? = nil
 }
 
-/// 计数条一份版式，trailing 槽放时间/「评论按热度」等注脚。
+/// 计数条一份版式：平台独有计数放左，trailing 槽统一放时间
+/// （2026-12-23 用户定，四平台同位置；贴吧在 ThreadPostMetadataView
+/// 同口径：地点+回复左、时间右）。
 struct UnifiedDetailCountsBar<Trailing: View>: View {
   let items: [DetailCountItem]
   @ViewBuilder var trailing: () -> Trailing

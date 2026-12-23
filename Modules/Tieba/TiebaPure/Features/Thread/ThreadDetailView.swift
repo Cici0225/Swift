@@ -2895,7 +2895,7 @@ private struct ReplyControlBar: View {
                     onSeeLzChange(false)
                 }
                 .accessibilityIdentifier("thread-reply-controls")
-                filterButton(title: "只看楼主", isSelected: seeLz) {
+                filterButton(title: "只看作者", isSelected: seeLz) {
                     onSeeLzChange(true)
                 }
             }
@@ -2904,7 +2904,7 @@ private struct ReplyControlBar: View {
                     onSeeLzChange(false)
                 }
                 .accessibilityIdentifier("thread-reply-controls")
-                filterButton(title: "只看楼主", isSelected: seeLz) {
+                filterButton(title: "只看作者", isSelected: seeLz) {
                     onSeeLzChange(true)
                 }
             }

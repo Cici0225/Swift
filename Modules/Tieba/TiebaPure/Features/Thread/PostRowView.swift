@@ -386,6 +386,19 @@ enum ThreadPostMetadataText {
         return items.joined(separator: "  ")
     }
 
+    /// 元信息行统一（2026-12-23 用户定）：平台独有放左、时间放右。
+    /// 贴吧左 = 地点 + 回复，右 = 时间；与微博（转发|时间）、
+    /// 知乎（赞同/反对|时间）、X（转发+回复量|时间）同口径。
+    static func timeText(
+        createdAt: Date?,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> String? {
+        guard let createdAt else { return nil }
+        return ReaderDateText.threadMetadataString(
+            from: createdAt, now: now, calendar: calendar)
+    }
+
     static func firstLocation(_ candidates: String?...) -> String? {
         candidates.lazy.compactMap(normalizedLocation).first
     }
@@ -414,21 +427,19 @@ struct ThreadPostMetadataView: View {
     var placement: ThreadPostMetadataPlacement = .standaloneReply
 
     var body: some View {
-        let displayText = ThreadPostMetadataText.text(createdAt: createdAt, ipAddress: ipAddress)
-        if displayText.isEmpty == false || onReply != nil {
+        // 左：地点 + 回复（贴吧独有）；右：时间（四平台统一位置）。
+        // 仍是单 HStack、视图数不变，不增加列表行布局成本。
+        let locationText = ThreadPostMetadataText.normalizedLocation(ipAddress)
+        let timeText = ThreadPostMetadataText.timeText(createdAt: createdAt)
+        if locationText != nil || timeText != nil || onReply != nil {
             HStack(alignment: .center, spacing: TiebaPureTheme.Spacing.sm) {
-                if displayText.isEmpty == false {
-                    Text(displayText)
+                if let locationText {
+                    Text(locationText)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                        .layoutPriority(1)
-                        .accessibilityIdentifier(accessibilityIdentifier)
-                        .accessibilityLabel(displayText)
                 }
-
-                Spacer(minLength: TiebaPureTheme.Spacing.xs)
 
                 if let onReply {
                     Button(action: onReply) {
@@ -440,7 +451,7 @@ struct ThreadPostMetadataView: View {
                             .frame(
                                 minWidth: 56,
                                 minHeight: placement.visualHeight,
-                                alignment: .trailing
+                                alignment: .leading
                             )
                             .contentShape(Rectangle())
                     }
@@ -452,6 +463,20 @@ struct ThreadPostMetadataView: View {
                     .accessibilityLabel(replyAccessibilityLabel ?? "回复")
                     .accessibilityHint("打开回复编辑器")
                     .accessibilityIdentifier(replyAccessibilityIdentifier ?? "thread-reply-button")
+                }
+
+                Spacer(minLength: TiebaPureTheme.Spacing.xs)
+
+                if let timeText {
+                    Text(timeText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .accessibilityIdentifier(accessibilityIdentifier)
+                        .accessibilityLabel(
+                            [locationText, timeText].compactMap { $0 }
+                                .joined(separator: "  "))
                 }
             }
             .frame(

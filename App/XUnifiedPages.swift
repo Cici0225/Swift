@@ -112,6 +112,29 @@ struct UnifiedXDetailView: View {
   @State private var topicRoute: UnifiedTopicRoute?
   @State private var authorRoute: UnifiedAuthorRoute?
   @State private var localCollected = false
+  @State private var onlyAuthor = false
+  @State private var replySort: UnifiedReplySort = .hot
+
+  /// 评论区头与全平台统一（全部回复/只看作者 + 热门/正序/倒序）；
+  /// X 无回复排序接口，本地排：热门按点赞，正序/倒序按时间。
+  private var displayedReplies: [UnifiedPost] {
+    var items = replies
+    if onlyAuthor {
+      items = items.filter { $0.author.id == shown.author.id }
+    }
+    switch replySort {
+    case .hot:
+      return items.sorted { ($0.counts.likes ?? 0) > ($1.counts.likes ?? 0) }
+    case .ascending:
+      return items.sorted {
+        ($0.createdAt ?? .distantPast) < ($1.createdAt ?? .distantPast)
+      }
+    case .descending:
+      return items.sorted {
+        ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast)
+      }
+    }
+  }
 
   private var shown: UnifiedPost { detail ?? post }
 
@@ -205,17 +228,19 @@ struct UnifiedXDetailView: View {
   private var repliesSection: some View {
     VStack(alignment: .leading, spacing: 12) {
       Divider()
-      Text("回复").font(.headline)
-      if loaded, replies.isEmpty, loadError == nil {
-        Text("暂无回复").font(.footnote).foregroundStyle(.secondary)
+      UnifiedReplyControlBar(onlyAuthor: $onlyAuthor, sort: $replySort)
+      if loaded, displayedReplies.isEmpty, loadError == nil {
+        Text(onlyAuthor ? "作者还没有回复" : "暂无回复")
+          .font(.footnote).foregroundStyle(.secondary)
       }
-      ForEach(replies) { reply in
+      ForEach(displayedReplies) { reply in
         UnifiedPostCard(
           post: reply, onOpen: { onOpenRelated(reply) },
           onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .x) },
           onMention: { openMention($0) })
           .onAppear {
-            if reply.id.key == replies.last?.id.key {
+            if reply.id.key == displayedReplies.last?.id.key
+              || reply.id.key == replies.last?.id.key {
               Task { await loadMoreReplies() }
             }
           }

@@ -176,6 +176,147 @@ struct PushDeduper {
   }
 }
 
+// MARK: - 统一大图查看器（四平台一份）
+
+/// 大图查看请求：一组原图 URL + 起始下标，fullScreenCover(item:) 用。
+struct UnifiedImageViewerRequest: Identifiable {
+  let urls: [URL]
+  var index: Int
+  var id: String { "\(urls.first?.absoluteString ?? "")#\(index)#\(urls.count)" }
+}
+
+/// 全屏大图：左右滑翻页、双击/捏合缩放、拖动平移（放大时）、
+/// 点关闭钮或单击退出。原图走 UnifiedImageCache.loadFull
+/// （不降采样）；加载中先显列表缓存图（displayURL 命中即显）。
+struct UnifiedImageViewer: View {
+  let request: UnifiedImageViewerRequest
+  @Environment(\.dismiss) private var dismiss
+  @State private var page: Int
+
+  init(request: UnifiedImageViewerRequest) {
+    self.request = request
+    _page = State(initialValue: min(max(request.index, 0), max(request.urls.count - 1, 0)))
+  }
+
+  var body: some View {
+    ZStack {
+      Color.black.ignoresSafeArea()
+      TabView(selection: $page) {
+        ForEach(Array(request.urls.enumerated()), id: \.offset) { offset, url in
+          ZoomableFullImage(url: url) { dismiss() }
+            .tag(offset)
+        }
+      }
+      .tabViewStyle(.page(indexDisplayMode: .never))
+      VStack {
+        HStack {
+          Button {
+            dismiss()
+          } label: {
+            Image(systemName: "xmark")
+              .font(.body.weight(.semibold))
+              .frame(width: 36, height: 36)
+              .background(.ultraThinMaterial, in: Circle())
+          }
+          .foregroundStyle(.white)
+          Spacer()
+          if request.urls.count > 1 {
+            Text("\(page + 1) / \(request.urls.count)")
+              .font(.subheadline.weight(.semibold))
+              .foregroundStyle(.white)
+              .padding(.horizontal, 10).padding(.vertical, 5)
+              .background(.ultraThinMaterial, in: Capsule())
+          }
+        }
+        Spacer()
+      }
+      .padding(.horizontal, 16)
+      .padding(.top, 8)
+    }
+  }
+}
+
+private struct ZoomableFullImage: View {
+  let url: URL
+  let onTapClose: () -> Void
+  @State private var image: UIImage?
+  @State private var scale: CGFloat = 1
+  @State private var lastScale: CGFloat = 1
+  @State private var offset: CGSize = .zero
+  @State private var lastOffset: CGSize = .zero
+
+  var body: some View {
+    Group {
+      if let image {
+        Image(uiImage: image)
+          .resizable().scaledToFit()
+          .scaleEffect(scale)
+          .offset(offset)
+      } else {
+        ProgressView().tint(.white)
+      }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .contentShape(Rectangle())
+    .gesture(
+      MagnificationGesture()
+        .onChanged { value in
+          scale = min(max(lastScale * value, 1), 5)
+        }
+        .onEnded { _ in
+          lastScale = scale
+          if scale <= 1 { resetTransform() }
+        }
+    )
+    .simultaneousGesture(
+      DragGesture()
+        .onChanged { value in
+          guard scale > 1 else { return }
+          offset = CGSize(
+            width: lastOffset.width + value.translation.width,
+            height: lastOffset.height + value.translation.height)
+        }
+        .onEnded { _ in lastOffset = offset }
+    )
+    .onTapGesture(count: 2) {
+      withAnimation(.snappy(duration: 0.25)) {
+        if scale > 1 {
+          resetTransform()
+        } else {
+          scale = 2.5
+          lastScale = 2.5
+        }
+      }
+    }
+    .onTapGesture {
+      if scale <= 1 { onTapClose() }
+    }
+    .task(id: url) {
+      // 先上缓存图（列表图/已看原图）秒显，再换原图。
+      if image == nil { image = UnifiedImageCache.shared.cached(url) }
+      if let full = await UnifiedImageCache.shared.loadFull(url) {
+        image = full
+      }
+    }
+  }
+
+  private func resetTransform() {
+    scale = 1
+    lastScale = 1
+    offset = .zero
+    lastOffset = .zero
+  }
+}
+
+extension View {
+  /// 大图查看器一份挂载口径：request 非空全屏呈现。
+  func unifiedImageViewer(_ request: Binding<UnifiedImageViewerRequest?>) -> some View {
+    fullScreenCover(item: request) { item in
+      UnifiedImageViewer(request: item)
+    }
+  }
+}
+
 // MARK: - 统一媒体区（卡片/三详情共用一份）
 
 /// 媒体区一份实现：layout 区分九宫格（卡片/微博）与纵向大图
@@ -196,6 +337,7 @@ struct UnifiedMediaSection: View {
   private var mediaLoading = "automatic"
   @State private var revealedSensitive = false
   @State private var revealedManual = false
+  @State private var viewerRequest: UnifiedImageViewerRequest?
 
   var body: some View {
     let shown = Array(media.prefix(maxCount))
@@ -207,10 +349,13 @@ struct UnifiedMediaSection: View {
       } else if mediaLoading == "manual", !revealedManual {
         manualPlaceholder(count: shown.count)
       } else {
-        switch layout {
-        case .grid: grid(shown)
-        case .stack: stack(shown)
+        Group {
+          switch layout {
+          case .grid: grid(shown)
+          case .stack: stack(shown)
+          }
         }
+        .unifiedImageViewer($viewerRequest)
       }
     }
   }
@@ -250,15 +395,15 @@ struct UnifiedMediaSection: View {
   @ViewBuilder
   private func grid(_ shown: [UnifiedMedia]) -> some View {
     if shown.count == 1 {
-      mediaItem(shown[0], aspect: shown[0].aspectRatio ?? 16.0 / 9.0)
+      mediaItem(shown[0], index: 0, in: shown, aspect: shown[0].aspectRatio ?? 16.0 / 9.0)
     } else {
       let columns = shown.count == 2 || shown.count == 4 ? 2 : 3
       LazyVGrid(
         columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: columns),
         spacing: 4
       ) {
-        ForEach(Array(shown.enumerated()), id: \.offset) { _, item in
-          mediaItem(item, aspect: 1)
+        ForEach(Array(shown.enumerated()), id: \.offset) { offset, item in
+          mediaItem(item, index: offset, in: shown, aspect: 1)
         }
       }
     }
@@ -266,13 +411,15 @@ struct UnifiedMediaSection: View {
 
   private func stack(_ shown: [UnifiedMedia]) -> some View {
     VStack(spacing: 10) {
-      ForEach(shown) { item in
-        mediaItem(item, aspect: item.aspectRatio ?? 4.0 / 3.0)
+      ForEach(Array(shown.enumerated()), id: \.offset) { offset, item in
+        mediaItem(item, index: offset, in: shown, aspect: item.aspectRatio ?? 4.0 / 3.0)
       }
     }
   }
 
-  private func mediaItem(_ media: UnifiedMedia, aspect: Double) -> some View {
+  private func mediaItem(
+    _ media: UnifiedMedia, index: Int, in shown: [UnifiedMedia], aspect: Double
+  ) -> some View {
     // 先占位定死宽高比再叠图：防原始尺寸溢出与加载前后高度跳变
     // 导致的滑动残影（run #25 已验证的修法）。
     Color.clear
@@ -293,8 +440,39 @@ struct UnifiedMediaSection: View {
       .clipShape(RoundedRectangle(cornerRadius: 12))
       .clipped()
       .contentShape(Rectangle())
-      .onTapGesture {
-        if media.kind == .video { onPlayVideo?(media.url) }
-      }
+      // 图片点开大图（2026-12-23 用户报重大：各平台图片无法
+      // 点开——此前 onTapGesture 只处理视频，图片点击被空手势
+      // 吸收，壳层根本没接大图查看器，模块原查看器在统一化
+      // 时被绕过）。整组图片进查看器可左右翻，起始为点中张，
+      // 用原图 url 非缩略图。视频：详情可点播放；卡片
+      // onPlayVideo=nil 时不挂手势，点按落整卡进详情（此前
+      // 空手势把整卡点击也吸收了）。
+      .modifier(MediaTapModifier(
+        enabled: media.kind != .video || onPlayVideo != nil
+      ) {
+        if media.kind == .video {
+          onPlayVideo?(media.url)
+        } else {
+          let images = shown.filter { $0.kind != .video }
+          let start = images.firstIndex(where: { $0.id == media.id }) ?? 0
+          viewerRequest = UnifiedImageViewerRequest(
+            urls: images.map(\.url), index: start)
+        }
+      })
+  }
+}
+
+/// 条件挂点按：enabled=false 时不挂手势，点按穿透到外层
+/// （整卡进详情）。
+private struct MediaTapModifier: ViewModifier {
+  let enabled: Bool
+  let action: () -> Void
+
+  func body(content: Content) -> some View {
+    if enabled {
+      content.onTapGesture(perform: action)
+    } else {
+      content
+    }
   }
 }
