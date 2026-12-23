@@ -670,11 +670,11 @@ struct WeiboNoticesView: View {
         kind: currentKind, cursor: reset ? nil : cursor)
       guard currentKind == kind else { return }
       if reset {
-        items = page.items.unifiedFiltered
+        items = page.items
         posts = page.posts
       } else {
         var seen = Set(items.map(\.id.key))
-        items += page.items.unifiedFiltered.filter { seen.insert($0.id.key).inserted }
+        items += page.items.filter { seen.insert($0.id.key).inserted }
         posts.merge(page.posts) { _, new in new }
       }
       cursor = page.nextCursor

@@ -9,6 +9,7 @@ import Foundation
 import WeiboModule
 import ZhihuModule
 
+@MainActor
 enum UnifiedFilter {
   private static var keywords: [String] {
     let weibo = WeiboEntry.settingsSnapshot().filterKeywords
@@ -50,6 +51,7 @@ enum UnifiedFilter {
   }
 }
 
+@MainActor
 extension Array where Element == UnifiedPost {
   /// 入列前统一过滤（各信息流/搜索/话题模型共用）。
   var unifiedFiltered: [UnifiedPost] { UnifiedFilter.apply(self) }
