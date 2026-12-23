@@ -67,24 +67,30 @@ struct ShellTopBar<Leading: View, Center: View, Trailing: View>: View {
   }
 }
 
-extension ShellTopBar where Leading == Text {
+/// 左段标题形态（具体类型供泛型约束，修饰后的 Text 不是 Text）。
+struct ShellTopBarTitle: View {
+  let title: String
+  var body: some View {
+    Text(title)
+      .font(ShellTopBarMetrics.titleFont)
+      .foregroundStyle(.primary)
+      .lineLimit(1)
+  }
+}
+
+extension ShellTopBar where Leading == ShellTopBarTitle {
   init(
     title: String,
     @ViewBuilder center: @escaping () -> Center,
     @ViewBuilder trailing: @escaping () -> Trailing
   ) {
     self.init(
-      leading: {
-        Text(title)
-          .font(ShellTopBarMetrics.titleFont)
-          .foregroundStyle(.primary)
-          .lineLimit(1)
-      },
+      leading: { ShellTopBarTitle(title: title) },
       center: center, trailing: trailing)
   }
 }
 
-extension ShellTopBar where Leading == Text, Center == EmptyView {
+extension ShellTopBar where Leading == ShellTopBarTitle, Center == EmptyView {
   init(title: String, @ViewBuilder trailing: @escaping () -> Trailing) {
     self.init(title: title, center: { EmptyView() }, trailing: trailing)
   }
