@@ -50,7 +50,7 @@ jobs:
     name: Build
     # macos-26 队列容量不足（多次排队 15 分钟被取消），改 macos-15
     # + 显式选 Xcode 26.3（iOS 26 SDK / Icon Composer .icon 支持）。
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 120
     concurrency:
       group: ios-build-${{ github.ref }}
