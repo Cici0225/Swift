@@ -435,7 +435,12 @@ struct ShellRootView: View {
         tabContent(.search)
       }
     }
-    .tabBarMinimizeBehavior(tabBarExpandedOverride ? .never : .onScrollDown)
+    .tabBarMinimizeBehavior(
+      // 收缩只在首页（2026-12-23 真机）：系统收缩后左下
+      // 显示选中/上一页签图标，搜索页收缩会剩「我的」圆钮，
+      // 用户要求左下是首页。非首页不收缩、整栏常驻，
+      // 首页收缩左下即首页图标。
+      (tabBarExpandedOverride || model.tab != .home) ? .never : .onScrollDown)
     // 搜索圆钮无 lensing 是系统 Button appearance 预期行为（透镜轨道
     // 只在主胶囊内）。搜索框改由搜索页自带，不再挂 TabView 的
     // searchable/searchScopes/tabViewSearchActivation：系统 morph

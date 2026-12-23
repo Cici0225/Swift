@@ -1649,7 +1649,16 @@ struct TiebaSavedThreadsSettingsView: View {
     }
     .navigationTitle("本地保存的帖子")
     .navigationBarTitleDisplayMode(.inline)
-    .searchable(text: $searchText, prompt: "搜索标题、作者或贴吧")
+    // 搜索框全统一（2026-12-23 查 Apple 文档 MCP 后定）：
+    // 原生液态玻璃搜索形态一份组件 ShellTopBarSearchField，
+    // 不再混用系统 .searchable 的另一套位置/形态。
+    .safeAreaInset(edge: .top, spacing: 0) {
+      ShellTopBarSearchField(
+        placeholder: "搜索标题、作者或贴吧", text: $searchText)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(Color(.systemBackground))
+    }
     .toolbar { EditButton() }
     .task { await refreshStorage() }
     .confirmationDialog("清空全部本地保存？", isPresented: $confirmingClear, titleVisibility: .visible) {

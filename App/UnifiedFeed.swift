@@ -197,6 +197,7 @@ final class UnifiedFeedModel {
         // 预存批次先从盘上恢复（与首屏去重）；没有则后台
         // 预存一批新的，刷新/滑到底即可秒开。
         restorePrefetched()
+        CommentPrefetchCache.shared.prefetch(posts: items)
         schedulePrefetch(fresh: true)
         return
       }
@@ -256,8 +257,11 @@ final class UnifiedFeedModel {
           if let cacheName { FeedCache.save(cacheName, items, limit: cacheLimit) }
         }
       }
-      // 网络刷新落定后后台预存下一批（补齐到批次容量）。
-      if gen == generation { schedulePrefetch(fresh: false) }
+      // 首屏热评预取 + 后台预存下一批（补齐到批次容量）。
+      if gen == generation {
+        CommentPrefetchCache.shared.prefetch(posts: items)
+        schedulePrefetch(fresh: false)
+      }
     } catch {
       guard gen == generation else { return }
       if !isCancellationError(error) {

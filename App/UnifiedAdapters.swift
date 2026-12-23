@@ -5,6 +5,7 @@
 // 直到模块只剩内容接口。X 先预留接口，拆 X 时实现（敏感标记
 // 数据层 possibly_sensitive 已解析，届时映射到 UnifiedMedia.isSensitive）。
 import Foundation
+import Observation
 import TiebaModule
 import WeiboModule
 import ZhihuModule
@@ -373,7 +374,19 @@ enum UnifiedAdapters {
 
 extension ZhihuUnifiedAdapter {
   func feedPage(surface: ZhihuFeedSurface, cursor: String?) async throws -> UnifiedPage {
-    let page = try await ZhihuEntry.feedPage(surface: surface, cursor: cursor)
+    // 知乎完全打不开兜底（2026-12-23 真机）：home 首屏
+    // 失败/空结果时降级发现流，先能看内容，错误不吞给
+    // 整页空白；分页（cursor 非空）不降级免混序。
+    let page: ZhihuAggregatePage
+    do {
+      page = try await ZhihuEntry.feedPage(surface: surface, cursor: cursor)
+      if surface == .home, cursor == nil, page.items.isEmpty {
+        page = try await ZhihuEntry.feedPage(surface: .discover, cursor: nil)
+      }
+    } catch {
+      guard surface == .home, cursor == nil else { throw error }
+      page = try await ZhihuEntry.feedPage(surface: .discover, cursor: nil)
+    }
     return UnifiedPage(
       items: page.items.map(Self.post(from:)),
       nextCursor: page.nextCursor, hasMore: page.hasMore)
@@ -1001,7 +1014,24 @@ extension ZhihuUnifiedAdapter {
 
 extension XUnifiedAdapter {
   func hotWords() async throws -> [String] {
-    try await WeiboEntry.xTrendWords()
+    // 1.1 trends/place 已被 X 关闭时请求失败（2026-12-23
+    // 真机）：兜底从为你时间线提取话题标签，不编造趋势，
+    // 至少搜索落地有可点话题；时间线也失败才抛错。
+    if let words = try? await WeiboEntry.xTrendWords(), !words.isEmpty {
+      return words
+    }
+    let page = try await forYouPage(cursor: nil)
+    var seen: Set<String> = []
+    var words: [String] = []
+    for post in page.items {
+      for segment in post.body.segments {
+        if case .topic(let tag) = segment {
+          let word = tag.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+          if !word.isEmpty, seen.insert(word).inserted { words.append(word) }
+        }
+      }
+    }
+    return Array(words.prefix(20))
   }
 }
 
@@ -1078,6 +1108,7 @@ enum LocalCollectionStore {
 // 不进 UserDefaults。条目 2 小时过期，详情命中即消费
 // （重试/切排序/发评论后回读都走网络拿最新）。
 @MainActor
+@Observable
 final class CommentPrefetchCache {
   static let shared = CommentPrefetchCache()
 

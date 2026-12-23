@@ -101,53 +101,50 @@ struct MetadataLine: View {
 struct InteractionStatsView: View {
     var comments: Int?
     var likes: Int?
-    var font: Font = .subheadline
+    var font: Font = .body
     var isLiked = false
     var isLikeUpdating = false
+    var isCollected = false
     var onCommentsTap: (() -> Void)?
     var onLikesTap: (() -> Void)?
+    var onCollectTap: (() -> Void)?
     var commentsAccessibilityIdentifier: String?
     var likesAccessibilityIdentifier: String?
 
+    // 全平台统一三大键（2026-12-23 用户定）：点赞/评论/收藏，
+    // 大图标三等分，与壳层 UnifiedPostCard 操作栏同形态；
+    // 此前贴吧吧页只有评论/点赞小字统计、缺收藏键。
     var body: some View {
-        HStack(alignment: .center, spacing: TiebaPureTheme.Spacing.md) {
-            if let comments {
-                stat(
-                    systemImage: "bubble.right",
-                    value: comments,
-                    label: "评论",
-                    action: onCommentsTap,
-                    isSelected: false,
-                    isUpdating: false,
-                    accessibilityIdentifier: commentsAccessibilityIdentifier
-                )
-                    .frame(maxWidth: .infinity)
-            }
-            if let likes {
-                stat(
-                    systemImage: isLiked ? "hand.thumbsup.fill" : "hand.thumbsup",
-                    value: likes,
-                    label: "点赞",
-                    action: onLikesTap,
-                    isSelected: isLiked,
-                    isUpdating: isLikeUpdating,
-                    accessibilityIdentifier: likesAccessibilityIdentifier
-                )
-                    .frame(maxWidth: .infinity)
-            }
+        HStack(alignment: .center, spacing: 0) {
+            stat(
+                systemImage: isLiked ? "hand.thumbsup.fill" : "hand.thumbsup",
+                value: likes, label: "点赞", action: onLikesTap,
+                isSelected: isLiked, isUpdating: isLikeUpdating,
+                accessibilityIdentifier: likesAccessibilityIdentifier)
+                .frame(maxWidth: .infinity)
+            stat(
+                systemImage: "text.bubble",
+                value: comments, label: "评论", action: onCommentsTap,
+                isSelected: false, isUpdating: false,
+                accessibilityIdentifier: commentsAccessibilityIdentifier)
+                .frame(maxWidth: .infinity)
+            stat(
+                systemImage: isCollected ? "star.fill" : "star",
+                value: nil, label: "收藏", action: onCollectTap,
+                isSelected: isCollected, isUpdating: false,
+                accessibilityIdentifier: "interaction-收藏-button")
+                .frame(maxWidth: .infinity)
         }
         .font(font)
         .foregroundStyle(.secondary)
         .frame(maxWidth: .infinity, alignment: .center)
-        .accessibilityElement(
-            children: onCommentsTap != nil || onLikesTap != nil ? .contain : .combine
-        )
+        .accessibilityElement(children: .contain)
     }
 
     @ViewBuilder
     private func stat(
         systemImage: String,
-        value: Int,
+        value: Int?,
         label: String,
         action: (() -> Void)?,
         isSelected: Bool,
@@ -156,48 +153,37 @@ struct InteractionStatsView: View {
     ) -> some View {
         if let action {
             Button(action: action) {
-                statLabel(
-                    systemImage: systemImage,
-                    value: value,
-                    isSelected: isSelected
-                )
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .contentShape(Rectangle())
+                statLabel(systemImage: systemImage, value: value, isSelected: isSelected)
+                    .frame(maxWidth: .infinity, minHeight: 36)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(isUpdating)
-            .accessibilityLabel(label == "点赞" && isSelected ? "取消点赞" : label)
-            .accessibilityValue(
-                label == "评论" ? "当前\(value)条评论" : "当前\(value)个赞"
-            )
-            .accessibilityHint(accessibilityHint(label: label, isUpdating: isUpdating))
+            .accessibilityLabel(
+                label == "点赞" && isSelected ? "取消点赞"
+                    : label == "收藏" && isSelected ? "取消收藏" : label)
             .accessibilityIdentifier(accessibilityIdentifier ?? "interaction-\(label)-button")
         } else {
             statLabel(systemImage: systemImage, value: value, isSelected: isSelected)
-                .accessibilityLabel("\(label)\(value)")
+                .frame(maxWidth: .infinity, minHeight: 36)
+                .accessibilityLabel(label)
                 .accessibilityIdentifier(accessibilityIdentifier ?? "interaction-\(label)-count")
         }
     }
 
-    private func statLabel(systemImage: String, value: Int, isSelected: Bool) -> some View {
-        HStack(spacing: TiebaPureTheme.Spacing.xxs) {
+    private func statLabel(systemImage: String, value: Int?, isSelected: Bool) -> some View {
+        HStack(spacing: 6) {
             Image(systemName: systemImage)
-                .font(.system(size: TiebaPureTheme.IconSize.inline))
+                .font(.title3)
                 .accessibilityHidden(true)
-            Text(CompactInteractionCountText.string(for: value))
-                .monospacedDigit()
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
+            if let value {
+                Text(CompactInteractionCountText.string(for: value))
+                    .monospacedDigit()
+                    .lineLimit(1)
+            }
         }
-        .fixedSize(horizontal: true, vertical: false)
-        .foregroundStyle(isSelected ? TiebaPureTheme.ColorToken.primaryAccent : Color.secondary)
-    }
-
-    private func accessibilityHint(label: String, isUpdating: Bool) -> String {
-        if isUpdating {
-            return "正在提交"
-        }
-        return label == "评论" ? "进入帖子并定位到评论区" : "双击切换点赞状态"
+        .foregroundStyle(
+            isSelected ? Color.orange : Color.secondary)
     }
 }
 

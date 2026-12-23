@@ -89,6 +89,14 @@ struct UnifiedPostCard: View {
       guard let onOpen, deduper.shouldPush(post) else { return }
       onOpen()
     }
+    .onAppear {
+      // 热评窗口补齐：卡片露头即预取该帖热评（微博/知乎），
+      // 缓存 Observable，回来自动显窗；此前只有预存批次
+      // 预取、首屏卡片永远没热评（2026-12-23 真机）。
+      if onOpen != nil {
+        CommentPrefetchCache.shared.prefetch(posts: [post])
+      }
+    }
     .navigationDestination(item: $authorRoute) { route in
       UnifiedAuthorDestinationView(route: route)
     }

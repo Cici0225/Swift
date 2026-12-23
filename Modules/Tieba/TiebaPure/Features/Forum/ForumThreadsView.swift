@@ -1160,8 +1160,9 @@ struct ForumThreadRow: View {
                     likes: thread.likeCount,
                     isLiked: thread.isLiked,
                     isLikeUpdating: isLikeUpdating,
-                    onCommentsTap: onOpenComments,
+                    onCommentsTap: onOpenComments ?? onOpenThread,
                     onLikesTap: onToggleLike,
+                    onCollectTap: onOpenThread,
                     commentsAccessibilityIdentifier: commentsAccessibilityIdentifier,
                     likesAccessibilityIdentifier: likesAccessibilityIdentifier
                 )
