@@ -9,6 +9,9 @@ struct WeiboUser: Sendable, Hashable, Identifiable {
     /// Weibo's verification kind when verified: 0 is a person, 1–7 are
     /// organisations; nil when unverified.
     var verifiedType: Int? = nil
+    /// Whether the signed-in user follows this user (status user objects
+    /// carry `following`; absent = false).
+    var following = false
 
     static func from(_ json: JSON?) -> WeiboUser? {
         guard let map = json, map.isObject,
@@ -19,7 +22,8 @@ struct WeiboUser: Sendable, Hashable, Identifiable {
             id: id, screenName: name,
             avatarURL: map["avatar_large"]?.url ?? map["profile_image_url"]?.url
                 ?? map["avatar_hd"]?.url,
-            verifiedType: map["verified"]?.bool == true ? map["verified_type"]?.int.map { Int($0) } : nil)
+            verifiedType: map["verified"]?.bool == true ? map["verified_type"]?.int.map { Int($0) } : nil,
+            following: map["following"]?.bool == true)
     }
 }
 

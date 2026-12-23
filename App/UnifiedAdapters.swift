@@ -16,9 +16,29 @@ struct WeiboUnifiedAdapter: UnifiedPlatformAdapter {
   var aggregateRecommend = false
 
   func page(cursor: String?) async throws -> UnifiedPage {
-    let page = aggregateRecommend
-      ? try await WeiboEntry.aggregateRecommendPage(cursor: cursor)
-      : try await WeiboEntry.aggregatePage(cursor: cursor)
+    if aggregateRecommend {
+      // 个性化推荐 + 过滤已关注；过滤后不足 8 条自动深翻补齐
+      // （最多 4 页），避免整页都是已关注时刷出空段。
+      var items: [UnifiedPost] = []
+      var seen: Set<String> = []
+      var next = cursor
+      var hasMore = false
+      for _ in 0..<4 {
+        let page = try await WeiboEntry.aggregateRecommendPage(cursor: next)
+        let kept = await WeiboRecommendFilter.dropFollowed(
+          page.items.map(Self.post(from:)))
+        for item in kept where seen.insert(item.id.rawID).inserted {
+          items.append(item)
+        }
+        hasMore = page.hasMore
+        guard items.count < 8, page.hasMore, let n = page.nextCursor,
+          n != next
+        else { next = page.nextCursor; break }
+        next = n
+      }
+      return UnifiedPage(items: items, nextCursor: next, hasMore: hasMore)
+    }
+    let page = try await WeiboEntry.aggregatePage(cursor: cursor)
     return UnifiedPage(
       items: page.items.map(Self.post(from:)),
       nextCursor: page.nextCursor, hasMore: page.hasMore)
@@ -41,7 +61,8 @@ struct WeiboUnifiedAdapter: UnifiedPlatformAdapter {
       counts: UnifiedCounts(
         comments: item.commentsCount, reposts: item.repostsCount,
         likes: item.likesCount),
-      viewerState: UnifiedViewerState(isLiked: item.liked),
+      viewerState: UnifiedViewerState(
+        isLiked: item.liked, isFollowingAuthor: item.authorFollowing),
       // 广告/置顶沿用现有微博流处理：打标签不隐藏。
       kindLabel: item.isAd ? "广告" : (item.isPinned ? "置顶" : nil))
     if let quoted = item.quoted {
@@ -60,6 +81,59 @@ struct WeiboUnifiedAdapter: UnifiedPlatformAdapter {
       }
     }
     return post
+  }
+}
+
+/// 微博推荐流已关注过滤：先认帖子自带的 following 标记；接口没带
+/// 标记时用关注名单兜底（名单缓存 30 分钟，拉取失败只认标记、
+/// 不挡推荐流）。只作用于推荐流，关注流/搜索/作者页不过滤。
+enum WeiboRecommendFilter {
+  private static var cachedIDs: Set<String> = []
+  private static var cachedAt: Date?
+  private static var inFlight: Task<Set<String>, Never>?
+
+  @MainActor
+  static func dropFollowed(_ posts: [UnifiedPost]) async -> [UnifiedPost] {
+    let marked = posts.filter { !$0.viewerState.isFollowingAuthor }
+    // 全部带标记且已过滤，或未登录：不必拉名单。
+    guard await MainActor.run(body: { WeiboEntry.isWeiboLoggedIn }) else {
+      return marked
+    }
+    let ids = await followedIDs()
+    guard !ids.isEmpty else { return marked }
+    return marked.filter { !ids.contains($0.author.id) }
+  }
+
+  @MainActor
+  private static func followedIDs() async -> Set<String> {
+    if let cachedAt, Date().timeIntervalSince(cachedAt) < 1800 {
+      return cachedIDs
+    }
+    if let inFlight { return await inFlight.value }
+    let task = Task<Set<String>, Never> {
+      var ids: Set<String> = []
+      var cursor: String?
+      // 上限 20 页防失控；关注再多也先过滤已拉到的部分。
+      for _ in 0..<20 {
+        guard let page = try? await WeiboEntry.followingUsersPage(
+          cursor: cursor)
+        else { break }
+        ids.formUnion(page.items.map(\.id))
+        guard page.hasMore, let next = page.nextCursor,
+          next != cursor
+        else { break }
+        cursor = next
+      }
+      return ids
+    }
+    inFlight = task
+    let ids = await task.value
+    inFlight = nil
+    if !ids.isEmpty {
+      cachedIDs = ids
+      cachedAt = Date()
+    }
+    return ids
   }
 }
 
@@ -248,10 +322,9 @@ struct XUnifiedAdapter: UnifiedPlatformAdapter {
 /// 知乎 recommend + 微博 hottimeline 热门/发现（降级，页内标注
 /// 来源）；关注 = 微博 friendstimeline + 知乎 moments + 贴吧
 /// 关注的吧逐吧聚合（降级，须登录）。聚合推荐引入微博热门后与
-/// 微博独立页推荐重复属预期语义；聚合内同 id 去重在
-/// AggregateFeedModel.merged 保持，混排权重维持三源各一页按
-/// 时间混排（微博热门每页 10 条、贴吧逐吧一批 5 吧，量级相近，
-/// 不另加权）。
+/// 微博独立页推荐重复属预期语义；混排口径（2026-12-23 用户定）：
+/// 推荐三源交错混排、保留各平台内部画像/推荐序，不按时间线；
+/// 关注保持时间线混排。
 enum UnifiedAdapters {
   /// 平台 -> 适配器一份工厂（搜索/关注用户/热榜/话题共用，
   /// 不再各处 switch 分发）。
@@ -368,12 +441,27 @@ extension ZhihuUnifiedAdapter {
 // MARK: - 微博独立页适配（统一架构第 4 步）
 
 extension WeiboUnifiedAdapter {
-  /// 微博独立页推荐态（包 C）：hottimeline 热门/发现降级流。
+  /// 微博独立页推荐态：hottimeline 个性化算法推流（登录态按
+  /// 画像），过滤已关注；不足 8 条深翻补齐（最多 4 页）。
   func recommendPage(cursor: String?) async throws -> UnifiedPage {
-    let page = try await WeiboEntry.recommendPage(cursor: cursor)
-    return UnifiedPage(
-      items: page.items.map(Self.post(from:)),
-      nextCursor: page.nextCursor, hasMore: page.hasMore)
+    var items: [UnifiedPost] = []
+    var seen: Set<String> = []
+    var next = cursor
+    var hasMore = false
+    for _ in 0..<4 {
+      let page = try await WeiboEntry.recommendPage(cursor: next)
+      let kept = await WeiboRecommendFilter.dropFollowed(
+        page.items.map(Self.post(from:)))
+      for item in kept where seen.insert(item.id.rawID).inserted {
+        items.append(item)
+      }
+      hasMore = page.hasMore
+      guard items.count < 8, page.hasMore, let n = page.nextCursor,
+        n != next
+      else { next = page.nextCursor; break }
+      next = n
+    }
+    return UnifiedPage(items: items, nextCursor: next, hasMore: hasMore)
   }
 
   func homePage(cursor: String?) async throws -> UnifiedPage {
@@ -462,7 +550,8 @@ extension WeiboUnifiedAdapter {
       },
       counts: UnifiedCounts(
         comments: dto.commentsCount, reposts: dto.repostsCount, likes: dto.likesCount),
-      viewerState: UnifiedViewerState(isLiked: dto.liked),
+      viewerState: UnifiedViewerState(
+        isLiked: dto.liked, isFollowingAuthor: dto.authorFollowing),
       // 广告/置顶沿用现有微博流处理：打标签不隐藏。
       kindLabel: dto.isAd ? "广告" : (dto.isPinned ? "置顶" : nil))
     if let quoted = dto.quoted {
@@ -828,6 +917,156 @@ enum LocalCollectionStore {
       DefaultsJSONStore.remove(key: key)
     } else {
       DefaultsJSONStore.save(all, key: key)
+    }
+  }
+}
+
+// MARK: - 推荐流评论预取缓存（2026-12-23 用户定，仅推荐流）
+//
+// 预存批次（约 30 条混排）连同评论一起提前存：微博/知乎
+// 各拉评论首屏（微博按热度，与详情默认一致），详情打开
+// 直接命中、零等待。贴吧详情走原生模块、壳层无统一评论
+// 接口，不预取；X 不在聚合推荐内，同样不预取。
+// 成本：一批约 20 条微博/知乎（各约 10 条），即约 20 个
+// 评论请求，并发上限 3、跳过零评论帖；落盘 Caches 目录
+// JSON（上限 60 帖 × 20 条评论，约 0.4–1 MB，系统可清），
+// 不进 UserDefaults。条目 2 小时过期，详情命中即消费
+// （重试/切排序/发评论后回读都走网络拿最新）。
+@MainActor
+final class CommentPrefetchCache {
+  static let shared = CommentPrefetchCache()
+
+  struct Entry: Codable, Sendable {
+    var items: [UnifiedComment]
+    var nextCursor: String?
+    var hasMore: Bool
+    var fetchedAt: Date
+  }
+
+  private var entries: [String: Entry] = [:]
+  private var inFlight: Set<String> = []
+  private let ttl: TimeInterval = 2 * 60 * 60
+  private let maxPosts = 60
+  private let maxCommentsPerPost = 20
+
+  private init() {
+    entries = Self.loadFromDisk()
+    prune()
+  }
+
+  /// 详情命中：新鲜条目整页返回并消费删除，无命中返回 nil
+  /// 走原网络拉取。只供评论首屏（reset + 无游标）调用。
+  func take(postID: UnifiedPostID) -> Entry? {
+    guard let entry = entries[postID.key],
+      Date().timeIntervalSince(entry.fetchedAt) < ttl
+    else {
+      entries[postID.key] = nil
+      return nil
+    }
+    entries[postID.key] = nil
+    persist()
+    return entry
+  }
+
+  /// 后台预取一批帖子的评论首屏。已缓存新鲜/在途/零评论/
+  /// 非微博知乎直接跳过；失败不重试、不报错（详情照常拉）。
+  func prefetch(posts: [UnifiedPost]) {
+    let targets = posts.filter { post in
+      (post.id.platform == .weibo || post.id.platform == .zhihu)
+        && (post.counts.comments ?? 1) > 0
+        && !inFlight.contains(post.id.key)
+        && (entries[post.id.key].map {
+          Date().timeIntervalSince($0.fetchedAt) >= ttl
+        } ?? true)
+    }
+    guard !targets.isEmpty else { return }
+    for post in targets { inFlight.insert(post.id.key) }
+    Task { [weak self] in
+      // 并发上限 3：分片并行，避免一批 20 请求同时打出去。
+      for chunkStart in stride(from: 0, to: targets.count, by: 3) {
+        let chunk = Array(targets[chunkStart..<min(chunkStart + 3, targets.count)])
+        await withTaskGroup(
+          of: (String, Entry?).self
+        ) { group in
+          for post in chunk {
+            group.addTask {
+              (post.id.key, await Self.fetchFirstPage(post))
+            }
+          }
+          for await (key, entry) in group {
+            guard let self else { return }
+            self.inFlight.remove(key)
+            if let entry { self.entries[key] = entry }
+          }
+        }
+      }
+      guard let self else { return }
+      self.prune()
+      self.persist()
+    }
+  }
+
+  private nonisolated static func fetchFirstPage(
+    _ post: UnifiedPost
+  ) async -> Entry? {
+    do {
+      switch post.id.platform {
+      case .weibo:
+        let page = try await WeiboUnifiedAdapter().commentsPage(
+          statusID: post.id.rawID, authorID: post.author.id,
+          cursor: nil, hot: true)
+        return Entry(
+          items: Array(page.items.prefix(20)),
+          nextCursor: page.nextCursor, hasMore: page.hasMore,
+          fetchedAt: Date())
+      case .zhihu:
+        let page = try await ZhihuUnifiedAdapter().commentsPage(
+          id: post.id.rawID, cursor: nil)
+        return Entry(
+          items: Array(page.items.prefix(20)),
+          nextCursor: page.nextCursor, hasMore: page.hasMore,
+          fetchedAt: Date())
+      case .tieba, .x:
+        return nil
+      }
+    } catch {
+      return nil
+    }
+  }
+
+  private func prune() {
+    let now = Date()
+    entries = entries.filter { now.timeIntervalSince($0.value.fetchedAt) < ttl }
+    if entries.count > maxPosts {
+      let sorted = entries.sorted { $0.value.fetchedAt > $1.value.fetchedAt }
+      entries = Dictionary(uniqueKeysWithValues: Array(sorted.prefix(maxPosts)))
+    }
+    for key in entries.keys {
+      if (entries[key]?.items.count ?? 0) > maxCommentsPerPost {
+        entries[key]?.items = Array(entries[key]!.items.prefix(maxCommentsPerPost))
+      }
+    }
+  }
+
+  private static var fileURL: URL? {
+    FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)
+      .first?.appendingPathComponent("comment-prefetch.json")
+  }
+
+  private static func loadFromDisk() -> [String: Entry] {
+    guard let url = fileURL, let data = try? Data(contentsOf: url),
+      let decoded = try? JSONDecoder().decode([String: Entry].self, from: data)
+    else { return [:] }
+    return decoded
+  }
+
+  private func persist() {
+    guard let url = Self.fileURL else { return }
+    let snapshot = entries
+    Task.detached(priority: .utility) {
+      if let data = try? JSONEncoder().encode(snapshot) {
+        try? data.write(to: url, options: .atomic)
+      }
     }
   }
 }

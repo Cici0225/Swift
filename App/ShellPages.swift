@@ -61,9 +61,16 @@ struct AggregateFeedView: View {
     self.onOpen = onOpen
     let fetcher = AggregateFeedFetcher(mode: mode)
     _model = State(initialValue: UnifiedFeedModel(
-      cacheName: "aggregate.\(mode.rawValue)",
-      fallbackCacheName: mode == .recommend ? "aggregate.home" : nil,
-      sortsByTime: true,
+      // 推荐改交错混排后换缓存键：旧缓存是时间线顺序，
+      // 不能冒充混排首屏；关注仍时间线，缓存键不变。
+      cacheName: mode == .recommend
+        ? "aggregate.recommend.interleaved" : "aggregate.\(mode.rawValue)",
+      fallbackCacheName: nil,
+      // 只有聚合关注按时间线；推荐交错混排保留各平台推荐序。
+      sortsByTime: mode == .following,
+      // 只有推荐流预缓存下一批（约 30 条含评论预取），
+      // 关注流按时间线不提前缓存（2026-12-23 用户定）。
+      prefetchEnabled: mode == .recommend,
       fetch: { cursor in try await fetcher.fetch(cursor: cursor) }))
   }
 
@@ -430,6 +437,14 @@ struct MyPageView: View {
 
         UnifiedSettingsView(accounts: accounts, filter: settingsQuery)
       }
+      // 顶栏自带毛玻璃蒙版（保留），只关系统 scroll edge
+      // 渐进模糊这一叠层：两套边缘模糊叠加时，底部上滑
+      // 回弹顶行文字重影叠字（2026-12-23 真机视频）。
+      // 底边同理：底栏收缩正常，但探针切 .never 展开
+      // （收回）时系统底边渐进模糊采样滞后，列表行在
+      // 玻璃底栏上下双影（2026-12-23 真机视频逐帧）。
+      .scrollEdgeEffectHidden(true, for: .top)
+      .scrollEdgeEffectHidden(true, for: .bottom)
       .toolbar(.hidden, for: .navigationBar)
       .safeAreaInset(edge: .top, spacing: 0) {
         ShellTopBar(title: "我的") {
@@ -703,15 +718,12 @@ struct UnifiedSettingsView: View {
         }
       }
 
-      // MARK: 阅读
-      if show("阅读", "字体", "实况", "自动播放") {
+      // MARK: 阅读（2026-12-23 用户定：不要二级菜单，
+      // 字体/字号/间距/回复排序等全部展开在一级）
+      if show("阅读", "字体", "字号", "间距", "回复", "排序", "媒体加载", "实况", "自动播放") {
         Section {
-          if show("阅读", "字体", "贴吧") {
-            NavigationLink {
-              TiebaReadingSettingsView(store: store)
-            } label: {
-              Label("阅读设置（字体/字号/间距/回复排序）", systemImage: "textformat.size")
-            }
+          if show("阅读", "字体", "字号", "间距", "回复", "排序", "媒体加载", "贴吧") {
+            TiebaReadingSettingsView(store: store)
           }
           if show("实况", "自动播放") {
             Toggle(
@@ -804,7 +816,7 @@ struct UnifiedSettingsView: View {
             }
           } label: {
             HStack {
-              Label("贴吧本地保存的帖子", systemImage: "internaldrive")
+              Text("贴吧本地保存的帖子")
               Spacer()
               Text("\(tieba.savedThreadCount) 个").foregroundStyle(.secondary)
             }
@@ -1267,9 +1279,10 @@ struct TiebaBlocklistSettingsView: View {
   }
 }
 
-// MARK: - 统一设置子页：阅读设置（全局，2026-12-23 由贴吧
-// 阅读设置升全局：字体/导入字体/正文字号/行距/媒体加载
-// 壳层与贴吧同生效；回复排序仅贴吧有对应接口）
+// MARK: - 阅读设置行组（全局，2026-12-23 由贴吧阅读设置
+// 升全局并展开到设置一级，不再二级菜单：字体/导入字体/
+// 正文字号/行距/媒体加载壳层与贴吧同生效；回复排序仅
+// 贴吧有对应接口）
 
 struct TiebaReadingSettingsView: View {
   let store: SettingsStore
@@ -1280,116 +1293,96 @@ struct TiebaReadingSettingsView: View {
   @State private var fontError: String?
 
   var body: some View {
-    Form {
-      Section {
-        Picker("字体", selection: stringBinding(\.readingFontFamily) {
-          TiebaEntry.updateSettings(readingFontFamily: $0)
-          UserDefaults.standard.set(
-            $0, forKey: UnifiedSettings.readingFontFamilyKey)
-        }) {
-          ForEach(tieba.fontChoices) { choice in
-            Text(choice.title).tag(choice.id)
-          }
+    Group {
+      Picker("字体", selection: stringBinding(\.readingFontFamily) {
+        TiebaEntry.updateSettings(readingFontFamily: $0)
+        UserDefaults.standard.set(
+          $0, forKey: UnifiedSettings.readingFontFamilyKey)
+      }) {
+        ForEach(tieba.fontChoices) { choice in
+          Text(choice.title).tag(choice.id)
         }
-        .pickerStyle(.menu)
+      }
+      .pickerStyle(.menu)
 
-        Button {
-          showsFontImporter = true
-        } label: {
-          if isImportingFont {
-            HStack {
-              ProgressView().controlSize(.small)
-              Text("正在导入")
-            }
-          } else {
-            Label("导入字体", systemImage: "doc.badge.plus")
-          }
-        }
-        .disabled(isImportingFont || !tieba.fontStoreReady)
-
-        ForEach(tieba.importedFonts) { font in
+      Button {
+        showsFontImporter = true
+      } label: {
+        if isImportingFont {
           HStack {
-            VStack(alignment: .leading, spacing: 2) {
-              Text(font.displayName).lineLimit(1)
-              Text(font.postScriptName)
-                .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
-            }
-            Spacer()
-            Button(role: .destructive) {
-              pendingFontDeletion = font
-            } label: {
-              Image(systemName: "trash")
-            }
-            .buttonStyle(.borderless)
-            .accessibilityLabel("删除字体\(font.displayName)")
+            ProgressView().controlSize(.small)
+            Text("正在导入")
           }
+        } else {
+          Text("导入字体")
         }
-      } header: {
-        Text("字体")
+      }
+      .disabled(isImportingFont || !tieba.fontStoreReady)
+
+      ForEach(tieba.importedFonts) { font in
+        HStack {
+          VStack(alignment: .leading, spacing: 2) {
+            Text(font.displayName).lineLimit(1)
+            Text(font.postScriptName)
+              .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+          }
+          Spacer()
+          Button(role: .destructive) {
+            pendingFontDeletion = font
+          } label: {
+            Image(systemName: "trash")
+          }
+          .buttonStyle(.borderless)
+          .accessibilityLabel("删除字体\(font.displayName)")
+        }
       }
 
-      Section {
-        Picker("正文字号", selection: fontSizeBinding) {
-          Text("小").tag("small")
-          Text("标准").tag("standard")
-          Text("大").tag("large")
-          Text("特大").tag("extraLarge")
-        }
-        .pickerStyle(.segmented)
-
-        Picker("正文间距", selection: stringBinding(\.readingLineSpacing) {
-          TiebaEntry.updateSettings(readingLineSpacing: $0)
-          UserDefaults.standard.set(
-            $0, forKey: UnifiedSettings.readingLineSpacingKey)
-        }) {
-          Text("紧凑").tag("compact")
-          Text("标准").tag("standard")
-          Text("宽松").tag("relaxed")
-        }
-        .pickerStyle(.segmented)
-
-        Text("阅读设置会应用到主贴、楼层回复和楼中楼正文。")
-          .font(UnifiedReadingStyle.font(
-            family: tieba.readingFontFamily, size: previewFontSize))
-          .lineSpacing(previewLineSpacing)
-          .padding(.vertical, 4)
-      } header: {
-        Text("正文")
+      Picker("正文字号", selection: fontSizeBinding) {
+        Text("小").tag("small")
+        Text("标准").tag("standard")
+        Text("大").tag("large")
+        Text("特大").tag("extraLarge")
       }
+      .pickerStyle(.segmented)
 
-      Section {
-        Picker("媒体加载", selection: mediaLoadingBinding) {
-          Text("自动").tag("automatic")
-          Text("省流量").tag("dataSaving")
-          Text("手动").tag("manual")
-        }
-        .pickerStyle(.segmented)
-      } header: {
-        Text("媒体")
+      Picker("正文间距", selection: stringBinding(\.readingLineSpacing) {
+        TiebaEntry.updateSettings(readingLineSpacing: $0)
+        UserDefaults.standard.set(
+          $0, forKey: UnifiedSettings.readingLineSpacingKey)
+      }) {
+        Text("紧凑").tag("compact")
+        Text("标准").tag("standard")
+        Text("宽松").tag("relaxed")
       }
+      .pickerStyle(.segmented)
 
-      Section {
-        Picker("帖子回复默认排序", selection: replySortBinding) {
-          Text("热门").tag(2)
-          Text("正序").tag(0)
-          Text("倒序").tag(1)
-        }
-        .pickerStyle(.segmented)
-      } header: {
-        Text("回复")
-      }
+      Text("阅读设置会应用到主贴、楼层回复和楼中楼正文。")
+        .font(UnifiedReadingStyle.font(
+          family: tieba.readingFontFamily, size: previewFontSize))
+        .lineSpacing(previewLineSpacing)
+        .padding(.vertical, 4)
 
-      Section {
-        Button("恢复默认设置", role: .destructive) {
-          TiebaEntry.resetReadingPreferences()
-          store.refreshTieba()
-          syncShellReadingKeys()
-        }
-        .disabled(isDefaultReading)
+      Picker("媒体加载", selection: mediaLoadingBinding) {
+        Text("自动").tag("automatic")
+        Text("省流量").tag("dataSaving")
+        Text("手动").tag("manual")
       }
+      .pickerStyle(.segmented)
+
+      Picker("帖子回复默认排序", selection: replySortBinding) {
+        Text("热门").tag(2)
+        Text("正序").tag(0)
+        Text("倒序").tag(1)
+      }
+      .pickerStyle(.segmented)
+
+      Button("恢复默认阅读设置", role: .destructive) {
+        TiebaEntry.resetReadingPreferences()
+        store.refreshTieba()
+        syncShellReadingKeys()
+      }
+      .disabled(isDefaultReading)
     }
-    .navigationTitle("阅读设置")
-    .navigationBarTitleDisplayMode(.inline)
     .onAppear {
       store.refreshTieba()
       // 迁移：贴吧已有阅读偏好同步为全局口径。

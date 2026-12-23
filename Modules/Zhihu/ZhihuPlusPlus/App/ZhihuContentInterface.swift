@@ -86,21 +86,6 @@ extension ZhihuEntry {
         }
     }
 
-    /// 推荐新鲜度整理：topstory/recommend 是算法流，老回答
-    /// （几十天/几个月前）占大头、时间线刷不到新内容。
-    /// 按有效时间倒序重排，并过滤 14 天前的内容；整页都旧时
-    /// 保留最新 3 条不空屏，继续下拉分页找新内容。
-    static func freshRecommendationItems(_ items: [FeedItem]) -> [FeedItem] {
-        let sorted = items.sorted {
-            $0.target.effectiveTime > $1.target.effectiveTime
-        }
-        let cutoff = Int(Date().timeIntervalSince1970) - 14 * 24 * 3600
-        let fresh = sorted.filter {
-            $0.target.effectiveTime == 0 || $0.target.effectiveTime >= cutoff
-        }
-        return fresh.isEmpty ? Array(sorted.prefix(3)) : fresh
-    }
-
     private static func page(
         from loader: PagedLoader<FeedItem>, cursor: String?,
         surface: ZhihuFeedSurface
@@ -130,12 +115,11 @@ extension ZhihuEntry {
         }
         recordVerificationURL(nil)
         let newItems = isRefresh ? loader.items : Array(loader.items.dropFirst(loadedBefore))
-        var visibleItems = newItems.filter { $0.filterReason == nil }
-        // 推荐/发现是算法流，做新鲜度整理；关注流是时间线、
-        // 热榜是榜单顺序，都保持接口顺序不重排不过滤。
-        if surface == .home || surface == .discover {
-            visibleItems = freshRecommendationItems(visibleItems)
-        }
+        // 推荐/发现恢复接口推荐序（2026-12-23 用户定）：
+        // 聚合推荐改交错混排后，知乎老回答不再被时间排序
+        // 暴露，撤销 14 天严格过滤与深翻；关注流时间线、
+        // 热榜榜单序同样保持接口顺序。
+        let visibleItems = newItems.filter { $0.filterReason == nil }
         for item in visibleItems {
             aggregateItemsByID[item.id] = item
         }

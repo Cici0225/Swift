@@ -89,10 +89,9 @@ extension ZhihuEntry {
         recordVerificationURL(nil)
 
         let newItems = isRefresh ? loader.items : Array(loader.items.dropFirst(loadedBefore))
-        // 聚合里的知乎同为推荐算法流，同样做新鲜度整理，
-        // 免得几个月前的回答混进聚合时间线。
-        let visibleItems = freshRecommendationItems(
-            newItems.filter { $0.filterReason == nil })
+        // 聚合推荐交错混排保留知乎推荐序，不再做 14 天
+        // 新鲜度过滤（2026-12-23 用户定，见聚合混排改法）。
+        let visibleItems = newItems.filter { $0.filterReason == nil }
         for item in visibleItems {
             aggregateItemsByID[item.id] = item
         }

@@ -419,6 +419,13 @@ struct UnifiedWeiboDetailView: View {
 
   private func loadComments(reset: Bool) async {
     await thread.load(reset: reset) { cursor in
+      // 推荐流预取命中：评论首屏（按热度）直接用预存的，
+      // 零等待；命中即消费，重试/切排序走网络拿最新。
+      if reset, cursor == nil, hotOrder,
+        let entry = CommentPrefetchCache.shared.take(postID: post.id)
+      {
+        return (entry.items, entry.nextCursor, entry.hasMore)
+      }
       let page = try await WeiboUnifiedAdapter().commentsPage(
         statusID: post.id.rawID, authorID: shown.author.id,
         cursor: cursor, hot: hotOrder)

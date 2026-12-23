@@ -91,13 +91,16 @@ public final class WeiboPostDTO: Sendable, Identifiable {
     /// 广告/置顶标记（包 C）：沿用现有微博流处理——打标签不隐藏。
     public let isAd: Bool
     public let isPinned: Bool
+    /// 作者是否已关注（推荐流过滤已关注用）。
+    public let authorFollowing: Bool
 
     public init(
         id: String, owner: String, authorID: String, authorName: String,
         authorAvatarURL: URL?, authorVerified: Bool, date: Date?, text: String,
         sourceText: String?, region: String?, media: [WeiboMediaDTO],
         repostsCount: Int, commentsCount: Int, likesCount: Int, liked: Bool,
-        quoted: WeiboPostDTO?, isAd: Bool = false, isPinned: Bool = false
+        quoted: WeiboPostDTO?, isAd: Bool = false, isPinned: Bool = false,
+        authorFollowing: Bool = false
     ) {
         self.id = id
         self.owner = owner
@@ -117,6 +120,7 @@ public final class WeiboPostDTO: Sendable, Identifiable {
         self.quoted = quoted
         self.isAd = isAd
         self.isPinned = isPinned
+        self.authorFollowing = authorFollowing
     }
 }
 
@@ -781,7 +785,8 @@ extension WeiboEntry {
             likesCount: status.likesCount,
             liked: status.liked,
             quoted: status.retweeted.map { dto(of: $0, owner: owner) },
-            isAd: status.isAd, isPinned: status.pinned)
+            isAd: status.isAd, isPinned: status.pinned,
+            authorFollowing: status.user?.following == true)
     }
 
     private static func mediaDTO(of pic: PicInfo) -> WeiboMediaDTO {

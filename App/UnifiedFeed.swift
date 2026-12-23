@@ -8,12 +8,17 @@ import SwiftUI
 
 
 /// 任务取消判定一份：切页/刷新顶掉旧请求产生的取消不是失败，
-/// 不显「加载失败：已取消」横幅（知乎真机反馈 2026-12-23）。
+/// 不显「加载失败：已取消」横幅（知乎/微博真机反馈 2026-12-23）。
+/// 微博/X 模块把取消包装成自有错误（WeiboError.cancelled，
+/// localizedDescription「已取消」），壳层不 import 模块内部类型，
+/// 按文案与枚举描述兜底识别，全平台同一口径。
 func isCancellationError(_ error: Error) -> Bool {
   if error is CancellationError { return true }
   if let urlError = error as? URLError, urlError.code == .cancelled { return true }
   let ns = error as NSError
-  return ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled
+  if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return true }
+  if error.localizedDescription == "已取消" { return true }
+  return String(describing: error) == "cancelled"
 }
 
 /// 一次拉取的结果：页面 + 各平台错误（单源恒空，聚合多源用）。
@@ -40,19 +45,36 @@ final class UnifiedFeedModel {
   private let cacheName: String?
   private let fallbackCacheName: String?
   private let fetch: (String?) async throws -> UnifiedFeedFetchResult
-  /// 聚合混排需要按时间重排去重；单源保持接口顺序只去重追加。
+  /// 聚合关注按时间重排去重；聚合推荐已由多源层交错混排
+  /// （保留各平台内部推荐序），此处不再按时间打散；单源同理。
   private let sortsByTime: Bool
   private var seq = 0
+  /// 请求代次：下拉刷新抢占在途 loadMore/旧刷新，旧结果丢弃。
+  /// 此前 refresh 见 isLoading 直接 return，用户下拉等于没刷
+  /// （2026-12-23 真机：微博已取消且确实没刷新）。
+  private var generation = 0
+  /// 推荐流预缓存（2026-12-23 用户定，仅聚合推荐开启；
+  /// 关注流按时间线不提前缓存）：提前存一批约 30 条混排
+  /// 推荐（含评论预取），刷新/滑到底先整批秒开本地存的，
+  /// 随即后台再缓存下一批。prefetched 为未展示的下一批，
+  /// 同步落盘（FeedCache prefetch 键），冷启动也可秒开。
+  private let prefetchEnabled: Bool
+  private var prefetched: [UnifiedPost] = []
+  private var prefetchTask: Task<Void, Never>?
+  /// 预取批次号：刷新/分页抢占后旧预取结果丢弃，不回填。
+  private var prefetchSeq = 0
 
   init(
     cacheName: String? = nil,
     fallbackCacheName: String? = nil,
     sortsByTime: Bool = false,
+    prefetchEnabled: Bool = false,
     fetch: @escaping (String?) async throws -> UnifiedFeedFetchResult
   ) {
     self.cacheName = cacheName
     self.fallbackCacheName = fallbackCacheName
     self.sortsByTime = sortsByTime
+    self.prefetchEnabled = prefetchEnabled
     self.fetch = fetch
   }
 
@@ -71,6 +93,10 @@ final class UnifiedFeedModel {
         hasMore = true
         hasLoaded = true
         isShowingCache = true
+        // 预存批次先从盘上恢复（与首屏去重）；没有则后台
+        // 预存一批新的，刷新/滑到底即可秒开。
+        restorePrefetched()
+        schedulePrefetch(fresh: true)
         return
       }
     }
@@ -78,11 +104,35 @@ final class UnifiedFeedModel {
   }
 
   func refresh() async {
-    guard !isLoading else { return }
+    // 预缓存秒开：本地存的整批直接换上，不等网络；随即
+    // 后台预存下一批（fresh 拉最新一批存着，不打断阅读，
+    // 下次刷新/滑到底再整批换上）。无预存才走网络刷新。
+    if prefetchEnabled, !prefetched.isEmpty, !items.isEmpty {
+      generation += 1
+      items = prefetched.unifiedFiltered
+      prefetched = []
+      if let cacheName {
+        FeedCache.clearPrefetch(cacheName)
+        FeedCache.save(cacheName, items)
+      }
+      errors = [:]
+      error = nil
+      isLoading = false
+      hasLoaded = true
+      hasMore = true
+      isShowingCache = false
+      invalidatePrefetch()
+      schedulePrefetch(fresh: true)
+      return
+    }
+    invalidatePrefetch()
+    generation += 1
+    let gen = generation
     isLoading = true
-    defer { isLoading = false; hasLoaded = true }
+    defer { if gen == generation { isLoading = false; hasLoaded = true } }
     do {
       let result = try await fetch(nil)
+      guard gen == generation else { return }
       errors = result.errors
       // 全失败且已有内容（缓存或上次结果）时保留展示，不清屏。
       if !(result.allFailed && !items.isEmpty) {
@@ -95,7 +145,10 @@ final class UnifiedFeedModel {
           if let cacheName { FeedCache.save(cacheName, items) }
         }
       }
+      // 网络刷新落定后后台预存下一批（续拉一页约 30 条）。
+      if gen == generation { schedulePrefetch(fresh: false) }
     } catch {
+      guard gen == generation else { return }
       if !isCancellationError(error) {
         self.error = error.localizedDescription
       }
@@ -104,12 +157,39 @@ final class UnifiedFeedModel {
 
   func loadMore() async {
     guard !isLoading, hasMore, hasLoaded else { return }
+    // 滑到底秒开预存批次：整批直接接上，随即后台再缓存
+    // 下一批。预取在途时先等它落定（多半已完成），
+    // 拿到批次同样秒开，拿不到再走网络分页。
+    if prefetchEnabled {
+      if prefetched.isEmpty, let task = prefetchTask {
+        // 等待期间置 isLoading 防末行 onAppear 重复触发分页。
+        isLoading = true
+        await task.value
+        isLoading = false
+      }
+      if !prefetched.isEmpty {
+        var seen = Set(items.map(\.id.key))
+        let batch = prefetched.filter { seen.insert($0.id.key).inserted }
+        prefetched = []
+        if let cacheName { FeedCache.clearPrefetch(cacheName) }
+        items = normalize(items + batch).unifiedFiltered
+        isShowingCache = false
+        error = nil
+        invalidatePrefetch()
+        schedulePrefetch(fresh: false)
+        return
+      }
+    }
     // 缓存态没有有效 cursor，滑到底转为刷新拿最新首屏（之后可正常分页）。
     if isShowingCache { await refresh(); return }
+    invalidatePrefetch()
+    generation += 1
+    let gen = generation
     isLoading = true
-    defer { isLoading = false }
+    defer { if gen == generation { isLoading = false } }
     do {
       let result = try await fetch(cursor)
+      guard gen == generation else { return }
       errors.merge(result.errors) { _, new in new }
       var seen = Set(items.map(\.id.key))
       let fresh = result.page.items.filter { seen.insert($0.id.key).inserted }
@@ -117,11 +197,75 @@ final class UnifiedFeedModel {
       cursor = result.page.nextCursor
       hasMore = result.page.hasMore
       error = nil
+      if gen == generation { schedulePrefetch(fresh: false) }
     } catch {
+      guard gen == generation else { return }
       if !isCancellationError(error) {
         self.error = error.localizedDescription
         hasMore = false
       }
+    }
+  }
+
+  // MARK: 推荐流预缓存（仅 prefetchEnabled，关注流不走）
+
+  /// 从盘上恢复预存批次（冷启动）：与当前展示去重后留存，
+  /// 评论预取一并补上（盘上评论缓存命中则零请求）。
+  private func restorePrefetched() {
+    guard prefetchEnabled, let cacheName, prefetched.isEmpty else { return }
+    let seen = Set(items.map(\.id.key))
+    prefetched = FeedCache.loadPrefetch(cacheName)
+      .filter { !seen.contains($0.id.key) }
+      .unifiedFiltered
+    if !prefetched.isEmpty {
+      CommentPrefetchCache.shared.prefetch(posts: prefetched)
+    }
+  }
+
+  /// 作废在途预取：批次号前进 + 取消任务，旧结果不回填，
+  /// 也免得消费预存后补仓被未清的 task 守卫挡住。
+  private func invalidatePrefetch() {
+    prefetchSeq += 1
+    prefetchTask?.cancel()
+    prefetchTask = nil
+  }
+
+  /// 后台预存下一批约 30 条：fresh=true 拉最新一批
+  /// （刷新消费预存后补仓），false 续拉下一页（滑到底
+  /// 消费后补仓）。只存未展示的新条目并落盘，同时预取
+  /// 这批的评论；失败/全重复则不留批次，下次走网络，
+  /// 不循环重试。预取不置 isLoading，不打扰阅读。
+  private func schedulePrefetch(fresh: Bool) {
+    guard prefetchEnabled, prefetched.isEmpty, prefetchTask == nil,
+      !items.isEmpty
+    else { return }
+    if !fresh, !hasMore { return }
+    prefetchSeq += 1
+    let seq = prefetchSeq
+    let cursorAtStart = fresh ? nil : cursor
+    prefetchTask = Task { [weak self] in
+      guard let self else { return }
+      defer {
+        if seq == self.prefetchSeq { self.prefetchTask = nil }
+      }
+      guard let result = try? await self.fetch(cursorAtStart),
+        seq == self.prefetchSeq, !result.allFailed
+      else { return }
+      let seen = Set(self.items.map(\.id.key))
+      var batchSeen = Set<String>()
+      let batch = Array(
+        result.page.items
+          .filter { !seen.contains($0.id.key) && batchSeen.insert($0.id.key).inserted }
+          .unifiedFiltered
+          .prefix(30))
+      guard !batch.isEmpty else { return }
+      self.prefetched = batch
+      self.cursor = result.page.nextCursor
+      self.hasMore = result.page.hasMore
+      if let cacheName = self.cacheName {
+        FeedCache.savePrefetch(cacheName, batch)
+      }
+      CommentPrefetchCache.shared.prefetch(posts: batch)
     }
   }
 
@@ -161,6 +305,27 @@ extension UnifiedPost {
       }
     }
   }
+
+  /// 推荐交错混排（2026-12-23 用户定）：不按时间线，各平台
+  /// 队列轮流各取一条，平台内部保持接口的画像/推荐顺序。
+  /// 知乎算法流的老回答因此不再被时间排序沉底或整段暴露，
+  /// 也不用再靠新鲜度过滤；长时间刷不会连着只看一个平台。
+  static func interleaved(
+    _ queues: [[UnifiedPost]]
+  ) -> [UnifiedPost] {
+    var seen = Set<String>()
+    var result: [UnifiedPost] = []
+    result.reserveCapacity(queues.reduce(0) { $0 + $1.count })
+    var index = 0
+    while queues.contains(where: { index < $0.count }) {
+      for queue in queues where index < queue.count {
+        let post = queue[index]
+        if seen.insert(post.id.key).inserted { result.append(post) }
+      }
+      index += 1
+    }
+    return result
+  }
 }
 
 /// 多源并行状态机一份（聚合/话题共用）：各源独立 cursor/hasMore/
@@ -169,6 +334,13 @@ extension UnifiedPost {
 @MainActor
 @Observable
 final class MultiSourceFeedModel {
+  /// 混排口径：关注/话题按时间线；聚合推荐交错混排保留
+  /// 各平台内部推荐序（2026-12-23 用户定）。
+  enum MergeStyle {
+    case timeline
+    case interleaved
+  }
+
   struct SourceState {
     var cursor: String?
     var hasMore = true
@@ -180,19 +352,25 @@ final class MultiSourceFeedModel {
   }
 
   let platforms: [UnifiedPlatform]
+  private let mergeStyle: MergeStyle
   private let fetchPage:
     @Sendable (UnifiedPlatform, String?) async throws -> UnifiedPage
   private(set) var posts: [UnifiedPost] = []
+  /// 各源原始队列（接口顺序）：交错混排与刷新整源替换都靠它，
+  /// 不能只存混排后的扁平列表再反推平台内部顺序。
+  private var sourcePosts: [UnifiedPlatform: [UnifiedPost]] = [:]
   private(set) var states: [UnifiedPlatform: SourceState] = [:]
   private var hasStarted = false
   private var seq = 0
 
   init(
     platforms: [UnifiedPlatform],
+    mergeStyle: MergeStyle = .timeline,
     fetchPage: @escaping @Sendable (UnifiedPlatform, String?) async throws
       -> UnifiedPage
   ) {
     self.platforms = platforms
+    self.mergeStyle = mergeStyle
     self.fetchPage = fetchPage
     for platform in platforms { states[platform] = SourceState() }
   }
@@ -223,13 +401,16 @@ final class MultiSourceFeedModel {
   }
 
   func refresh() async {
-    guard !anyLoading else { return }
+    // 不因在途请求直接 return：下拉刷新抢占，旧请求结果按
+    // requestID 丢弃。此前 guard anyLoading 让下拉等于没刷，
+    // 只剩旧请求的「已取消」横幅（2026-12-23 真机）。
     hasStarted = true
     for platform in platforms {
       states[platform]?.cursor = nil
       states[platform]?.needsReplace = true
+      states[platform]?.error = nil
     }
-    await run(platforms)
+    await run(platforms, force: true)
   }
 
   func loadMore() async {
@@ -241,14 +422,14 @@ final class MultiSourceFeedModel {
   }
 
   func retry(_ platform: UnifiedPlatform) async {
-    guard states[platform]?.isLoading != true else { return }
-    await run([platform])
+    states[platform]?.error = nil
+    await run([platform], force: true)
   }
 
-  private func run(_ targets: [UnifiedPlatform]) async {
+  private func run(_ targets: [UnifiedPlatform], force: Bool = false) async {
     var jobs: [(platform: UnifiedPlatform, cursor: String?, requestID: Int)] = []
     for platform in targets {
-      guard var state = states[platform], !state.isLoading else { continue }
+      guard var state = states[platform], force || !state.isLoading else { continue }
       state.isLoading = true
       state.requestID += 1
       states[platform] = state
@@ -265,7 +446,20 @@ final class MultiSourceFeedModel {
             let page = try await fetchPage(job.platform, job.cursor)
             return (job.platform, job.requestID, .success(page))
           } catch {
-            return (job.platform, job.requestID, .failure(error))
+            // 取消后必须真正完成这一次拉取：微博节流队列里
+            // 任务被取消（切页/顶掉）会抛 cancelled，此前就此
+            // 结束、内容没刷新。脱离已取消的任务上下文重试一次。
+            guard isCancellationError(error) else {
+              return (job.platform, job.requestID, .failure(error))
+            }
+            do {
+              let page = try await Task.detached {
+                try await fetchPage(job.platform, job.cursor)
+              }.value
+              return (job.platform, job.requestID, .success(page))
+            } catch {
+              return (job.platform, job.requestID, .failure(error))
+            }
           }
         }
       }
@@ -290,23 +484,37 @@ final class MultiSourceFeedModel {
       let replace = state.needsReplace
       state.needsReplace = false
       states[platform] = state
-      var collected = posts
+      let incoming = page.items.unifiedFiltered
       if replace {
-        collected.removeAll { $0.id.platform == platform }
+        sourcePosts[platform] = incoming
+      } else {
+        var queue = sourcePosts[platform] ?? []
+        var seen = Set(queue.map(\.id.key))
+        queue += incoming.filter { seen.insert($0.id.key).inserted }
+        sourcePosts[platform] = queue
       }
-      collected += page.items.unifiedFiltered
-      posts = UnifiedPost.mergedByTime(collected, seq: &seq)
+      rebuildPosts()
     case .failure(let error):
       // 取消不算该源失败，不显横幅、不清旧结果。
       state.error = isCancellationError(error) ? nil : error.localizedDescription
       states[platform] = state
     }
   }
+
+  private func rebuildPosts() {
+    let queues = platforms.map { sourcePosts[$0] ?? [] }
+    switch mergeStyle {
+    case .timeline:
+      posts = UnifiedPost.mergedByTime(queues.flatMap { $0 }, seq: &seq)
+    case .interleaved:
+      posts = UnifiedPost.interleaved(queues)
+    }
+  }
 }
 
 /// 聚合多源 fetcher：MultiSourceFeedModel 的薄适配，喂给
 /// UnifiedFeedModel（缓存/列表容器共用）；refresh 重置各源，
-/// loadMore 只续拉仍有更多页的源，返回全量混排由模型去重排序。
+/// loadMore 只续拉仍有更多页的源，返回全量混排由模型去重混排。
 @MainActor
 final class AggregateFeedFetcher {
   private let multi: MultiSourceFeedModel
@@ -316,7 +524,9 @@ final class AggregateFeedFetcher {
     let byPlatform = Dictionary(
       uniqueKeysWithValues: adapters.map { ($0.platform, $0) })
     multi = MultiSourceFeedModel(
-      platforms: adapters.map(\.platform)
+      platforms: adapters.map(\.platform),
+      // 推荐交错混排（保留各平台画像/推荐序），关注保持时间线。
+      mergeStyle: mode == .recommend ? .interleaved : .timeline
     ) { platform, cursor in
       guard let adapter = byPlatform[platform] else {
         throw UnifiedAdapterError.notYetIntegrated(platform)
@@ -414,12 +624,32 @@ struct UnifiedPostListView<Header: View, ErrorAccessory: View>: View {
           footer
         }
         .padding(.horizontal, 16)
-        .padding(.top, topPadding)
         .padding(.bottom, bottomPadding)
       }
+      // 顶栏占位走 safeAreaInset 而非内容内 padding：内 padding
+      // 时系统刷新圈落在滚动区最顶、被玻璃顶栏盖住，看起来
+      // 「下拉刷新无动画」（2026-12-23 run #86 知乎反馈）。
+      // inset 后刷新圈出现在顶栏下方，内容仍可滚到玻璃下。
+      .safeAreaInset(edge: .top, spacing: 0) {
+        Color.clear.frame(height: topPadding).allowsHitTesting(false)
+      }
       .background(Color(.systemBackground))
+      // 内容延伸到玻璃底栏之下（2026-12-23 run #86：底栏收缩后
+      // 控件条下留白底，信息流在 safe area 上沿被截断）。
+      // bottomPadding 96 已保证末条不被底栏遮住。
+      .ignoresSafeArea(.container, edges: .bottom)
       .refreshable {
-        if let refresh { await refresh() }
+        guard let refresh else { return }
+        // 刷新太快（缓存/守卫直接返回）时刷新圈一闪而过等于
+        // 没动画：最短展示 0.6 秒，系统动画完整走一遍。
+        let start = ContinuousClock.now
+        // 脱离 refreshable 的任务取消：系统取消刷新任务（切页/
+        // 双态分页）不应连带取消网络拉取，否则下拉没刷成。
+        await Task { await refresh() }.value
+        let elapsed = start.duration(to: .now)
+        if elapsed < .milliseconds(600) {
+          try? await Task.sleep(for: .milliseconds(600) - elapsed)
+        }
       }
       .task {
         if let loadIfNeeded { await loadIfNeeded() }

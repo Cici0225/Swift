@@ -96,11 +96,12 @@ struct UnifiedDetailTopBarModifier: ViewModifier {
       }
   }
 
-  /// 左头像圆钮（2026-12-23）：头像圆、控件也圆，固定 40；
+  /// 左头像圆钮（2026-12-23）：头像圆、控件也圆，控件固定 40，
+  /// 头像 36 露出液态玻璃底（用户：缩小一点点，别太小）；
   /// 点进作者主页，昵称走 accessibility；返回走系统 back button。
   private var leftCapsule: some View {
     Button { onAuthor() } label: {
-      AvatarView(url: author.avatarURL, size: 40)
+      AvatarView(url: author.avatarURL, size: 36)
         .frame(width: 40, height: 40)
         .clipShape(Circle())
         .glassEffect(.regular.interactive(), in: Circle())

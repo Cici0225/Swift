@@ -493,4 +493,21 @@ enum FeedCache {
     let cached = load(feed)
     return cached.isEmpty ? nil : cached
   }
+
+  // MARK: 推荐流预缓存批次（2026-12-23 用户定，仅推荐流）
+
+  /// 预存的下一批混排推荐（约 30 条）：与首屏缓存分键，
+  /// 刷新/滑到底时整批秒开，随即后台再预存一批。
+  /// 关注流按时间线不提前缓存，不走这里。
+  static func loadPrefetch(_ feed: String) -> [UnifiedPost] {
+    load(feed + ".prefetch")
+  }
+
+  static func savePrefetch(_ feed: String, _ posts: [UnifiedPost]) {
+    save(feed + ".prefetch", posts)
+  }
+
+  static func clearPrefetch(_ feed: String) {
+    DefaultsJSONStore.remove(key: key(feed + ".prefetch"))
+  }
 }

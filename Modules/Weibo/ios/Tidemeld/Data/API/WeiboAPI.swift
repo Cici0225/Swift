@@ -105,22 +105,23 @@ final class WeiboAPI: Sendable {
         return page
     }
 
-    /// 热门/发现流一页（包 C 降级「推荐」源）：与关注流同域、同登录
-    /// jar、同 `statuses[]` 形状，解析与鉴权复用。它是公共热门流，
-    /// 个性化程度未经验证，不能等同 App 个性化推荐无限流；分页
-    /// 同样不可靠——匿名实测 `max_id` 恒回假游标 1 且每次重掷内容
-    /// （调研-推荐关注双流-2026-12-22 §3）。假游标截断：返回游标
-    /// 为空/"0"/"1" 或与本次传入相同即视为无更多，防止滑到底无限
-    /// 重掷；刷新（maxId=nil）重新拉首屏换一批。登录态若真分页，
-    /// 游标变化时正常续拉。
+    /// 个性化推荐流一页：`hottimeline` 即微博主页推荐时间轴
+    /// （fetch_user_recommend_timeline），登录态按账号兴趣画像
+    /// 算法推流，与关注流同域、同登录 jar、同 `statuses[]` 形状。
+    /// 首屏 `refresh=1` 强制换一批画像切片，分页 `refresh=0`；
+    /// `count=20` 给壳层过滤已关注留足候选。分页不可靠——匿名
+    /// 实测 `max_id` 恒回假游标 1 且每次重掷（调研-推荐关注
+    /// 双流-2026-12-22 §3），假游标截断：游标为空/"0"/"1" 或
+    /// 与传入相同即无更多；登录态游标变化时正常续拉。个性化
+    /// 程度真机未验（与官方 App 推荐对比为准）。
     func fetchHotTimeline(maxId: String? = nil) async throws -> Paged<Status> {
         let json = try await getJSON(
             "\(Self.web)/ajax/feed/hottimeline",
             [
-                ("since_id", 0), ("refresh", 0),
+                ("since_id", 0), ("refresh", maxId == nil ? 1 : 0),
                 ("group_id", 102803), ("containerid", 102803),
                 ("extparam", "discover|new_feed"),
-                ("max_id", maxId ?? "0"), ("count", 10),
+                ("max_id", maxId ?? "0"), ("count", 20),
             ])
         var page = Paged<Status>.feed(json)
         if let next = page.nextCursor,

@@ -40,6 +40,8 @@ public struct WeiboAggregateItem: Identifiable, Sendable {
     /// （Status.isAd 注释 PLAN §2），壳层以 kindLabel 呈现。
     public let isAd: Bool
     public let isPinned: Bool
+    /// 作者是否已关注（推荐流过滤已关注、避免与关注页重复阅读）。
+    public let authorFollowing: Bool
 
     public init(
         id: String, owner: String, authorName: String, title: String, text: String,
@@ -48,7 +50,8 @@ public struct WeiboAggregateItem: Identifiable, Sendable {
         repostsCount: Int = 0, commentsCount: Int = 0, likesCount: Int = 0,
         liked: Bool = false, quoted: WeiboAggregateQuote? = nil,
         videoCoverURL: URL? = nil,
-        isAd: Bool = false, isPinned: Bool = false
+        isAd: Bool = false, isPinned: Bool = false,
+        authorFollowing: Bool = false
     ) {
         self.id = id
         self.owner = owner
@@ -69,6 +72,7 @@ public struct WeiboAggregateItem: Identifiable, Sendable {
         self.videoCoverURL = videoCoverURL
         self.isAd = isAd
         self.isPinned = isPinned
+        self.authorFollowing = authorFollowing
     }
 }
 
@@ -311,7 +315,8 @@ extension WeiboEntry {
                 },
                 videoCoverURL: (status.video ?? status.mixedVideos.first)?
                     .coverURL.flatMap { URL(string: $0) },
-                isAd: status.isAd, isPinned: status.pinned)
+                isAd: status.isAd, isPinned: status.pinned,
+                authorFollowing: status.user?.following == true)
         }
         return WeiboAggregatePage(
             items: items, nextCursor: page.nextCursor, hasMore: page.nextCursor != nil)

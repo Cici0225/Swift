@@ -138,6 +138,12 @@ struct UnifiedDetailScaffold<Content: View, Bottom: View>: View {
         .padding(.bottom, 40)
       }
       .background(Color(.systemBackground))
+      // 帖子详情不要毛玻璃蒙版（2026-12-23 用户定）：关系统
+      // scroll edge 渐进模糊，内容滚到顶/底栏下不渐糊；
+      // 首页/关注/我的/搜索四页顶栏毛玻璃过渡保留
+      // （ShellTopBar.topMask），控件液态玻璃保留。
+      .scrollEdgeEffectHidden(true, for: .top)
+      .scrollEdgeEffectHidden(true, for: .bottom)
       .unifiedDetailTopBar(
         author: author, platformLabel: platformLabel,
         rightTitle: rightTitle, rightTopics: rightTopics,

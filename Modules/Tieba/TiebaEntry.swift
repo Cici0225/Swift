@@ -363,6 +363,15 @@ public enum TiebaEntry {
         return try await runtime.hotThreadTitles()
     }
 
+    /// 本日热门吧。TiebaPure 无热门吧接口，近似实现：取首页
+    /// 个性化推荐前两页，按吧聚合帖子数与回复/点赞热度排序，
+    /// 最多 20 个。name 为接口原样吧名（不带「吧」后缀），
+    /// 壳层点行以 name+id 进吧页。
+    public static func hotForums() async throws -> [TiebaForumSummary] {
+        let runtime = await MainActor.run { TiebaRuntime.shared }
+        return try await runtime.hotForums()
+    }
+
     /// 作者主页一页（包 D 统一用户页）：资料 + 帖子第一页。
     /// userID/portrait/name 任一可定位（本人页三者齐全；
     /// 只有 uid 时 portrait 由资料回填）。cursor 为页码。
@@ -1252,6 +1261,46 @@ final class TiebaRuntime: ObservableObject {
             if titles.count >= 20 { break }
         }
         return titles
+    }
+
+    func hotForums() async throws -> [TiebaForumSummary] {
+        await ensureAccountLoaded()
+        var threads: [ThreadSummary] = []
+        for page in 1...2 {
+            let batch = try await environment.api.personalizedThreads(
+                account: account, page: page, loadType: page == 1 ? 1 : 2)
+            threads += batch.filter(TiebaContentFilter.shouldKeep(thread:))
+            if batch.isEmpty { break }
+        }
+        // 按吧聚合：热度 = 帖子数权重 + 回复 + 点赞；同吧保留
+        // 首见的 id/头像。吧名用接口原样（路由名不加「吧」）。
+        struct Bucket {
+            var summary: TiebaForumSummary
+            var heat: Int
+        }
+        var buckets: [String: Bucket] = [:]
+        for thread in threads {
+            guard let raw = thread.forumName?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+                raw.isEmpty == false
+            else { continue }
+            let heat = 10 + thread.replyCount + thread.likeCount
+            if var bucket = buckets[raw] {
+                bucket.heat += heat
+                buckets[raw] = bucket
+            } else {
+                buckets[raw] = Bucket(
+                    summary: TiebaForumSummary(
+                        id: thread.forumID ?? 0, name: raw,
+                        avatarURL: thread.forumAvatarURL,
+                        levelName: "", isSign: false),
+                    heat: heat)
+            }
+        }
+        return buckets.values
+            .sorted { $0.heat > $1.heat }
+            .prefix(20)
+            .map(\.summary)
     }
 }
 

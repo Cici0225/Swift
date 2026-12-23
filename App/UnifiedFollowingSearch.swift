@@ -4,7 +4,8 @@
 // 网格 + 本地关注话题一列（LocalTopicStore，不按平台区分，点进综合
 // 话题页）；通知区已删（通知走底栏角标/各平台消息入口）。
 // 搜索：自带可见搜索框 + 右侧筛选四平台勾选（默认微博/贴吧/知乎开、
-// X 关并记忆）+ 热榜（点词进话题页）/发现（勾选平台切换）落地 +
+// X 关并记忆）+ 热榜（点词进话题页）/话题（本日各平台最热门
+// 讨论话题/吧，勾选平台切换，点行进话题页/吧页）落地 +
 // 手动提交勾选混排。
 import SwiftUI
 import TiebaModule
@@ -517,12 +518,14 @@ struct UnifiedSearchView: View {
   @State private var hotLoadingPlatforms: Set<UnifiedPlatform> = []
   @State private var showingTiebaSearch = false
   @State private var landingSegment = 0
-  /// 发现段当前平台（只在微博/贴吧/知乎里选，X 不进发现）；
-  /// 默认知乎（原发现段即知乎流），未勾选时自动切到已勾选平台。
-  @State private var discoverPlatform: UnifiedPlatform = .zhihu
-  /// 已打开过的发现平台（保活不重拉）；取消勾选即移除，
-  /// 未勾选平台不显示、不请求。
-  @State private var visitedDiscover: Set<UnifiedPlatform> = []
+  /// 话题段当前平台（只在微博/贴吧/知乎里选，X 不进话题）；
+  /// 默认微博，未勾选时自动切到已勾选平台。
+  @State private var topicPlatform: UnifiedPlatform = .weibo
+  /// 话题段各平台本日热门（微博热搜话题/贴吧热门吧/知乎热榜
+  /// 问题），拉过缓存不重拉；取消勾选即移除、不请求。
+  @State private var topicItems: [UnifiedPlatform: [TopicLandingItem]] = [:]
+  @State private var topicLoading: Set<UnifiedPlatform> = []
+  @State private var topicErrors: [UnifiedPlatform: String] = [:]
   /// 搜索代次：新搜索/清空后，旧搜索的迟到结果不再回填。
   @State private var submitGeneration = 0
   /// 已处理过的外部打开搜索 token，避免页签重现时重复提交。
@@ -591,6 +594,14 @@ struct UnifiedSearchView: View {
           post: post,
           onOpenRelated: { pushPost($0) },
           onClose: { if !path.isEmpty { path.removeLast() } })
+      }
+      .navigationDestination(for: TiebaForumRoute.self) { route in
+        // 话题段点热门吧进吧页：与关注页同一纯 SwiftUI 目的地。
+        TiebaEntry.ForumHostView(
+          name: route.name, id: route.forumID,
+          onClose: { if !path.isEmpty { path.removeLast() } })
+        .toolbar(.hidden, for: .tabBar)
+        .id(route.pushID)
       }
       .navigationDestination(isPresented: $showingTiebaSearch) {
         HostedShellViewController(
@@ -732,12 +743,13 @@ struct UnifiedSearchView: View {
         launchSearch(platform: platform, query: submitted, generation: submitGeneration)
       }
     } else {
-      // 取消勾选：发现段移除该平台（不显示、不请求）；当前发现
+      // 取消勾选：话题段移除该平台（不显示、不请求）；当前话题
       // 平台被取消时切到其余已勾选平台，没有则回热榜段。
-      visitedDiscover.remove(platform)
-      if discoverPlatform == platform {
-        if let fallback = discoverPlatforms.first {
-          discoverPlatform = fallback
+      topicItems.removeValue(forKey: platform)
+      topicErrors.removeValue(forKey: platform)
+      if topicPlatform == platform {
+        if let fallback = topicPlatforms.first {
+          topicPlatform = fallback
         } else {
           landingSegment = 0
         }
@@ -745,26 +757,26 @@ struct UnifiedSearchView: View {
     }
   }
 
-  // MARK: 落地（热榜 / 发现）
+  // MARK: 落地（热榜 / 话题）
 
-  /// 发现段可选平台：勾选中的微博/贴吧/知乎（X 不进发现，
+  /// 话题段可选平台：勾选中的微博/贴吧/知乎（X 不进话题，
   /// 未勾选不显示、不请求）。
-  private var discoverPlatforms: [UnifiedPlatform] {
+  private var topicPlatforms: [UnifiedPlatform] {
     [.weibo, .tieba, .zhihu].filter { isSelected($0) }
   }
 
   private var landing: some View {
     VStack(spacing: 0) {
-      if !discoverPlatforms.isEmpty {
+      if !topicPlatforms.isEmpty {
         Picker("搜索落地", selection: $landingSegment) {
           Text("热榜").tag(0)
-          Text("发现").tag(1)
+          Text("话题").tag(1)
         }
         .pickerStyle(.segmented)
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
       }
-      if landingSegment == 0 || discoverPlatforms.isEmpty {
+      if landingSegment == 0 || topicPlatforms.isEmpty {
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 20) {
             if selectedPlatforms.isEmpty {
@@ -801,30 +813,32 @@ struct UnifiedSearchView: View {
         }
         .scrollDismissesKeyboard(.interactively)
       } else {
-        discoverContent
+        topicContent
       }
     }
-    .onAppear { normalizeDiscoverPlatform() }
+    .onAppear { normalizeTopicPlatform() }
     .onChange(of: landingSegment) { _, segment in
       if segment == 1 {
-        normalizeDiscoverPlatform()
-        visitedDiscover.insert(discoverPlatform)
+        normalizeTopicPlatform()
+        Task { await loadTopics(topicPlatform) }
       }
     }
-    .onChange(of: discoverPlatform) { _, platform in
-      if landingSegment == 1 { visitedDiscover.insert(platform) }
+    .onChange(of: topicPlatform) { _, platform in
+      if landingSegment == 1 {
+        Task { await loadTopics(platform) }
+      }
     }
   }
 
-  /// 发现段：平台切换只列勾选平台；已打开的保活（切走不重拉），
-  /// 未打开/未勾选的不实例化即不发请求。数据源实况：
-  /// 知乎=发现精选流；贴吧=首页个性化推荐流（TiebaUnifiedAdapter.page）；
-  /// 微博无独立发现接口，用首页流并如实标注。
-  private var discoverContent: some View {
+  /// 话题段：本日当平台最热门讨论话题/吧。微博=热搜话题
+  /// （带热度，点进综合话题页）；贴吧=热门吧（今日推荐流按吧
+  /// 聚合热度，点进吧页）；知乎=热榜问题（点进综合话题页）。
+  /// 只拉当前选中平台，拉过缓存；未勾选不显示、不请求。
+  private var topicContent: some View {
     VStack(spacing: 0) {
-      if discoverPlatforms.count > 1 {
-        Picker("发现平台", selection: $discoverPlatform) {
-          ForEach(discoverPlatforms, id: \.self) { platform in
+      if topicPlatforms.count > 1 {
+        Picker("话题平台", selection: $topicPlatform) {
+          ForEach(topicPlatforms, id: \.self) { platform in
             Text(platform.rawValue).tag(platform)
           }
         }
@@ -832,52 +846,149 @@ struct UnifiedSearchView: View {
         .padding(.horizontal, 16)
         .padding(.bottom, 8)
       }
-      ZStack {
-        ForEach(discoverPlatforms, id: \.self) { platform in
-          if visitedDiscover.contains(platform) {
-            discoverFeed(platform)
-              .keepAliveVisible(discoverPlatform == platform)
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: 4) {
+          Text(topicSubtitle(topicPlatform))
+            .font(.footnote).foregroundStyle(.secondary)
+            .padding(.bottom, 6)
+          if let error = topicErrors[topicPlatform] {
+            InlineErrorBar(message: error) {
+              Task { await loadTopics(topicPlatform, force: true) }
+            } accessory: { EmptyView() }
+          }
+          let items = topicItems[topicPlatform] ?? []
+          if items.isEmpty, topicErrors[topicPlatform] == nil {
+            if topicLoading.contains(topicPlatform) {
+              ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
+            } else {
+              Text("暂无热门话题")
+                .font(.footnote).foregroundStyle(.secondary)
+                .padding(.top, 40)
+            }
+          }
+          ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+            Button {
+              searchFocused = false
+              openTopicItem(item)
+            } label: {
+              HStack(spacing: 12) {
+                if let avatarURL = item.avatarURL {
+                  ForumAvatarView(url: avatarURL, size: 36)
+                } else {
+                  RankBadge(rank: index + 1)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                  Text(item.title)
+                    .foregroundStyle(.primary).lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                  if let detail = item.detail {
+                    Text(detail).font(.footnote)
+                      .foregroundStyle(.secondary).lineLimit(1)
+                  }
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                  .font(.footnote.weight(.semibold))
+                  .foregroundStyle(.tertiary)
+              }
+              .padding(.vertical, 6)
+              .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Divider()
           }
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .padding(.bottom, 84)
       }
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .scrollDismissesKeyboard(.interactively)
+      .refreshable { await loadTopics(topicPlatform, force: true) }
     }
+    .task { await loadTopics(topicPlatform) }
   }
 
-  @ViewBuilder
-  private func discoverFeed(_ platform: UnifiedPlatform) -> some View {
+  private func topicSubtitle(_ platform: UnifiedPlatform) -> String {
     switch platform {
-    case .zhihu:
-      ZhihuFeedListView(surface: .discover, topPadding: 8) { post in
-        pushPost(post)
-      }
-    case .tieba:
-      DiscoverFeedView(
-        note: "贴吧首页推荐流",
-        load: { cursor in try await TiebaUnifiedAdapter().page(cursor: cursor) }
-      ) { post in
-        pushPost(post)
-      }
-    case .weibo:
-      DiscoverFeedView(
-        note: "微博无独立发现接口，以下为微博首页流",
-        load: { cursor in try await WeiboUnifiedAdapter().homePage(cursor: cursor) }
-      ) { post in
-        pushPost(post)
-      }
-    case .x:
-      // X 不进发现（需梯子）；discoverPlatforms 已排除，此处仅占位兜底。
-      EmptyView()
+    case .weibo: return "今日微博热门话题"
+    case .tieba: return "今日贴吧热门吧（按今日推荐热度）"
+    case .zhihu: return "今日知乎热榜问题"
+    case .x: return ""
     }
   }
 
-  /// 当前发现平台未勾选（如上次记忆里知乎关着）时切到已勾选的
-  /// 第一个，避免发现段空白/选择器无选中项。
-  private func normalizeDiscoverPlatform() {
-    if !discoverPlatforms.contains(discoverPlatform),
-      let first = discoverPlatforms.first
+  /// 话题行点击：微博/知乎进综合话题页，贴吧进吧页。
+  private func openTopicItem(_ item: TopicLandingItem) {
+    switch item.destination {
+    case .topic(let name):
+      path.append(UnifiedTopicRoute(name: name, scope: .combined))
+    case .forum(let name, let forumID):
+      path.append(TiebaForumRoute(name: name, forumID: forumID))
+    }
+  }
+
+  /// 拉单个平台本日热门话题/吧：未勾选不发请求；已拉缓存
+  /// 不重拉（force 除外）；拉取期间被取消勾选则丢弃结果。
+  private func loadTopics(_ platform: UnifiedPlatform, force: Bool = false) async {
+    guard isSelected(platform), platform != .x,
+      force || topicItems[platform] == nil,
+      !topicLoading.contains(platform)
+    else { return }
+    topicLoading.insert(platform)
+    defer { topicLoading.remove(platform) }
+    do {
+      let items: [TopicLandingItem]
+      switch platform {
+      case .weibo:
+        items = try await WeiboEntry.hotSearchItems()
+          .filter { !$0.isPinned }
+          .prefix(30)
+          .map { hot in
+            TopicLandingItem(
+              id: "weibo:\(hot.query)", title: hot.word,
+              detail: [hot.badge, hot.heat.map { "热度 \($0)" }]
+                .compactMap { $0 }.joined(separator: " · ")
+                .nilIfEmpty,
+              avatarURL: nil, destination: .topic(hot.query))
+          }
+      case .tieba:
+        items = try await TiebaEntry.hotForums().map { forum in
+          TopicLandingItem(
+            id: "tieba:\(forum.id):\(forum.name)",
+            title: forum.name.hasSuffix("吧") ? forum.name : forum.name + "吧",
+            detail: nil, avatarURL: forum.avatarURL,
+            destination: .forum(name: forum.name, forumID: forum.id))
+        }
+      case .zhihu:
+        let page = try await ZhihuUnifiedAdapter()
+          .feedPage(surface: .hot, cursor: nil)
+        items = page.items.prefix(30).compactMap { post in
+          guard let title = post.title, !title.isEmpty else { return nil }
+          return TopicLandingItem(
+            id: "zhihu:\(post.id.key)", title: title,
+            detail: post.counts.comments.map { "\($0) 评论" },
+            avatarURL: nil, destination: .topic(title))
+        }
+      case .x:
+        items = []
+      }
+      guard isSelected(platform) else { return }
+      topicItems[platform] = items
+      topicErrors.removeValue(forKey: platform)
+    } catch {
+      guard isSelected(platform), !isCancellationError(error) else { return }
+      topicErrors[platform] =
+        "\(platform.rawValue)话题加载失败：\(error.localizedDescription)"
+    }
+  }
+
+  /// 当前话题平台未勾选时切到已勾选的第一个，避免话题段
+  /// 空白/选择器无选中项。
+  private func normalizeTopicPlatform() {
+    if !topicPlatforms.contains(topicPlatform),
+      let first = topicPlatforms.first
     {
-      discoverPlatform = first
+      topicPlatform = first
     }
   }
 
@@ -1030,7 +1141,10 @@ struct UnifiedSearchView: View {
         results = UnifiedPost.mergedByTime(results, seq: &seq)
         errors.removeValue(forKey: platform)
       case .failure(let error):
-        errors[platform] = "\(platform.rawValue)搜索失败：\(error.localizedDescription)"
+        // 取消不算搜索失败，不显横幅（全平台统一口径）。
+        if !isCancellationError(error) {
+          errors[platform] = "\(platform.rawValue)搜索失败：\(error.localizedDescription)"
+        }
         searchedPlatforms.remove(platform)
       }
     }
@@ -1049,40 +1163,20 @@ struct UnifiedSearchView: View {
   }
 }
 
-/// 发现段信息流（贴吧推荐流 / 微博首页流）：UnifiedFeedModel +
-/// 统一列表核心，顶部如实标注数据源。只在被实例化时请求。
-private struct DiscoverFeedView: View {
-  let note: String
-  let onOpen: (UnifiedPost) -> Void
-  @State private var model: UnifiedFeedModel
-
-  init(
-    note: String,
-    load: @escaping @Sendable (String?) async throws -> UnifiedPage,
-    onOpen: @escaping (UnifiedPost) -> Void
-  ) {
-    self.note = note
-    self.onOpen = onOpen
-    _model = State(initialValue: UnifiedFeedModel { cursor in
-      UnifiedFeedFetchResult(page: try await load(cursor))
-    })
+/// 话题段一行：本日热门话题/吧，点行进话题页或吧页。
+private struct TopicLandingItem: Identifiable {
+  enum Destination {
+    case topic(String)
+    case forum(name: String, forumID: Int64)
   }
 
-  var body: some View {
-    UnifiedFeedListView(
-      model: model, topID: "discover-\(note)", topPadding: 8,
-      errorTitle: "加载失败",
-      emptyTitle: "暂无内容", emptyIcon: "sparkles",
-      emptyDescription: "下拉刷新，或检查该平台登录状态。",
-      onOpen: onOpen
-    ) {
-      Text(note)
-        .font(.footnote).foregroundStyle(.secondary)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 4)
-    } errorAccessory: {
-      EmptyView()
-    }
-    .scrollDismissesKeyboard(.interactively)
-  }
+  let id: String
+  let title: String
+  let detail: String?
+  let avatarURL: URL?
+  let destination: Destination
+}
+
+private extension String {
+  var nilIfEmpty: String? { isEmpty ? nil : self }
 }

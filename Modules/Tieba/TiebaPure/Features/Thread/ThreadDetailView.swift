@@ -845,7 +845,7 @@ struct ThreadDetailView: View {
 
     /// 左胶囊（与壳层 UnifiedDetailTopBar 同形态）：头像+昵称；
     /// 模态根详情额外带 chevron 关闭（push 形态返回走系统钮）。
-    /// 左头像圆钮（2026-12-23）：头像圆、控件也圆，固定 40；
+    /// 左头像圆钮（2026-12-23）：头像圆、控件也圆，控件固定 40、头像 36 露玻璃底；
     /// 模态根详情返回钮独立 40 圆钮。
     private var unifiedLeftCapsule: some View {
         HStack(spacing: 8) {
@@ -877,8 +877,9 @@ struct ThreadDetailView: View {
                         .padding(7)
                         .background(Color(.tertiarySystemFill), in: Circle())
                 }
-                .frame(width: 40, height: 40)
+                .frame(width: 36, height: 36)
                 .clipShape(Circle())
+                .frame(width: 40, height: 40)
                 .glassEffect(.regular.interactive(), in: Circle())
                 .contentShape(Circle())
             }
@@ -1497,6 +1498,11 @@ struct ThreadDetailView: View {
                 }
                 .contentShape(Rectangle())
             }
+            // 帖子详情不要毛玻璃蒙版（2026-12-23 用户定）：
+            // 关系统 scroll edge 渐进模糊（截图顶部整片糊绿
+            // 即此），四页顶栏毛玻璃过渡保留，控件玻璃保留。
+            .scrollEdgeEffectHidden(true, for: .top)
+            .scrollEdgeEffectHidden(true, for: .bottom)
             .accessibilityIdentifier("thread-detail-scroll-view")
             .scrollFrameProbeForUITests()
             .shortPullRefresh(

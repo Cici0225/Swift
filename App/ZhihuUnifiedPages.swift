@@ -331,7 +331,14 @@ struct UnifiedZhihuDetailView: View {
 
   private func loadComments(reset: Bool) async {
     await thread.load(reset: reset) { cursor in
-      try await ZhihuUnifiedAdapter().commentsPage(
+      // 推荐流预取命中：评论首屏直接用预存的，零等待；
+      // 命中即消费，重试走网络拿最新。
+      if reset, cursor == nil,
+        let entry = CommentPrefetchCache.shared.take(postID: post.id)
+      {
+        return (entry.items, entry.nextCursor, entry.hasMore)
+      }
+      return try await ZhihuUnifiedAdapter().commentsPage(
         id: post.id.rawID, cursor: cursor)
     }
   }

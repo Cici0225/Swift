@@ -1,8 +1,13 @@
 // 四页统一顶栏（包 D，用户 2026-12-22 17:17 定）：
 // 三段式同字号同位置同颜色——左无胶囊粗体页名 / 中（首页双态
 // 胶囊、关注搜索栏、我的搜索设置项、搜索搜索框）/ 右圆钮或胶囊。
-// 顶部蒙版：渐变模糊（scroll edge 渐变），内容滚到顶栏下时
-// 渐隐，不再是硬边色块。四页共用本组件保证一致。
+// 顶部蒙版：毛玻璃 + 系统背景色渐变（2026-12-23 用户
+// 明确：不去掉毛玻璃，只去切换底栏时的顶栏动画），
+// 内容滚到顶栏下时渐糊渐隐。四页共用本组件保证一致。
+// 范围（2026-12-23 13:45 用户定）：毛玻璃过渡只在首页/
+// 关注/我的/搜索四页顶栏，帖子详情页不要毛玻璃蒙版
+// （详情关 scrollEdgeEffect，见 UnifiedDetailScaffold 与
+// Tieba ThreadDetailView）。
 // （run #47 排队超时被取消，本注释重新触发构建。）
 import SwiftUI
 
@@ -13,48 +18,41 @@ enum ShellTopBarMetrics {
   /// 分段同高 40，不再中段最短。
   static let controlHeight: CGFloat = 40
   static let horizontalPadding: CGFloat = 16
-  /// 蒙版向下渐隐的额外高度。
-  static let fadeHeight: CGFloat = 28
+  /// 蒙版向上盖住状态栏区的余量。
+  static let statusBarAllowance: CGFloat = 64
+  /// 胶囊控件底边距顶栏顶边的距离：控件在顶栏内垂直居中。
+  /// 蒙版下沿与此平齐（2026-12-23 用户定：蒙版纵向太宽，
+  /// 收窄到与胶囊控件底部平齐，不再向下多伸渐隐段）。
+  static var capsuleBottom: CGFloat { (height + controlHeight) / 2 }
   static let titleFont = Font.system(size: 20, weight: .bold)
-  /// 顶栏收缩（收起）上移距离：四页同一数值。
-  static let collapseOffset: CGFloat = -56
-  /// 顶栏收缩/展开动画：四页同一曲线同一时长（首页原 snappy
-  /// 0.25，2026-12-23 统一到关注/我的/搜索，不再只有首页有）。
-  static let collapseAnimation = Animation.snappy(duration: 0.25)
 }
 
-/// 顶栏收缩动画一份逻辑（2026-12-23）：收起 = 上移
-/// collapseOffset + 淡出 + 不可点，展开反之，曲线统一
-/// collapseAnimation。触发口径四页一致：本页签未选中或停在
-/// 详情时 collapsed=true。appeared 保证切页签进来时从收起态
-/// 动画展开（TabView 隐藏页的 collapsed 翻转可能不带动画，
-/// 靠 onAppear 复位补上）；离开时复位，下次进来再播。
+/// 顶栏显隐一份逻辑（2026-12-23 用户定：砍掉切换底栏时的
+/// 所有顶栏动画，统一无动画）：collapsed 时即时隐藏 + 不可点，
+/// 展开即时显示，无上移、无淡出、无 appeared 展开动画。
+/// 触发口径四页一致：本页签未选中或停在详情时 collapsed=true。
 struct ShellTopBarCollapseModifier: ViewModifier {
   let collapsed: Bool
-  @State private var appeared = false
-
-  private var hidden: Bool { collapsed || !appeared }
 
   func body(content: Content) -> some View {
     content
-      .opacity(hidden ? 0 : 1)
-      .offset(y: hidden ? ShellTopBarMetrics.collapseOffset : 0)
-      .allowsHitTesting(!hidden)
-      .animation(ShellTopBarMetrics.collapseAnimation, value: hidden)
-      .onAppear { appeared = true }
-      .onDisappear { appeared = false }
+      .opacity(collapsed ? 0 : 1)
+      .allowsHitTesting(!collapsed)
+      // 切底栏/进详情时不继承外层隐式动画，显隐一步到位。
+      .transaction { $0.animation = nil }
   }
 }
 
 extension View {
-  /// 四页顶栏共用收缩动画，见 ShellTopBarCollapseModifier。
+  /// 四页顶栏共用即时显隐（无动画），见 ShellTopBarCollapseModifier。
   func shellTopBarCollapse(collapsed: Bool) -> some View {
     modifier(ShellTopBarCollapseModifier(collapsed: collapsed))
   }
 }
 
-/// 三段式顶栏。center/trailing 由各页提供；背景为渐变蒙版，
-/// 向上延伸进状态栏区、向下渐隐，滚动内容从其下穿过渐糊。
+/// 三段式顶栏。center/trailing 由各页提供；背景为毛玻璃
+/// + 背景色渐变蒙版，向上延伸进状态栏区、向下渐隐；
+/// 控件本身另有液态玻璃（glassEffect）。
 struct ShellTopBar<Leading: View, Center: View, Trailing: View>: View {
   /// true 时中段按整栏宽度绝对居中（首页推荐/关注），
   /// 不受左右控件宽度差影响；false 时中段填满剩余空间
@@ -91,34 +89,48 @@ struct ShellTopBar<Leading: View, Center: View, Trailing: View>: View {
     .background(alignment: .top) { topMask }
   }
 
-  /// 顶部蒙版渐变模糊：毛玻璃 + 系统背景色双层渐变，
-  /// 顶栏区近实、向下渐隐到透明（scroll edge 效果）。
+  /// 顶部蒙版：ultraThinMaterial 毛玻璃 + 系统背景色渐变
+  /// （2026-12-23 用户明确不去掉毛玻璃，只去动画，
+  /// 见 ShellTopBarCollapseModifier），整体再以 alpha
+  /// 渐变向下渐隐。蒙版下沿与胶囊控件底部平齐
+  /// （2026-12-23 用户定：纵向太宽，收窄），渐隐段收进
+  /// 胶囊高度内完成，不再伸到顶栏下沿之下。
   private var topMask: some View {
-    ZStack {
-      Rectangle()
-        .fill(.ultraThinMaterial)
-        .mask(
-          LinearGradient(
-            stops: [
-              .init(color: .black, location: 0),
-              .init(color: .black, location: 0.72),
-              .init(color: .clear, location: 1),
-            ],
-            startPoint: .top, endPoint: .bottom))
-      LinearGradient(
-        stops: [
-          .init(color: Color(.systemBackground).opacity(0.88), location: 0),
-          .init(color: Color(.systemBackground).opacity(0.55), location: 0.72),
-          .init(color: Color(.systemBackground).opacity(0), location: 1),
-        ],
-        startPoint: .top, endPoint: .bottom)
-    }
-    // 向上盖住状态栏区、向下渐隐 fadeHeight：总高含状态栏余量，
-    // offset 上移使渐隐段落在顶栏下沿之下。
-    .frame(
-      height: ShellTopBarMetrics.height + ShellTopBarMetrics.fadeHeight + 64)
-    .offset(y: -64)
-    .allowsHitTesting(false)
+    // 渐隐起点 = 胶囊顶边在蒙版总高中的位置；此前保持
+    // 遮盖，胶囊高度内渐隐到 0，下沿正好落在胶囊底边。
+    let totalHeight =
+      ShellTopBarMetrics.statusBarAllowance + ShellTopBarMetrics.capsuleBottom
+    let fadeStart =
+      (ShellTopBarMetrics.statusBarAllowance
+        + (ShellTopBarMetrics.height - ShellTopBarMetrics.controlHeight) / 2)
+      / totalHeight
+    return Rectangle()
+      .fill(.ultraThinMaterial)
+      .overlay {
+        LinearGradient(
+          stops: [
+            .init(color: Color(.systemBackground).opacity(0.85), location: 0),
+            .init(
+              color: Color(.systemBackground).opacity(0.55), location: fadeStart),
+            .init(color: Color(.systemBackground).opacity(0), location: 1),
+          ],
+          startPoint: .top, endPoint: .bottom)
+      }
+      .mask {
+        LinearGradient(
+          stops: [
+            .init(color: .black, location: 0),
+            .init(color: .black.opacity(0.92), location: fadeStart),
+            .init(color: .black.opacity(0), location: 1),
+          ],
+          startPoint: .top, endPoint: .bottom)
+      }
+      // 向上盖住状态栏区，下沿与胶囊控件底部平齐：
+      // 总高 = 状态栏余量 + 胶囊底边距顶栏顶边，offset
+      // 上移状态栏余量使下沿落在胶囊底边。
+      .frame(height: totalHeight)
+      .offset(y: -ShellTopBarMetrics.statusBarAllowance)
+      .allowsHitTesting(false)
   }
 }
 

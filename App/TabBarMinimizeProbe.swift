@@ -224,9 +224,16 @@ struct TabBarMinimizeProbe: UIViewRepresentable {
           scrollView.isScrollEnabled
         {
           let frame = scrollView.convert(scrollView.bounds, to: window)
+          // 双态分页两页预渲染后，非当前页滚动视图同尺寸同 alpha
+          // 常驻层级、仅横向偏移出屏：只 intersects 会误选它注册
+          // 为 bottom contentScrollView，系统 minimize 跟踪不滚动
+          // 的那页，底栏滑动不收缩（2026-12-23 run #86 新 bug）。
+          // 要求可见交集占窗口大半，当前页才入选。
+          let visible = frame.intersection(window.bounds)
           if frame.width >= window.bounds.width * 0.7,
             frame.height >= window.bounds.height * 0.45,
-            frame.intersects(window.bounds),
+            visible.width >= window.bounds.width * 0.7,
+            visible.height >= window.bounds.height * 0.45,
             scrollView.contentSize.height > scrollView.bounds.height + 1
               || scrollView.alwaysBounceVertical
           {

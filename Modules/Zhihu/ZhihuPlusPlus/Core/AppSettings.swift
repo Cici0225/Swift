@@ -25,7 +25,8 @@ enum RecommendationSource: String, CaseIterable, Identifiable {
         }
     }
 
-    static let url = "https://api.zhihu.com/topstory/recommend"
+    // limit 20：一页候选更多，交错混排时知乎段不至于太短。
+    static let url = "https://api.zhihu.com/topstory/recommend?limit=20"
 
     /// 安卓端以官方安卓 App 身份请求，返回 `ComponentCard` 卡片；Web 端为 nil，按网页身份签名请求。
     var appHeaders: [String: String]? {
