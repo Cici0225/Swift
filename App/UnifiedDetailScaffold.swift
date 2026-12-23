@@ -125,6 +125,9 @@ struct UnifiedDetailScaffold<Content: View, Bottom: View>: View {
   let load: () async -> Void
   /// 右上统一菜单的帖子（搜索/刷新/保存本地/复制/浏览器/分享）。
   var menuPost: UnifiedPost? = nil
+  /// 右话题胶囊收藏星钮（知乎话题本地关注）；nil 不显示。
+  var rightCollected: Bool? = nil
+  var onToggleRightCollect: (() -> Void)? = nil
   var onAppearExtra: () -> Void = {}
   @ViewBuilder let content: (ScrollViewProxy) -> Content
   @ViewBuilder let bottom: (ScrollViewProxy) -> Bottom
@@ -157,7 +160,9 @@ struct UnifiedDetailScaffold<Content: View, Bottom: View>: View {
           topicRoute = UnifiedTopicRoute(
             name: name,
             scope: menuPost?.id.platform == .x ? .x : .combined)
-        })
+        },
+        rightCollected: rightCollected,
+        onToggleRightCollect: onToggleRightCollect)
       .safeAreaInset(edge: .bottom) {
         bottom(proxy)
       }

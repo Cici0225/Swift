@@ -122,7 +122,10 @@ struct UnifiedTopicView: View {
     UnifiedPostListView(
       items: model.posts,
       isLoading: model.anyLoading,
-      hasLoaded: model.anySucceeded || model.allFailed,
+      // 首载被取消后无成功无失败也不能空白：发起过且不在
+      // 加载即算已尝试，空态兜底（下拉可重试）。
+      hasLoaded: model.anySucceeded || model.allFailed
+        || (model.hasAttempted && !model.anyLoading),
       hasMore: model.canLoadMore,
       topID: "topic-top", topPadding: 12, bottomPadding: 84,
       emptyTitle: emptyTitle, emptyIcon: "number",
@@ -156,6 +159,10 @@ struct UnifiedTopicView: View {
         Text(route.name.isEmpty ? "话题" : "#\(route.name)")
           .font(.headline.weight(.bold))
           .lineLimit(1)
+          .truncationMode(.tail)
+          // 标题不被右侧星标+菜单胶囊挤成「#...」（真机图二）。
+          .fixedSize(horizontal: true, vertical: false)
+          .layoutPriority(1)
       }
       .sharedBackgroundVisibility(.hidden)
       ToolbarItemGroup(placement: .topBarTrailing) {
@@ -181,6 +188,12 @@ struct UnifiedTopicView: View {
     }
     .onChange(of: LocalTopicStore.shared.topics) { _, _ in
       isFollowing = LocalTopicStore.shared.isFollowing(route.name)
+    }
+    .onAppear {
+      // 非结构化 Task 不随 push 转场取消；与列表 .task 双保险，
+      // loadIfNeeded 守卫防重复，空白卡死态可重跑。
+      guard !route.name.isEmpty else { return }
+      Task { await model.loadIfNeeded() }
     }
   }
 
