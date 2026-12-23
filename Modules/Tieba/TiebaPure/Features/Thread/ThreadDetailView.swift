@@ -3184,11 +3184,7 @@ private struct SubpostListSheet: View {
                                                 post.author.ipAddress
                                             ),
                                             accessibilityIdentifier: "thread-subpost-parent-metadata",
-                                            replyAccessibilityLabel: "回复第\(post.floor)楼",
-                                            replyAccessibilityIdentifier: "subposts-compose-reply-button",
-                                            onReply: contentSubmissionSettingsStore.repliesEnabled
-                                                ? openParentReplyComposer
-                                                : nil
+                                            replyCount: post.subpostCount
                                         )
                                     }
                                     .padding(.leading, ThreadReplyLayout.bodyLeadingInset)
@@ -3707,7 +3703,7 @@ private struct SubpostRowView: View {
                         readerLineSpacing: readingPreferences.lineSpacing,
                         inlineAccessibilityIdentifier: "thread-subpost-text",
                         onOpenUser: onOpenUser,
-                        onPlainTextTap: onReply
+                        onPlainTextTap: nil
                     )
                     ThreadPostMetadataView(
                         createdAt: subpost.createdAt,
@@ -3716,9 +3712,7 @@ private struct SubpostRowView: View {
                             subpost.author.ipAddress
                         ),
                         accessibilityIdentifier: "thread-subpost-metadata",
-                        replyAccessibilityLabel: "回复用户\(subpost.author.displayNameResolved)",
-                        replyAccessibilityIdentifier: "subpost-reply-button-\(subpost.id)",
-                        onReply: onReply
+                        replyCount: nil
                     )
                 }
                 .padding(.leading, ThreadReplyLayout.bodyLeadingInset)

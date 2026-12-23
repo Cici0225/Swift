@@ -94,7 +94,7 @@ struct PostRowView: View {
                         inlineAccessibilityIdentifier: isMainPost
                             ? "thread-main-text"
                             : "thread-reply-text",
-                        onPlainTextTap: onReply
+                        onPlainTextTap: isMainPost ? onReply : nil
                     )
 
                     ThreadPostMetadataView(
@@ -103,9 +103,7 @@ struct PostRowView: View {
                         accessibilityIdentifier: isMainPost
                             ? "thread-main-metadata"
                             : "thread-reply-metadata",
-                        replyAccessibilityLabel: "回复第\(post.floor)楼",
-                        replyAccessibilityIdentifier: "thread-reply-button-\(post.id)",
-                        onReply: onReply,
+                        replyCount: isMainPost ? nil : post.subpostCount,
                         placement: metadataPlacement
                     )
 
@@ -421,9 +419,9 @@ struct ThreadPostMetadataView: View {
     let createdAt: Date?
     let ipAddress: String?
     let accessibilityIdentifier: String
-    var replyAccessibilityLabel: String? = nil
-    var replyAccessibilityIdentifier: String? = nil
-    var onReply: (() -> Void)? = nil
+    /// 回复数量（楼中楼数）：只显示、不可点（2026-12-23 用户定，
+    /// 原「回复」按钮点开编辑器退役；发回复走底部输入框）。
+    var replyCount: Int? = nil
     var placement: ThreadPostMetadataPlacement = .standaloneReply
 
     var body: some View {
@@ -431,7 +429,7 @@ struct ThreadPostMetadataView: View {
         // 仍是单 HStack、视图数不变，不增加列表行布局成本。
         let locationText = ThreadPostMetadataText.normalizedLocation(ipAddress)
         let timeText = ThreadPostMetadataText.timeText(createdAt: createdAt)
-        if locationText != nil || timeText != nil || onReply != nil {
+        if locationText != nil || timeText != nil || replyCount != nil {
             HStack(alignment: .center, spacing: TiebaPureTheme.Spacing.sm) {
                 if let locationText {
                     Text(locationText)
@@ -441,28 +439,13 @@ struct ThreadPostMetadataView: View {
                         .truncationMode(.tail)
                 }
 
-                if let onReply {
-                    Button(action: onReply) {
-                        Label("回复", systemImage: "bubble.left")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                            .frame(
-                                minWidth: 56,
-                                minHeight: placement.visualHeight,
-                                alignment: .leading
-                            )
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .contentShape(
-                        .interaction,
-                        Rectangle().inset(by: -placement.hitExpansion)
-                    )
-                    .accessibilityLabel(replyAccessibilityLabel ?? "回复")
-                    .accessibilityHint("打开回复编辑器")
-                    .accessibilityIdentifier(replyAccessibilityIdentifier ?? "thread-reply-button")
+                if let replyCount {
+                    Label("\(replyCount)", systemImage: "bubble.left")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .accessibilityLabel("回复 \(replyCount) 条")
                 }
 
                 Spacer(minLength: TiebaPureTheme.Spacing.xs)
