@@ -175,33 +175,26 @@ struct UnifiedZhihuDetailView: View {
       },
       content: { _ in
       if let detail {
+        // 参考视频布局（2026-12-23 用户大改）：全部配图大图
+        // 置顶满宽，正文在图下；知乎长文同此布局，不再图文
+        // 混排/图片堆文末。bodyBlocks 只取文本段（图已置顶，
+        // 不重复渲染）。
+        UnifiedMediaSection(media: detail.media, layout: .stack, maxCount: 99) {
+          playingVideo = $0
+        }
+        .padding(.horizontal, -16)
+        .padding(.top, -12)
         if let title = detail.title, !title.isEmpty {
           Text(title).font(.title3.weight(.bold))
         }
-        // 知乎重排版（2026-12-23 用户）：长文配图留在原位置，
-        // 按图文块顺序渲染，图片在对应段落行下面；无块（旧
-        // 快照/接口无图）回退全文 + 图片堆文末。
         if detail.bodyBlocks?.isEmpty != false {
           ForEach(Array(paragraphs(detail.body.plainText).enumerated()), id: \.offset) { _, paragraph in
             paragraphView(paragraph)
           }
-          UnifiedMediaSection(media: detail.media, layout: .stack, maxCount: 99) {
-            playingVideo = $0
-          }
         } else {
           ForEach(Array((detail.bodyBlocks ?? []).enumerated()), id: \.offset) { _, block in
-            switch block.kind {
-            case .text:
-              if let text = block.text, !text.isEmpty {
-                paragraphView(text)
-              }
-            case .image:
-              if let media = block.media {
-                UnifiedMediaSection(
-                  media: [media], layout: .stack, maxCount: 1,
-                  onPlayVideo: { playingVideo = $0 },
-                  viewerPool: detail.media)
-              }
+            if block.kind == .text, let text = block.text, !text.isEmpty {
+              paragraphView(text)
             }
           }
         }

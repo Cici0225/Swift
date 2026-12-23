@@ -45,6 +45,7 @@ struct UnifiedPostCard: View {
   @State private var deduper = PushDeduper()
   /// 信息流操作栏第三键收藏态（本地收藏仓，详情收藏同仓）。
   @State private var collected: Bool? = nil
+  @Environment(\.heroNamespace) private var heroNamespace
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
@@ -66,7 +67,16 @@ struct UnifiedPostCard: View {
           .foregroundStyle(.primary.opacity(0.88))
           .lineLimit(post.title == nil ? 6 : 3)
       }
-      UnifiedMediaSection(media: post.media)
+      // 进帖 zoom 转场源：媒体区与详情 hero 同 id，点进
+      // 放大、返回缩回（详情主卡 onOpen=nil 不挂，避免自匹配）。
+      Group {
+        if let heroNamespace, onOpen != nil, !post.media.isEmpty {
+          UnifiedMediaSection(media: post.media)
+            .matchedTransitionSource(id: post.id.key, in: heroNamespace)
+        } else {
+          UnifiedMediaSection(media: post.media)
+        }
+      }
       if let quoted = post.quoted?.post {
         quotedCard(quoted)
       }

@@ -255,6 +255,12 @@ struct UnifiedWeiboDetailView: View {
       load: { await load() }, menuPost: shown,
       onAppearExtra: { localCollected = LocalCollectionStore.isCollected(post) }
     ) { _ in
+      // 参考视频布局（2026-12-23）：图大图置顶满宽，正文在图下。
+      UnifiedMediaSection(media: shown.media, layout: .stack, maxCount: 99) {
+        playingVideo = $0
+      }
+      .padding(.horizontal, -16)
+      .padding(.top, -12)
       if !shown.body.isEmpty {
         UnifiedRichTextView(
           rich: shown.body,
@@ -268,7 +274,6 @@ struct UnifiedWeiboDetailView: View {
           .lineSpacing(UnifiedReadingStyle.lineSpacing(level: readingLineSpacing))
           .textSelection(.enabled)
       }
-      UnifiedMediaSection(media: shown.media) { playingVideo = $0 }
       if let quoted = shown.quoted?.post {
         quotedSection(quoted)
       }

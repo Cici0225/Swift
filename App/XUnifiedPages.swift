@@ -172,6 +172,12 @@ struct UnifiedXDetailView: View {
       if let action = shown.actionText, !action.isEmpty {
         Text(action).font(.caption).foregroundStyle(.secondary)
       }
+      // 参考视频布局（2026-12-23）：图大图置顶满宽，正文在图下。
+      UnifiedMediaSection(media: shown.media, layout: .stack, maxCount: 99) {
+        playingVideo = $0
+      }
+      .padding(.horizontal, -16)
+      .padding(.top, ancestors.isEmpty ? -12 : 0)
       if !shown.body.isEmpty {
         UnifiedRichTextView(
           rich: shown.body,
@@ -182,9 +188,6 @@ struct UnifiedXDetailView: View {
             size: UnifiedReadingStyle.bodyFontSize(level: readingFontSize)))
           .lineSpacing(UnifiedReadingStyle.lineSpacing(level: readingLineSpacing))
           .textSelection(.enabled)
-      }
-      UnifiedMediaSection(media: shown.media, layout: .stack, maxCount: 99) {
-        playingVideo = $0
       }
       if let quoted = shown.quoted?.post {
         UnifiedPostCard(

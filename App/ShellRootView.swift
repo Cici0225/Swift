@@ -408,6 +408,7 @@ final class ShellModel {
 
 struct ShellRootView: View {
   @State private var model = ShellModel()
+  @Namespace private var heroNamespace
   @State private var showingAddPlatform = false
   /// 底栏展开覆盖（包 A）：系统 .onScrollDown 反向滚动不展开，
   /// 探针检测到反向滚动满阈值时置 true 切 .never 展开底栏，
@@ -462,6 +463,7 @@ struct ShellRootView: View {
     .onChange(of: model.zhihuController.selected) { _, _ in
       model.syncFromZhihuSelection()
     }
+    .environment(\.heroNamespace, heroNamespace)
     .tint(
       (ThemeColorOption(rawValue: themeColor) ?? .blue).color)
     .preferredColorScheme(
