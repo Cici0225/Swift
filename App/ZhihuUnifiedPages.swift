@@ -167,8 +167,8 @@ struct UnifiedZhihuDetailView: View {
       onToggleRightCollect: {
         guard let topic = raw?.topics.first, !topic.isEmpty else { return }
         topicCollected = LocalTopicStore.shared.toggle(topic)
-      }
-    ) { _ in
+      },
+      content: { _ in
       if let detail {
         if let title = detail.title, !title.isEmpty {
           Text(title).font(.title3.weight(.bold))
@@ -212,7 +212,8 @@ struct UnifiedZhihuDetailView: View {
         UnifiedPostCard(post: post)
         ProgressView().frame(maxWidth: .infinity).padding(.vertical, 24)
       }
-    } bottom: { proxy in
+      },
+      bottom: { proxy in
       UnifiedDetailBottomBar(
         commentCount: detail?.counts.comments ?? thread.comments.count,
         likeCount: voteupCount, liked: voteState == 1,
@@ -228,7 +229,7 @@ struct UnifiedZhihuDetailView: View {
             actionError = "登录知乎后可收藏"
           }
         })
-    }
+      })
     .sheet(isPresented: $showingComposer) {
       UnifiedComposerSheet(
         placeholder: replyTarget.map { "回复 \($0.author.name)" } ?? "友善评论，理性发言",
