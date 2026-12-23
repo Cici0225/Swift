@@ -48,21 +48,24 @@ struct PostRowView: View {
                 alignment: .leading,
                 spacing: isMainPost ? TiebaPureTheme.Spacing.md : ThreadReplyLayout.headerContentSpacing
             ) {
-                UserHeaderView(
-                    author: post.author,
-                    floor: post.floor,
-                    isThreadAuthor: isThreadAuthor,
-                    isMainPost: isMainPost,
-                    showsFloorBadge: isMainPost == false,
-                    trailingLikeCount: post.likeCount,
-                    isLiked: post.isLiked,
-                    isLikeUpdating: isLikeUpdating,
-                    onToggleLike: onToggleLike,
-                    likeAccessibilityIdentifier: isMainPost
-                        ? "thread-main-like-button"
-                        : "thread-like-button-\(post.id)",
-                    onOpenUser: onOpenUser.map { open in { open(post.author) } }
-                )
+                // 主楼不显示楼主信息行（2026-12-23 用户定：不必要，
+                // 头像入口在详情顶栏左圆钮、点赞在底部胶囊）；
+                // 回复行保留作者行。
+                if isMainPost == false {
+                    UserHeaderView(
+                        author: post.author,
+                        floor: post.floor,
+                        isThreadAuthor: isThreadAuthor,
+                        isMainPost: isMainPost,
+                        showsFloorBadge: true,
+                        trailingLikeCount: post.likeCount,
+                        isLiked: post.isLiked,
+                        isLikeUpdating: isLikeUpdating,
+                        onToggleLike: onToggleLike,
+                        likeAccessibilityIdentifier: "thread-like-button-\(post.id)",
+                        onOpenUser: onOpenUser.map { open in { open(post.author) } }
+                    )
+                }
 
                 VStack(alignment: .leading, spacing: ThreadReplyLayout.bodyStackSpacing) {
                     if isMainPost, let threadTitle, threadTitle.isEmpty == false {
