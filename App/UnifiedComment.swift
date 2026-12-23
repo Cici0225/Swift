@@ -242,49 +242,29 @@ struct UnifiedReplyControlBar: View {
   @Binding var onlyAuthor: Bool
   @Binding var sort: UnifiedReplySort
 
+  /// 原生分段胶囊（2026-12-23 参考视频推荐/发现/播客滑动）：
+  /// 系统 Picker(.segmented) 自带选中胶囊跟手滑动，整条套
+  /// 原生液态玻璃胶囊，不手搓背景/位移动画。左过滤、右排序
+  /// 两组同形态。
   var body: some View {
-    HStack(spacing: 16) {
-      filterButton("全部回复", selected: !onlyAuthor) { onlyAuthor = false }
-      filterButton("只看作者", selected: onlyAuthor) { onlyAuthor = true }
-      Spacer(minLength: 8)
-      HStack(spacing: 0) {
+    HStack(spacing: 8) {
+      Picker("回复过滤", selection: $onlyAuthor) {
+        Text("全部回复").tag(false)
+        Text("只看作者").tag(true)
+      }
+      .pickerStyle(.segmented)
+      .frame(maxWidth: .infinity)
+      Picker("回复排序", selection: $sort) {
         ForEach(UnifiedReplySort.allCases) { item in
-          Button { sort = item } label: {
-            Text(item.title)
-              .font(.subheadline.weight(sort == item ? .semibold : .regular))
-              .foregroundStyle(sort == item ? Color.primary : Color.secondary)
-              .lineLimit(1)
-              .fixedSize(horizontal: true, vertical: false)
-              .frame(minWidth: 48, minHeight: 36)
-              .background(
-                Capsule(style: .continuous)
-                  .fill(sort == item ? Color(uiColor: .systemBackground) : Color.clear)
-                  .padding(3))
-          }
-          .buttonStyle(.plain)
-          .accessibilityLabel("按\(item.title)排列回复")
-          .accessibilityAddTraits(sort == item ? [.isSelected] : [])
+          Text(item.title).tag(item)
         }
       }
-      .background(
-        Capsule(style: .continuous).fill(Color.primary.opacity(0.06)))
+      .pickerStyle(.segmented)
+      .frame(maxWidth: .infinity)
     }
+    .padding(4)
+    .glassEffect(.regular, in: Capsule())
     .accessibilityElement(children: .contain)
-  }
-
-  private func filterButton(
-    _ title: String, selected: Bool, action: @escaping () -> Void
-  ) -> some View {
-    Button(action: action) {
-      Text(title)
-        .font(.body.weight(selected ? .bold : .regular))
-        .foregroundStyle(selected ? Color.primary : Color.secondary)
-        .lineLimit(1)
-        .fixedSize(horizontal: true, vertical: false)
-        .frame(minHeight: 36)
-    }
-    .buttonStyle(.plain)
-    .accessibilityAddTraits(selected ? [.isSelected] : [])
   }
 }
 
