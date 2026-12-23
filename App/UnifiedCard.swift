@@ -68,7 +68,12 @@ struct UnifiedPostCard: View {
       if let quoted = post.quoted?.post {
         quotedCard(quoted)
       }
-      countsRow
+      if onOpen != nil {
+        hotCommentView
+        actionBar
+      } else {
+        countsRow
+      }
     }
     .padding(.vertical, 12)
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -176,6 +181,80 @@ struct UnifiedPostCard: View {
     .padding(10)
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+  }
+
+  /// 一条热评（图二布局）：灰底圆角框，左上赞数标，
+  /// 作者名主题色 + 正文三行截断；无预取热评不占位。
+  @ViewBuilder
+  private var hotCommentView: some View {
+    if let hot = CommentPrefetchCache.shared.peekHotComment(postID: post.id),
+      !hot.body.plainText.isEmpty
+    {
+      VStack(alignment: .leading, spacing: 6) {
+        if let likes = hot.likeCount, likes > 0 {
+          Text("\(Self.format(likes))赞")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .background(Color.accentColor, in: Capsule())
+        }
+        (Text(hot.author.name).foregroundStyle(Color.accentColor)
+          + Text("：\(hot.body.plainText)"))
+          .font(.subheadline)
+          .lineLimit(3)
+      }
+      .padding(12)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(
+        Color.primary.opacity(0.06),
+        in: RoundedRectangle(cornerRadius: 14))
+    }
+  }
+
+  /// 操作栏三键统一（图二）：大图标+计数三等分，
+  /// 点赞/评论进详情（真操作在详情底栏），分享真分享链接。
+  private var actionBar: some View {
+    HStack(spacing: 0) {
+      actionKey(
+        icon: post.viewerState.isLiked ? "hand.thumbsup.fill" : "hand.thumbsup",
+        count: post.counts.likes ?? post.counts.upvotes)
+      actionKey(icon: "text.bubble", count: post.counts.comments ?? post.counts.answers)
+      Group {
+        if let url = post.webURL {
+          ShareLink(item: url) {
+            actionLabel(icon: "arrowshape.turn.up.right", count: post.counts.reposts)
+          }
+          .buttonStyle(.plain)
+        } else {
+          actionKey(icon: "arrowshape.turn.up.right", count: post.counts.reposts)
+        }
+      }
+      .frame(maxWidth: .infinity)
+    }
+    .padding(.top, 2)
+  }
+
+  private func actionKey(icon: String, count: Int?) -> some View {
+    Button {
+      guard let onOpen, deduper.shouldPush(post) else { return }
+      onOpen()
+    } label: {
+      actionLabel(icon: icon, count: count)
+    }
+    .buttonStyle(.plain)
+    .frame(maxWidth: .infinity)
+  }
+
+  private func actionLabel(icon: String, count: Int?) -> some View {
+    HStack(spacing: 6) {
+      Image(systemName: icon).font(.title3)
+      if let count {
+        Text(Self.format(count)).font(.body)
+      }
+    }
+    .foregroundStyle(.secondary)
+    .frame(maxWidth: .infinity, minHeight: 36)
+    .contentShape(Rectangle())
   }
 
   @ViewBuilder

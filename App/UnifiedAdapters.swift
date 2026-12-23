@@ -1101,6 +1101,15 @@ final class CommentPrefetchCache {
     return entry
   }
 
+  /// 信息流热评 peek：不消费条目，取点赞最高一条展示
+  /// （2026-12-23 信息流操作栏统一：一条热评+三键）。
+  func peekHotComment(postID: UnifiedPostID) -> UnifiedComment? {
+    guard let entry = entries[postID.key],
+      Date().timeIntervalSince(entry.fetchedAt) < ttl
+    else { return nil }
+    return entry.items.max { ($0.likeCount ?? 0) < ($1.likeCount ?? 0) }
+  }
+
   /// 后台预取一批帖子的评论首屏。已缓存新鲜/在途/零评论/
   /// 非微博知乎直接跳过；失败不重试、不报错（详情照常拉）。
   func prefetch(posts: [UnifiedPost]) {
