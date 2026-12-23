@@ -211,6 +211,12 @@ struct WeiboNoticesView: View {
 // MARK: - 统一详情（正文 / 转发链 / 图片视频 / 评论）
 
 struct UnifiedWeiboDetailView: View {
+  @AppStorage(UnifiedSettings.readingFontFamilyKey)
+  private var readingFontFamily = "system"
+  @AppStorage(UnifiedSettings.readingFontSizeKey)
+  private var readingFontSize = "standard"
+  @AppStorage(UnifiedSettings.readingLineSpacingKey)
+  private var readingLineSpacing = "standard"
   let post: UnifiedPost
   var onClose: (() -> Void)?
   let onOpenRelated: (UnifiedPost) -> Void
@@ -251,8 +257,10 @@ struct UnifiedWeiboDetailView: View {
           onMention: {
             authorRoute = .mention(platform: .weibo, name: $0, owner: shown.routeOwner)
           })
-          .font(.body)
-          .lineSpacing(5)
+          .font(UnifiedReadingStyle.font(
+            family: readingFontFamily,
+            size: UnifiedReadingStyle.bodyFontSize(level: readingFontSize)))
+          .lineSpacing(UnifiedReadingStyle.lineSpacing(level: readingLineSpacing))
           .textSelection(.enabled)
       }
       UnifiedMediaSection(media: shown.media) { playingVideo = $0 }

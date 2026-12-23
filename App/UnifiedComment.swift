@@ -15,6 +15,12 @@ struct UnifiedCommentRow: View {
   var onAuthor: ((UnifiedComment) -> Void)? = nil
   var onTopic: ((String) -> Void)? = nil
   var onMention: ((String) -> Void)? = nil
+  @AppStorage(UnifiedSettings.readingFontFamilyKey)
+  private var readingFontFamily = "system"
+  @AppStorage(UnifiedSettings.readingFontSizeKey)
+  private var readingFontSize = "standard"
+  @AppStorage(UnifiedSettings.readingLineSpacingKey)
+  private var readingLineSpacing = "standard"
 
   var body: some View {
   VStack(alignment: .leading, spacing: 6) {
@@ -57,7 +63,11 @@ struct UnifiedCommentRow: View {
     }
     if !comment.body.isEmpty {
       UnifiedRichTextView(rich: comment.body, onTopic: onTopic, onMention: onMention)
-        .font(.body).textSelection(.enabled)
+        .font(UnifiedReadingStyle.font(
+          family: readingFontFamily,
+          size: UnifiedReadingStyle.bodyFontSize(level: readingFontSize)))
+        .lineSpacing(UnifiedReadingStyle.lineSpacing(level: readingLineSpacing))
+        .textSelection(.enabled)
     }
     ForEach(comment.media) { media in
       CachedRemoteImage(url: media.displayURL) { image in

@@ -2,6 +2,44 @@
 // 错误 alert/push 防重各一份，全 App 共用，不再逐处复制。
 import SwiftUI
 
+/// 全局阅读样式（2026-12-23）：字体/正文字号/行距一份口径，
+/// 壳层卡片/评论/三详情正文共用，值与贴吧阅读偏好同义
+/// （family: system/serif/rounded/monospaced/imported:<PS名>；
+/// size: small/standard/large/extraLarge；spacing: compact/
+/// standard/relaxed）。视图以 @AppStorage 读三键传入，保证
+/// 设置页改动即时刷新已打开页面。
+enum UnifiedReadingStyle {
+  static func bodyFontSize(level: String) -> CGFloat {
+    switch level {
+    case "small": return 17 * 0.90
+    case "large": return 17 * 1.12
+    case "extraLarge": return 17 * 1.25
+    default: return 17
+    }
+  }
+
+  static func font(family: String, size: CGFloat) -> Font {
+    switch family {
+    case "serif": return .system(size: size, design: .serif)
+    case "rounded": return .system(size: size, design: .rounded)
+    case "monospaced": return .system(size: size, design: .monospaced)
+    default:
+      if family.hasPrefix("imported:") {
+        return .custom(String(family.dropFirst("imported:".count)), size: size)
+      }
+      return .system(size: size)
+    }
+  }
+
+  static func lineSpacing(level: String) -> CGFloat {
+    switch level {
+    case "compact": return 2
+    case "relaxed": return 8
+    default: return 4
+    }
+  }
+}
+
 /// 内联错误条：三角图标 + 两行文案 + 重试（+可选附加按钮）。
 struct InlineErrorBar<Accessory: View>: View {
   let message: String
@@ -152,7 +190,12 @@ struct UnifiedMediaSection: View {
   var onPlayVideo: ((URL) -> Void)? = nil
   @AppStorage(UnifiedSettings.showSensitiveMediaKey)
   private var showSensitiveMedia = false
+  /// 全局媒体加载（阅读设置）：manual 时壳层媒体默认不加载，
+  /// 点按本区才加载，与贴吧原生手动加载同口径。
+  @AppStorage(UnifiedSettings.readingMediaLoadingKey)
+  private var mediaLoading = "automatic"
   @State private var revealedSensitive = false
+  @State private var revealedManual = false
 
   var body: some View {
     let shown = Array(media.prefix(maxCount))
@@ -161,6 +204,8 @@ struct UnifiedMediaSection: View {
         !revealedSensitive
       {
         sensitivePlaceholder
+      } else if mediaLoading == "manual", !revealedManual {
+        manualPlaceholder(count: shown.count)
       } else {
         switch layout {
         case .grid: grid(shown)
@@ -185,6 +230,21 @@ struct UnifiedMediaSection: View {
     .padding(.vertical, 20)
     .padding(.horizontal, 16)
     .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+  }
+
+  private func manualPlaceholder(count: Int) -> some View {
+    Button {
+      revealedManual = true
+    } label: {
+      Label("加载媒体（\(count)）", systemImage: "photo.on.rectangle")
+        .font(.footnote.weight(.semibold))
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 14)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel("手动加载媒体")
   }
 
   @ViewBuilder

@@ -386,6 +386,8 @@ public struct WeiboSettingsSnapshot: Sendable {
     /// 内容过滤关键词（已按模块规则规范化：去重、截断、最多 100 个）。
     public var filterKeywords: [String]
     public var imageCacheUsageText: String
+    /// 全局缓存用量汇总用（字节）。
+    public var imageCacheUsageBytes: Int64
 }
 
 /// 统一设置页「微博 / X 账号管理」子页用的一条已连接账号。
@@ -454,7 +456,8 @@ extension WeiboEntry {
             imageCacheLimitMB: settings.imageCacheLimitMB,
             filterKeywordCount: ContentFilter.keywords(settings.filterKeywords).count,
             filterKeywords: ContentFilter.keywords(settings.filterKeywords),
-            imageCacheUsageText: formatBytes(Int64(graph.images.diskUsage)))
+            imageCacheUsageText: formatBytes(Int64(graph.images.diskUsage)),
+            imageCacheUsageBytes: Int64(graph.images.diskUsage))
     }
 
     public static func updateSettings(

@@ -175,7 +175,8 @@ extension ZhihuEntry {
     /// 知乎账号页宿主（登录/资料/收藏/历史/设置）：统一「我的」点
     /// 知乎账号行进入。内容列表与详情已统一，此宿主只剩账号面。
     public static func makeAccountViewController() -> UIViewController {
-        URLCache.shared = URLCache(memoryCapacity: 64 * 1024 * 1024, diskCapacity: 512 * 1024 * 1024)
+        // 图片缓存由壳层全局统一管理（上限/清除），此处不再
+        // 把 URLCache.shared 重置为固定 512 MB 覆盖设置值。
         let router = Router()
         externalRouter = router
         let root = AccountHost(router: router)
@@ -204,6 +205,16 @@ extension ZhihuEntry {
     /// 与账号页退出同一路径 AccountStore.logout）。
     public static func logout() {
         AccountStore.shared.logout()
+    }
+
+    /// 全局图片缓存管理（设置页统一上限/清除，含知乎）：
+    /// 知乎图片走 URLCache.shared，与壳层同一缓存。
+    public static func applyImageCacheLimit(megabytes: Int) {
+        URLCache.shared.diskCapacity = max(50, megabytes) * 1024 * 1024
+    }
+
+    public static func clearImageCache() {
+        URLCache.shared.removeAllCachedResponses()
     }
 
     public static func settingsSnapshot() -> ZhihuSettingsSnapshot {

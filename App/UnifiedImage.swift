@@ -44,6 +44,9 @@ final class UnifiedImageCache {
     return UIImage(cgImage: cg)
   }
 
+  /// 壳层/知乎共用 URLCache 磁盘用量（全局缓存汇总用）。
+  var diskUsageBytes: Int { URLCache.shared.currentDiskUsage }
+
   func clear() {
     memory.removeAllObjects()
     inFlight.removeAll()

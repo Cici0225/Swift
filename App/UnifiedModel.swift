@@ -425,7 +425,15 @@ enum UnifiedSettings {
     UserDefaults.standard.bool(forKey: refreshOnLaunchKey)
   }
 
-  /// 图片缓存上限（MB）：设置 Picker 一份口径，同步微博模块与
+  /// 全局阅读设置（2026-12-23 由贴吧阅读设置升全局）：字体/
+  /// 正文字号/行距/媒体加载一份口径，壳层卡片/评论/详情正文
+  /// 与贴吧原生页同读；设置页改动同步写贴吧 store 与此键。
+  static let readingFontFamilyKey = "shell.readingFontFamily"
+  static let readingFontSizeKey = "shell.readingFontSize"
+  static let readingLineSpacingKey = "shell.readingLineSpacing"
+  static let readingMediaLoadingKey = "shell.readingMediaLoading"
+
+  /// 图片缓存上限（MB）：设置 Picker 一份口径，同步四平台与
   /// 壳层 UnifiedImageCache/URLCache。默认 300。
   static let imageCacheLimitMBKey = "shell.imageCacheLimitMB"
   static var imageCacheLimitMB: Int {

@@ -86,6 +86,12 @@ struct XFeedListView: View {
 // MARK: - 详情（祖先链 + 焦点帖 + 回复串）
 
 struct UnifiedXDetailView: View {
+  @AppStorage(UnifiedSettings.readingFontFamilyKey)
+  private var readingFontFamily = "system"
+  @AppStorage(UnifiedSettings.readingFontSizeKey)
+  private var readingFontSize = "standard"
+  @AppStorage(UnifiedSettings.readingLineSpacingKey)
+  private var readingLineSpacing = "standard"
   let post: UnifiedPost
   var onClose: (() -> Void)?
   let onOpenRelated: (UnifiedPost) -> Void
@@ -144,8 +150,10 @@ struct UnifiedXDetailView: View {
           rich: shown.body,
           onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .x) },
           onMention: { openMention($0) })
-          .font(.body)
-          .lineSpacing(5)
+          .font(UnifiedReadingStyle.font(
+            family: readingFontFamily,
+            size: UnifiedReadingStyle.bodyFontSize(level: readingFontSize)))
+          .lineSpacing(UnifiedReadingStyle.lineSpacing(level: readingLineSpacing))
           .textSelection(.enabled)
       }
       UnifiedMediaSection(media: shown.media, layout: .stack, maxCount: 99) {

@@ -98,6 +98,12 @@ struct ZhihuFeedListView: View {
 // MARK: - 统一详情（回答 / 文章 / 想法 / 问题）
 
 struct UnifiedZhihuDetailView: View {
+  @AppStorage(UnifiedSettings.readingFontFamilyKey)
+  private var readingFontFamily = "system"
+  @AppStorage(UnifiedSettings.readingFontSizeKey)
+  private var readingFontSize = "standard"
+  @AppStorage(UnifiedSettings.readingLineSpacingKey)
+  private var readingLineSpacing = "standard"
   let post: UnifiedPost
   var onClose: (() -> Void)?
   let onOpenRelated: (UnifiedPost) -> Void
@@ -119,7 +125,6 @@ struct UnifiedZhihuDetailView: View {
   @State private var authorRoute: UnifiedAuthorRoute?
   @State private var playingVideo: URL?
 
-  private var fontSize: Double { ZhihuEntry.settingsSnapshot().fontSize }
 
   /// 右胶囊：真话题（问题详情 topics）优先；回答无话题时显示问题
   /// 标题、点进问题详情（不冒充话题）；文章/想法无话题无问题则不显示。
@@ -162,8 +167,10 @@ struct UnifiedZhihuDetailView: View {
             parsing: paragraph,
             onTopic: { topicRoute = UnifiedTopicRoute(name: $0, scope: .combined) },
             onMention: { authorRoute = .mention(platform: .zhihu, name: $0) })
-            .font(.system(size: fontSize))
-            .lineSpacing(6)
+            .font(UnifiedReadingStyle.font(
+              family: readingFontFamily,
+              size: UnifiedReadingStyle.bodyFontSize(level: readingFontSize)))
+            .lineSpacing(UnifiedReadingStyle.lineSpacing(level: readingLineSpacing))
             .textSelection(.enabled)
         }
         UnifiedMediaSection(media: detail.media, layout: .stack, maxCount: 99) {

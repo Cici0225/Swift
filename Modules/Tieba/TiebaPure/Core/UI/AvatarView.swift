@@ -220,6 +220,16 @@ actor TiebaImagePipeline {
         memoryCache.countLimit = 300
     }
 
+    /// 全局图片缓存上限（2026-12-23 设置统一管理）：磁盘容量
+    /// 与内存解码缓存同步到设置值，不再固定 256/96 MB。
+    func applyCacheLimit(megabytes: Int) {
+        let mb = max(50, megabytes)
+        urlCache.diskCapacity = mb * 1_024 * 1_024
+        memoryCache.totalCostLimit = min(96, mb) * 1_024 * 1_024
+    }
+
+    var diskUsageBytes: Int { urlCache.currentDiskUsage }
+
     func clearCaches() {
         let pendingRequests = Array(inFlight.values)
         inFlight.removeAll()

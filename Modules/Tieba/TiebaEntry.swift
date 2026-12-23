@@ -1744,6 +1744,19 @@ extension TiebaEntry {
         }
     }
 
+    /// 全局图片缓存管理（设置页统一上限/清除/用量，含贴吧）。
+    public static func applyImageCacheLimit(megabytes: Int) {
+        Task { await TiebaImagePipeline.shared.applyCacheLimit(megabytes: megabytes) }
+    }
+
+    public static func clearImageCache() async {
+        await TiebaImagePipeline.shared.clearCaches()
+    }
+
+    public static func imageCacheUsageBytes() async -> Int {
+        await TiebaImagePipeline.shared.diskUsageBytes
+    }
+
     /// 显示模式（system/light/dark），壳层统一主题同步用。
     @MainActor
     public static var appearanceRawValue: String {

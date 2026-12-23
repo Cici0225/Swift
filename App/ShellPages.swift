@@ -651,6 +651,8 @@ struct UnifiedSettingsView: View {
   private var zhihu: ZhihuSettingsSnapshot { store.zhihu }
   private var tieba: TiebaSettingsSnapshot { store.tieba }
   @State private var confirmingClearCache = false
+  /// 贴吧图片缓存用量（全局汇总徽标用，异步读）。
+  @State private var tiebaCacheBytes = 0
   @State private var confirmingTiebaLogout = false
   @State private var tiebaLoggedOut = false
   @State private var tiebaLogoutError: String?
@@ -701,7 +703,7 @@ struct UnifiedSettingsView: View {
           }
           if show("缓存", "清除") {
             Button("清除图片缓存") { confirmingClearCache = true }
-              .badge(Text(weibo.imageCacheUsageText))
+              .badge(Text(totalImageCacheUsageText))
           }
         } header: {
           Text("外观")
@@ -715,7 +717,7 @@ struct UnifiedSettingsView: View {
             NavigationLink {
               TiebaReadingSettingsView(store: store)
             } label: {
-              Label("贴吧阅读设置（字体/间距/回复排序）", systemImage: "textformat.size")
+              Label("阅读设置（字体/字号/间距/回复排序）", systemImage: "textformat.size")
             }
           }
           if show("实况", "自动播放") {
@@ -902,13 +904,17 @@ struct UnifiedSettingsView: View {
     .confirmationDialog("清除图片缓存", isPresented: $confirmingClearCache, titleVisibility: .visible) {
       Button("清除", role: .destructive) {
         Task {
+          // 全局清除：四平台 + 壳层缓存一并清（2026-12-23）。
           await WeiboEntry.clearImageCache()
+          await TiebaEntry.clearImageCache()
+          ZhihuEntry.clearImageCache()
           UnifiedImageCache.shared.clear()
           store.refreshWeibo()
+          tiebaCacheBytes = await TiebaEntry.imageCacheUsageBytes()
         }
       }
     } message: {
-      Text("已下载的图片会被删除（微博 / X 与壳层缓存一并清除），之后浏览时重新下载。")
+      Text("已下载的图片会被删除，之后浏览时重新下载。")
     }
     .confirmationDialog("退出贴吧登录？", isPresented: $confirmingTiebaLogout, titleVisibility: .visible) {
       Button("退出登录", role: .destructive) {
@@ -933,6 +939,11 @@ struct UnifiedSettingsView: View {
     .onAppear {
       store.refresh()
       ShellTiebaSignState.shared.refresh()
+      // 全局缓存上限迁移：已有设置值同步到贴吧/知乎，
+      // 不必等用户重新选一档才生效。
+      TiebaEntry.applyImageCacheLimit(megabytes: store.weibo.imageCacheLimitMB)
+      ZhihuEntry.applyImageCacheLimit(megabytes: store.weibo.imageCacheLimitMB)
+      Task { tiebaCacheBytes = await TiebaEntry.imageCacheUsageBytes() }
     }
   }
 
@@ -967,6 +978,8 @@ struct UnifiedSettingsView: View {
         let tiebaSize = level == "extraSmall" ? "small" : level
         store.tieba.readingFontSize = tiebaSize
         TiebaEntry.updateSettings(readingFontSize: tiebaSize)
+        UserDefaults.standard.set(
+          tiebaSize, forKey: UnifiedSettings.readingFontSizeKey)
       })
   }
 
@@ -1001,20 +1014,38 @@ struct UnifiedSettingsView: View {
           store.tieba.readingMediaLoading = "automatic"
           TiebaEntry.updateSettings(readingMediaLoading: "automatic")
         }
+        UserDefaults.standard.set(
+          store.tieba.readingMediaLoading,
+          forKey: UnifiedSettings.readingMediaLoadingKey)
       })
   }
 
-  /// 图片缓存上限一份口径：同步微博模块 + 壳层缓存 + 存储键。
+  /// 图片缓存上限一份口径（全局）：同步四平台 + 壳层缓存
+  /// + 存储键（2026-12-23 补贴吧/知乎，此前只管微博/壳层）。
   private var imageCacheLimitBinding: Binding<Int> {
     Binding(
       get: { store.weibo.imageCacheLimitMB },
       set: { value in
         store.weibo.imageCacheLimitMB = value
         WeiboEntry.updateSettings(imageCacheLimitMB: value)
+        TiebaEntry.applyImageCacheLimit(megabytes: value)
+        ZhihuEntry.applyImageCacheLimit(megabytes: value)
         UserDefaults.standard.set(
           value, forKey: UnifiedSettings.imageCacheLimitMBKey)
         UnifiedImageCache.shared.applyLimit(megabytes: value)
       })
+  }
+
+  /// 全局图片缓存用量：微博模块 + 壳层/知乎 URLCache +
+  /// 贴吧管线，三处磁盘用量合计。
+  private var totalImageCacheUsageText: String {
+    let total = weibo.imageCacheUsageBytes
+      + Int64(UnifiedImageCache.shared.diskUsageBytes)
+      + Int64(tiebaCacheBytes)
+    let mb = Double(total) / 1024 / 1024
+    if mb >= 1024 { return String(format: "%.1f GB", mb / 1024) }
+    if mb >= 1 { return String(format: "%.0f MB", mb) }
+    return String(format: "%.0f KB", Double(total) / 1024)
   }
 }
 
@@ -1321,7 +1352,9 @@ struct TiebaBlocklistSettingsView: View {
   }
 }
 
-// MARK: - 统一设置子页：贴吧阅读设置
+// MARK: - 统一设置子页：阅读设置（全局，2026-12-23 由贴吧
+// 阅读设置升全局：字体/导入字体/正文字号/行距/媒体加载
+// 壳层与贴吧同生效；回复排序仅贴吧有对应接口）
 
 struct TiebaReadingSettingsView: View {
   let store: SettingsStore
@@ -1336,6 +1369,8 @@ struct TiebaReadingSettingsView: View {
       Section {
         Picker("字体", selection: stringBinding(\.readingFontFamily) {
           TiebaEntry.updateSettings(readingFontFamily: $0)
+          UserDefaults.standard.set(
+            $0, forKey: UnifiedSettings.readingFontFamilyKey)
         }) {
           ForEach(tieba.fontChoices) { choice in
             Text(choice.title).tag(choice.id)
@@ -1379,8 +1414,18 @@ struct TiebaReadingSettingsView: View {
       }
 
       Section {
+        Picker("正文字号", selection: fontSizeBinding) {
+          Text("小").tag("small")
+          Text("标准").tag("standard")
+          Text("大").tag("large")
+          Text("特大").tag("extraLarge")
+        }
+        .pickerStyle(.segmented)
+
         Picker("正文间距", selection: stringBinding(\.readingLineSpacing) {
           TiebaEntry.updateSettings(readingLineSpacing: $0)
+          UserDefaults.standard.set(
+            $0, forKey: UnifiedSettings.readingLineSpacingKey)
         }) {
           Text("紧凑").tag("compact")
           Text("标准").tag("standard")
@@ -1389,11 +1434,23 @@ struct TiebaReadingSettingsView: View {
         .pickerStyle(.segmented)
 
         Text("阅读设置会应用到主贴、楼层回复和楼中楼正文。")
-          .font(.system(size: previewFontSize))
+          .font(UnifiedReadingStyle.font(
+            family: tieba.readingFontFamily, size: previewFontSize))
           .lineSpacing(previewLineSpacing)
           .padding(.vertical, 4)
       } header: {
         Text("正文")
+      }
+
+      Section {
+        Picker("媒体加载", selection: mediaLoadingBinding) {
+          Text("自动").tag("automatic")
+          Text("省流量").tag("dataSaving")
+          Text("手动").tag("manual")
+        }
+        .pickerStyle(.segmented)
+      } header: {
+        Text("媒体")
       }
 
       Section {
@@ -1411,13 +1468,18 @@ struct TiebaReadingSettingsView: View {
         Button("恢复默认设置", role: .destructive) {
           TiebaEntry.resetReadingPreferences()
           store.refreshTieba()
+          syncShellReadingKeys()
         }
         .disabled(isDefaultReading)
       }
     }
-    .navigationTitle("贴吧阅读设置")
+    .navigationTitle("阅读设置")
     .navigationBarTitleDisplayMode(.inline)
-    .onAppear { store.refreshTieba() }
+    .onAppear {
+      store.refreshTieba()
+      // 迁移：贴吧已有阅读偏好同步为全局口径。
+      syncShellReadingKeys()
+    }
     .fileImporter(
       isPresented: $showsFontImporter,
       allowedContentTypes: [UTType(filenameExtension: "ttf"), UTType(filenameExtension: "otf")]
@@ -1480,6 +1542,54 @@ struct TiebaReadingSettingsView: View {
     update: @escaping (String) -> Void
   ) -> Binding<String> {
     store.tiebaBinding(key, update: update)
+  }
+
+  /// 正文字号全局绑定：贴吧 + 壳层键 + 微博档位 + 知乎字号
+  /// 同步（与外观「字号」同一映射）。
+  private var fontSizeBinding: Binding<String> {
+    Binding(
+      get: { tieba.readingFontSize },
+      set: { level in
+        store.tieba.readingFontSize = level
+        TiebaEntry.updateSettings(readingFontSize: level)
+        UserDefaults.standard.set(
+          level, forKey: UnifiedSettings.readingFontSizeKey)
+        store.weibo.textSize = level
+        WeiboEntry.updateSettings(textSize: level)
+        let zhihuSize: Double
+        switch level {
+        case "small": zhihuSize = 16
+        case "large": zhihuSize = 19
+        case "extraLarge": zhihuSize = 21
+        default: zhihuSize = 17
+        }
+        store.zhihu.fontSize = zhihuSize
+        ZhihuEntry.updateSettings(fontSize: zhihuSize)
+      })
+  }
+
+  /// 媒体加载全局绑定：贴吧 + 壳层键（壳层媒体区手动加载）
+  /// + 微博图片质量档位同步。
+  private var mediaLoadingBinding: Binding<String> {
+    Binding(
+      get: { tieba.readingMediaLoading },
+      set: { level in
+        store.tieba.readingMediaLoading = level
+        TiebaEntry.updateSettings(readingMediaLoading: level)
+        UserDefaults.standard.set(
+          level, forKey: UnifiedSettings.readingMediaLoadingKey)
+        let quality = level == "automatic" ? "standard" : "dataSaver"
+        store.weibo.imageQuality = quality
+        WeiboEntry.updateSettings(imageQuality: quality)
+      })
+  }
+
+  private func syncShellReadingKeys() {
+    let defaults = UserDefaults.standard
+    defaults.set(tieba.readingFontFamily, forKey: UnifiedSettings.readingFontFamilyKey)
+    defaults.set(tieba.readingFontSize, forKey: UnifiedSettings.readingFontSizeKey)
+    defaults.set(tieba.readingLineSpacing, forKey: UnifiedSettings.readingLineSpacingKey)
+    defaults.set(tieba.readingMediaLoading, forKey: UnifiedSettings.readingMediaLoadingKey)
   }
 
   private var replySortBinding: Binding<Int> {

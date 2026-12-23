@@ -34,6 +34,12 @@ struct UnifiedPostCard: View {
   /// 正文/引用正文 @提及 点按回调，参数为提及名（无 @）。
   var onMention: ((String) -> Void)? = nil
   /// 头像/昵称点按进统一用户页（本卡自带目的地，列表/详情通用）。
+  @AppStorage(UnifiedSettings.readingFontFamilyKey)
+  private var readingFontFamily = "system"
+  @AppStorage(UnifiedSettings.readingFontSizeKey)
+  private var readingFontSize = "standard"
+  @AppStorage(UnifiedSettings.readingLineSpacingKey)
+  private var readingLineSpacing = "standard"
   @State private var authorRoute: UnifiedAuthorRoute?
   /// 连点防重：0.8 秒内重复整卡点按只认第一次，防重复 push。
   @State private var deduper = PushDeduper()
@@ -51,7 +57,10 @@ struct UnifiedPostCard: View {
         UnifiedRichTextView(
           rich: post.body, onTopic: onTopic, onMention: onMention,
           highlightAlways: true)
-          .font(.body)
+          .font(UnifiedReadingStyle.font(
+            family: readingFontFamily,
+            size: UnifiedReadingStyle.bodyFontSize(level: readingFontSize)))
+          .lineSpacing(UnifiedReadingStyle.lineSpacing(level: readingLineSpacing))
           .foregroundStyle(.primary.opacity(0.88))
           .lineLimit(post.title == nil ? 6 : 3)
       }
@@ -155,7 +164,12 @@ struct UnifiedPostCard: View {
         UnifiedRichTextView(
           rich: quoted.body, onTopic: onTopic, onMention: onMention,
           highlightAlways: true
-        ).font(.subheadline).lineLimit(4)
+        )
+        .font(UnifiedReadingStyle.font(
+          family: readingFontFamily,
+          size: UnifiedReadingStyle.bodyFontSize(level: readingFontSize) * 0.88))
+        .lineSpacing(UnifiedReadingStyle.lineSpacing(level: readingLineSpacing))
+        .lineLimit(4)
       }
       UnifiedMediaSection(media: quoted.media)
     }
