@@ -200,6 +200,15 @@ public struct TiebaFollowedUsersPageDTO: Sendable {
 
 /// 关注的吧摘要。注意：TiebaPure 现有关注列表接口只返回 id/吧名/头像，
 /// 无等级与今日签到状态，`levelName` 恒为 ""、`isSign` 恒为 false（近似项）。
+public struct TiebaHotTopic: Identifiable, Sendable {
+    public let id: Int64
+    public let name: String
+    public let discussNum: Int
+    public init(id: Int64, name: String, discussNum: Int) {
+        self.id = id; self.name = name; self.discussNum = discussNum
+    }
+}
+
 public struct TiebaForumSummary: Identifiable, Sendable {
     public let id: Int64
     public let name: String
@@ -386,6 +395,35 @@ public enum TiebaEntry {
     public static func hotForums() async throws -> [TiebaForumSummary] {
         let runtime = await MainActor.run { TiebaRuntime.shared }
         return try await runtime.hotForums()
+    }
+
+    /// 贴吧官方热议话题榜（/hottopic/browse/topicList，匿名可达，
+    /// 2026-12-23 实测）。失败抛错，壳层如实显失败不冒充。
+    public static func hotTopics() async throws -> [TiebaHotTopic] {
+        var request = URLRequest(
+            url: URL(string: "https://tieba.baidu.com/hottopic/browse/topicList")!)
+        request.setValue(
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+            forHTTPHeaderField: "User-Agent")
+        let (data, _) = try await URLSession.shared.data(for: request)
+        struct Response: Decodable {
+            struct Payload: Decodable {
+                struct Bang: Decodable {
+                    struct Item: Decodable {
+                        let topic_id: Int64
+                        let topic_name: String
+                        let discuss_num: Int?
+                    }
+                    let topic_list: [Item]
+                }
+                let bang_topic: Bang
+            }
+            let data: Payload
+        }
+        return try JSONDecoder().decode(Response.self, from: data)
+            .data.bang_topic.topic_list
+            .map { TiebaHotTopic(id: $0.topic_id, name: $0.topic_name,
+                                 discussNum: $0.discuss_num ?? 0) }
     }
 
     /// 作者主页一页（包 D 统一用户页）：资料 + 帖子第一页。

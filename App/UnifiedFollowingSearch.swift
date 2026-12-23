@@ -938,84 +938,69 @@ struct UnifiedSearchView: View {
   /// 聚合热度，点进吧页）；知乎=热榜问题（点进综合话题页）。
   /// 只拉当前选中平台，拉过缓存；未勾选不显示、不请求。
   private var topicContent: some View {
-    VStack(spacing: 0) {
-      if topicPlatforms.count > 1 {
-        Picker("话题平台", selection: $topicPlatform) {
-          ForEach(topicPlatforms, id: \.self) { platform in
-            Text(platform.rawValue).tag(platform)
-          }
+    ScrollView {
+      LazyVStack(alignment: .leading, spacing: 20) {
+        ForEach(topicPlatforms, id: \.self) { platform in
+          topicSection(platform)
         }
-        .pickerStyle(.segmented)
-        .padding(.horizontal, 16)
-        .padding(.bottom, 8)
       }
-      ScrollView {
-        LazyVStack(alignment: .leading, spacing: 4) {
-          Text(topicSubtitle(topicPlatform))
-            .font(.footnote).foregroundStyle(.secondary)
-            .padding(.bottom, 6)
-          if let error = topicErrors[topicPlatform] {
-            InlineErrorBar(message: error) {
-              Task { await loadTopics(topicPlatform, force: true) }
-            } accessory: { EmptyView() }
-          }
-          let items = topicItems[topicPlatform] ?? []
-          if items.isEmpty, topicErrors[topicPlatform] == nil {
-            if topicLoading.contains(topicPlatform) {
-              ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
-            } else {
-              Text("暂无热门话题")
-                .font(.footnote).foregroundStyle(.secondary)
-                .padding(.top, 40)
-            }
-          }
-          ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-            Button {
-              searchFocused = false
-              openTopicItem(item)
-            } label: {
-              HStack(spacing: 12) {
-                if let avatarURL = item.avatarURL {
-                  ForumAvatarView(url: avatarURL, size: 36)
-                } else {
-                  RankBadge(rank: index + 1)
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                  Text(item.title)
-                    .foregroundStyle(.primary).lineLimit(2)
-                    .multilineTextAlignment(.leading)
-                  if let detail = item.detail {
-                    Text(detail).font(.footnote)
-                      .foregroundStyle(.secondary).lineLimit(1)
-                  }
-                }
-                Spacer()
-                Image(systemName: "chevron.right")
-                  .font(.footnote.weight(.semibold))
-                  .foregroundStyle(.tertiary)
-              }
-              .padding(.vertical, 6)
-              .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            Divider()
-          }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .padding(.bottom, 84)
-      }
-      .scrollDismissesKeyboard(.interactively)
-      .refreshable { await loadTopics(topicPlatform, force: true) }
+      .padding(.horizontal, 16)
+      .padding(.vertical, 12)
+      .padding(.bottom, 84)
     }
-    .task { await loadTopics(topicPlatform) }
+    .scrollDismissesKeyboard(.interactively)
+    .refreshable {
+      for platform in topicPlatforms { await loadTopics(platform, force: true) }
+    }
+    .task {
+      for platform in topicPlatforms { await loadTopics(platform) }
+    }
+  }
+
+  /// 热搜式分组排名：组标题 + 排名徽标列表，热度右对齐。
+  @ViewBuilder
+  private func topicSection(_ platform: UnifiedPlatform) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text(topicSubtitle(platform)).font(.headline)
+      if let error = topicErrors[platform] {
+        InlineErrorBar(message: error) {
+          Task { await loadTopics(platform, force: true) }
+        } accessory: { EmptyView() }
+      }
+      let items = topicItems[platform] ?? []
+      if items.isEmpty, topicErrors[platform] == nil {
+        Text(topicLoading.contains(platform) ? "加载中…" : "暂无热门话题")
+          .font(.footnote).foregroundStyle(.secondary)
+      }
+      ForEach(Array(items.prefix(20).enumerated()), id: \.element.id) { index, item in
+        Button {
+          searchFocused = false
+          openTopicItem(item)
+        } label: {
+          HStack(spacing: 12) {
+            RankBadge(rank: index + 1)
+            Text(item.title)
+              .foregroundStyle(.primary).lineLimit(1)
+              .multilineTextAlignment(.leading)
+            Spacer()
+            if let detail = item.detail {
+              Text(detail).font(.footnote).foregroundStyle(.secondary)
+                .lineLimit(1)
+            }
+          }
+          .padding(.vertical, 4)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+      }
+    }
   }
 
   private func topicSubtitle(_ platform: UnifiedPlatform) -> String {
     switch platform {
-    case .weibo: return "今日微博热门话题"
-    case .tieba: return "今日贴吧热门吧（按今日推荐热度）"
-    case .zhihu: return "今日知乎热榜问题"
+    case .weibo: return "微博热门话题"
+    case .tieba: return "贴吧热议话题"
+    case .zhihu: return "知乎热榜"
     case .x: return ""
     }
   }
@@ -1055,12 +1040,12 @@ struct UnifiedSearchView: View {
               avatarURL: nil, destination: .topic(hot.query))
           }
       case .tieba:
-        items = try await TiebaEntry.hotForums().map { forum in
+        items = try await TiebaEntry.hotTopics().prefix(30).map { topic in
           TopicLandingItem(
-            id: "tieba:\(forum.id):\(forum.name)",
-            title: forum.name.hasSuffix("吧") ? forum.name : forum.name + "吧",
-            detail: nil, avatarURL: forum.avatarURL,
-            destination: .forum(name: forum.name, forumID: forum.id))
+            id: "tieba:\(topic.id)",
+            title: topic.name,
+            detail: topic.discussNum > 0 ? "\(topic.discussNum) 讨论" : nil,
+            avatarURL: nil, destination: .topic(topic.name))
         }
       case .zhihu:
         let page = try await ZhihuUnifiedAdapter()
