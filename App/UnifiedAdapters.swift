@@ -1041,10 +1041,10 @@ final class CommentPrefetchCache {
       let sorted = entries.sorted { $0.value.fetchedAt > $1.value.fetchedAt }
       entries = Dictionary(uniqueKeysWithValues: Array(sorted.prefix(maxPosts)))
     }
-    for key in entries.keys {
-      if (entries[key]?.items.count ?? 0) > maxCommentsPerPost {
-        entries[key]?.items = Array(entries[key]!.items.prefix(maxCommentsPerPost))
-      }
+    for key in Array(entries.keys) {
+      guard var entry = entries[key], entry.items.count > maxCommentsPerPost else { continue }
+      entry.items = Array(entry.items.prefix(maxCommentsPerPost))
+      entries[key] = entry
     }
   }
 
