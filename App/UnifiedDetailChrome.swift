@@ -3,7 +3,32 @@
 // （贴吧=进吧，微博/X=话题，知乎=话题/问题；不要分享）；
 // 底部固定评论长胶囊+点赞+收藏+看评论（带计数）。
 // 正文下平台独有区由各详情页自己放（知乎赞/踩、微博排序等）。
+import Observation
 import SwiftUI
+
+/// 壳层 chrome 显隐统一计数（2026-12-23 逻辑错误修复）：
+/// 详情/作者/话题无论从首页 path push，还是卡片内
+/// navigationDestination(item:) push（用户页进置顶微博），
+/// 都在此登记；壳层顶栏/底栏只认 count>0，不再只认首页
+/// path 非空。嵌套 push 计数叠加，逐层 pop 逐层减。
+@MainActor
+@Observable
+final class ShellChromeVisibility {
+  static let shared = ShellChromeVisibility()
+  private(set) var pushedCount = 0
+  func push() { pushedCount += 1 }
+  func pop() { pushedCount = max(0, pushedCount - 1) }
+}
+
+extension View {
+  /// pushed 页登记：出现藏壳层顶/底栏，消失恢复。
+  /// 详情目的地与作者/话题目的地统一挂此修饰。
+  func hidesShellChrome() -> some View {
+    onAppear { ShellChromeVisibility.shared.push() }
+      .onDisappear { ShellChromeVisibility.shared.pop() }
+      .toolbar(.hidden, for: .tabBar)
+  }
+}
 
 extension UnifiedPost {
   /// 正文中的 #话题#（微博/X 右胶囊位；多 tag 显示首个、长按展开）。

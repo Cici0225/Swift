@@ -241,6 +241,7 @@ struct UnifiedTopicDestinationView: View {
     PostPushContainer { open in
       UnifiedTopicView(route: route, onOpenPost: open)
     }
+    .hidesShellChrome()
   }
 }
 
@@ -250,6 +251,7 @@ struct UnifiedAuthorDestinationView: View {
     PostPushContainer { open in
       UnifiedAuthorView(route: route, onOpenPost: open)
     }
+    .hidesShellChrome()
   }
 }
 

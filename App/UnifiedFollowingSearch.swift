@@ -56,7 +56,7 @@ struct UnifiedDetailDestination: View {
         UnifiedXDetailView(post: post, onClose: onClose, onOpenRelated: onOpenRelated)
       }
     }
-    .toolbar(.hidden, for: .tabBar)
+    .hidesShellChrome()
     // per-push identity：同一帖子再打开也是全新目的地视图，
     // 不复用旧宿主 VC/closing 残留态（阶段0）。
     .id(post.pushID ?? post.id.key)

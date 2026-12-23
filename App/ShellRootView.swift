@@ -110,7 +110,7 @@ final class ShellModel {
   /// 注意：这只管顶栏，绝不能拿来算底栏——见 tabBarHidden(for:)。
   var chromeHidden: Bool {
     guard tab == .home else { return true }
-    return homeDetailVisible
+    return homeDetailVisible || ShellChromeVisibility.shared.pushedCount > 0
   }
 
   /// 某页签内容应向 TabView 声明的底栏显隐。
@@ -128,7 +128,9 @@ final class ShellModel {
   /// 隐藏由 destination 自己的 .toolbar(.hidden, for: .tabBar)
   /// （pushed 页级）负责，pop 回根页后外层 .visible 保证复现。
   func tabBarHidden(for contentTab: ShellTab) -> Bool {
-    contentTab == .home && tab == .home && homeDetailVisible
+    guard contentTab == tab else { return false }
+    if ShellChromeVisibility.shared.pushedCount > 0 { return true }
+    return contentTab == .home && homeDetailVisible
   }
 
   private func markCreated() {
