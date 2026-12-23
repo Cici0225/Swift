@@ -1000,6 +1000,20 @@ enum LocalCollectionStore {
     return true
   }
 
+  /// 按外部收藏态同步快照（知乎真接口收藏后记一份，
+  /// 「我的收藏」同列；取消收藏同步移除）。
+  static func set(_ post: UnifiedPost, collected: Bool) {
+    var all = load()
+    if collected {
+      var snapshot = post
+      snapshot.pushID = nil
+      all[post.id.key] = snapshot
+    } else {
+      all.removeValue(forKey: post.id.key)
+    }
+    save(all)
+  }
+
   static func all() -> [UnifiedPost] {
     load().values.sorted {
       ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast)

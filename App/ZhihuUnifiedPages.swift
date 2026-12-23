@@ -125,6 +125,8 @@ struct UnifiedZhihuDetailView: View {
   @State private var topicRoute: UnifiedTopicRoute?
   @State private var authorRoute: UnifiedAuthorRoute?
   @State private var playingVideo: URL?
+  /// 右上话题胶囊收藏态（本地关注话题，与话题页星标同仓）。
+  @State private var topicCollected = false
 
 
   /// 右胶囊：真话题（问题详情 topics）优先；回答无话题时显示问题
@@ -157,7 +159,15 @@ struct UnifiedZhihuDetailView: View {
       },
       topicRoute: $topicRoute, authorRoute: $authorRoute,
       actionError: $actionError, playingVideo: $playingVideo,
-      load: { await load() }, menuPost: detail ?? post
+      load: { await load() }, menuPost: detail ?? post,
+      // 话题胶囊补收藏（2026-12-23 用户）：仅真话题时显星钮，
+      // 问题标题胶囊不冒充话题收藏；本地关注不回写知乎。
+      rightCollected: (raw?.topics.first?.isEmpty == false)
+        ? topicCollected : nil,
+      onToggleRightCollect: {
+        guard let topic = raw?.topics.first, !topic.isEmpty else { return }
+        topicCollected = LocalTopicStore.shared.toggle(topic)
+      }
     ) { _ in
       if let detail {
         if let title = detail.title, !title.isEmpty {
@@ -229,8 +239,16 @@ struct UnifiedZhihuDetailView: View {
     .sheet(isPresented: $showingFavorites) {
       ZhihuFavoritesSheet(postID: post.id.rawID) { isCollected in
         collected = isCollected
+        // 同步快照到「我的收藏」同列（真接口仍是收藏事实源）。
+        LocalCollectionStore.set(detail ?? post, collected: isCollected)
       }
       .presentationDetents([.medium, .large])
+    }
+    .onChange(of: LocalTopicStore.shared.topics) { _, _ in
+      // 话题页里改了收藏，退回详情星钮同步。
+      if let topic = raw?.topics.first {
+        topicCollected = LocalTopicStore.shared.isFollowing(topic)
+      }
     }
   }
 
@@ -336,6 +354,9 @@ struct UnifiedZhihuDetailView: View {
       collected = result.post.viewerState.isCollected
       related = result.related
       raw = result.raw
+      if let topic = result.raw.topics.first {
+        topicCollected = LocalTopicStore.shared.isFollowing(topic)
+      }
       voteState = result.post.viewerState.vote
       voteupCount = result.post.counts.upvotes ?? 0
       loadError = nil

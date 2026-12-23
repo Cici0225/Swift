@@ -403,6 +403,12 @@ enum UnifiedSettings {
   static let searchIncludeZhihuKey = "shell.searchIncludeZhihu"
   static let myAccountsCacheKey = "shell.myAccountsCache.v1"
   static let localCollectionsKey = "shell.localCollections.v1"
+  /// 主题色（设置·外观）：预设名 + 自定义 hex。
+  static let themeColorKey = "shell.themeColor"
+  static let themeColorCustomKey = "shell.themeColorCustom"
+  /// 浏览历史 / 离线缓存全平台快照（我的页重构）。
+  static let browsingHistoryKey = "shell.browsingHistory.v1"
+  static let offlineCacheKey = "shell.offlineCache.v1"
   static let localFollowedTopicsKey = "shell.localFollowedTopics.v1"
   static func feedCacheKey(_ feed: String) -> String {
     "shell.feedCache.v1.\(feed)"

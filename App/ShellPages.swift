@@ -406,36 +406,52 @@ struct MyPageView: View {
   var topBarCollapsed = false
   private var accountsModel: MyAccountsModel { MyAccountsModel.shared }
   private var accounts: [ShellAccountRow] { accountsModel.rows }
-  @State private var settingsQuery = ""
   @State private var authorRoute: UnifiedAuthorRoute?
-  @State private var showingFollowingUsers = false
+  @State private var showingSettings = false
   @State private var showingAddAccount = false
   @State private var loginPlatform: UnifiedPlatform?
   @State private var removingAccount: ShellAccountRow?
   @State private var removeError: String?
 
-  private var filteringSettings: Bool {
-    !settingsQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-  }
-
   var body: some View {
     NavigationStack {
       List {
-        if !filteringSettings {
-          Section {
-            ForEach(accounts) { account in
-              accountRow(account)
-            }
-            Button { showingAddAccount = true } label: {
-              Label("添加账号", systemImage: "plus.circle")
-                .foregroundStyle(.primary)
-            }
-          } header: {
-            Text("账号")
+        // 账号信息留在我的页本体（不进设置页，2026-12-23 重构）。
+        Section {
+          ForEach(accounts) { account in
+            accountRow(account)
           }
+          Button { showingAddAccount = true } label: {
+            Label("添加账号", systemImage: "plus.circle")
+              .foregroundStyle(.primary)
+          }
+        } header: {
+          Text("账号")
         }
 
-        UnifiedSettingsView(accounts: accounts, filter: settingsQuery)
+        // 依次：关注用户 / 浏览历史 / 我的收藏 / 离线缓存。
+        Section {
+          NavigationLink {
+            FollowingUsersView()
+          } label: {
+            Label("关注用户", systemImage: "person.2")
+          }
+          NavigationLink {
+            BrowsingHistoryView()
+          } label: {
+            Label("浏览历史", systemImage: "clock.arrow.circlepath")
+          }
+          NavigationLink {
+            MyFavoritesView()
+          } label: {
+            Label("我的收藏", systemImage: "star")
+          }
+          NavigationLink {
+            OfflineCacheView()
+          } label: {
+            Label("离线缓存", systemImage: "arrow.down.doc")
+          }
+        }
       }
       // 顶栏自带毛玻璃蒙版（保留），只关系统 scroll edge
       // 渐进模糊这一叠层：两套边缘模糊叠加时，底部上滑
@@ -448,21 +464,18 @@ struct MyPageView: View {
       .toolbar(.hidden, for: .navigationBar)
       .safeAreaInset(edge: .top, spacing: 0) {
         ShellTopBar(title: "我的") {
-          ShellTopBarSearchField(
-            placeholder: "搜索设置项", text: $settingsQuery)
-        } trailing: {
-          Button { showingFollowingUsers = true } label: {
-            ShellTopBarCircleIcon(systemName: "person.2")
+          Button { showingSettings = true } label: {
+            ShellTopBarCircleIcon(systemName: "gearshape")
           }
-          .accessibilityLabel("关注用户")
+          .accessibilityLabel("设置")
         }
         .shellTopBarCollapse(collapsed: topBarCollapsed)
       }
       .navigationDestination(item: $authorRoute) { route in
         UnifiedAuthorDestinationView(route: route)
       }
-      .navigationDestination(isPresented: $showingFollowingUsers) {
-        FollowingUsersView()
+      .navigationDestination(isPresented: $showingSettings) {
+        SettingsPageView(accounts: accounts)
       }
     }
     .confirmationDialog(
@@ -639,6 +652,29 @@ final class SettingsStore {
   }
 }
 
+/// 设置页（2026-12-23 我的页重构）：右上角齿轮进入，
+/// 含全部设置项与搜索设置项；账号信息与本地保存帖子
+/// 不在此页（分别在我的页账号区 / 离线缓存）。
+struct SettingsPageView: View {
+  let accounts: [ShellAccountRow]
+  @State private var query = ""
+
+  var body: some View {
+    List {
+      UnifiedSettingsView(accounts: accounts, filter: query)
+    }
+    .navigationTitle("设置")
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbar(.hidden, for: .tabBar)
+    .safeAreaInset(edge: .top, spacing: 0) {
+      ShellTopBarSearchField(placeholder: "搜索设置项", text: $query)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(Color(.systemBackground))
+    }
+  }
+}
+
 struct UnifiedSettingsView: View {
   let accounts: [ShellAccountRow]
   /// 我的页顶栏搜索设置项的过滤词（包 D）：空 = 全部显示，
@@ -658,6 +694,9 @@ struct UnifiedSettingsView: View {
   }
 
   @AppStorage(UnifiedSettings.themeModeKey) private var themeMode = "system"
+  @AppStorage(UnifiedSettings.themeColorKey) private var themeColor = "blue"
+  @AppStorage(UnifiedSettings.themeColorCustomKey)
+  private var themeColorCustom = ""
   @AppStorage(UnifiedSettings.showSensitiveMediaKey)
   private var showSensitiveMedia = false
   @AppStorage(UnifiedSettings.refreshOnLaunchKey)
@@ -680,6 +719,22 @@ struct UnifiedSettingsView: View {
               Text("跟随系统").tag("system")
               Text("浅色").tag("light")
               Text("深色").tag("dark")
+            }
+          }
+          if show("外观", "主题色", "颜色", "取色") {
+            Picker("主题色", selection: $themeColor) {
+              ForEach(ThemeColorOption.allCases, id: \.rawValue) { option in
+                HStack {
+                  Circle().fill(option.color).frame(width: 14, height: 14)
+                  Text(option.label)
+                }
+                .tag(option.rawValue)
+              }
+            }
+            if themeColor == ThemeColorOption.custom.rawValue {
+              ColorPicker(
+                "RGB 取色", selection: customThemeColorBinding,
+                supportsOpacity: false)
             }
           }
           if show("字号", "字体大小", "知乎", "贴吧", "微博") {
@@ -806,26 +861,6 @@ struct UnifiedSettingsView: View {
         }
       }
 
-      // MARK: 账号与数据（2026-12-23 只留贴吧本地保存的
-      // 帖子；微博/X 账号管理、本地收藏、退出贴吧登录已删）
-      if show("账号", "数据", "本地保存", "贴吧") {
-        Section {
-          NavigationLink {
-            TiebaSavedThreadsSettingsView {
-              store.refreshTieba()
-            }
-          } label: {
-            HStack {
-              Text("贴吧本地保存的帖子")
-              Spacer()
-              Text("\(tieba.savedThreadCount) 个").foregroundStyle(.secondary)
-            }
-          }
-        } header: {
-          Text("账号与数据")
-        }
-      }
-
       #if DEBUG
         Section {
           LabeledContent("微博 / X 开发者诊断", value: "未搬")
@@ -872,6 +907,12 @@ struct UnifiedSettingsView: View {
       ZhihuEntry.applyImageCacheLimit(megabytes: store.weibo.imageCacheLimitMB)
       Task { tiebaCacheBytes = await TiebaEntry.imageCacheUsageBytes() }
     }
+  }
+
+  private var customThemeColorBinding: Binding<Color> {
+    Binding(
+      get: { Color(hex: themeColorCustom) ?? .blue },
+      set: { themeColorCustom = $0.hexString })
   }
 
   private var blocklistSummary: String {

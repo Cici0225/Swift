@@ -416,6 +416,8 @@ struct ShellRootView: View {
   @State private var tabBarExpandedOverride = false
   @State private var showingTiebaComposePicker = false
   @AppStorage(UnifiedSettings.themeModeKey) private var themeMode = "system"
+  @AppStorage(UnifiedSettings.themeColorKey) private var themeColor = "blue"
+  @AppStorage(UnifiedSettings.themeColorCustomKey) private var themeColorCustom = ""
 
   var body: some View {
     TabView(selection: tabSelection) {
@@ -449,6 +451,8 @@ struct ShellRootView: View {
     .onChange(of: model.zhihuController.selected) { _, _ in
       model.syncFromZhihuSelection()
     }
+    .tint(
+      (ThemeColorOption(rawValue: themeColor) ?? .blue).color)
     .preferredColorScheme(
       themeMode == "light" ? .light : themeMode == "dark" ? .dark : nil)
     .sheet(isPresented: $showingAddPlatform) { AddPlatformView() }

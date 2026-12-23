@@ -133,6 +133,11 @@ struct UnifiedDetailTopBarModifier: ViewModifier {
   var menuPost: UnifiedPost? = nil
   var onRefresh: (() -> Void)? = nil
   var onSearch: (() -> Void)? = nil
+  /// 右话题胶囊收藏（知乎话题本地关注，2026-12-23 用户：
+  /// 回答右上话题胶囊没有收藏需要补上）；nil 不显示星钮，
+  /// 与话题页星标同一 LocalTopicStore 口径。
+  var rightCollected: Bool? = nil
+  var onToggleRightCollect: (() -> Void)? = nil
 
   func body(content: Content) -> some View {
     content
@@ -151,6 +156,19 @@ struct UnifiedDetailTopBarModifier: ViewModifier {
           HStack(spacing: 8) {
             if let rightTitle, !rightTitle.isEmpty {
               rightCapsule(rightTitle)
+              if let rightCollected, let onToggleRightCollect {
+                Button { onToggleRightCollect() } label: {
+                  Image(systemName: rightCollected ? "star.fill" : "star")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(rightCollected ? .orange : .primary)
+                    .frame(width: 40, height: 40)
+                    .glassEffect(.regular.interactive(), in: Circle())
+                    .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(
+                  rightCollected ? "取消收藏话题" : "收藏话题")
+              }
             }
             if let menuPost {
               UnifiedDetailMoreMenu(
@@ -250,7 +268,7 @@ struct UnifiedDetailMoreMenu: View {
         }
       }
       Button {
-        savedLocally = LocalCollectionStore.toggle(post)
+        savedLocally = OfflineCacheStore.toggle(post)
       } label: {
         Label(
           savedLocally ? "取消本地保存" : "保存到本地",
@@ -280,7 +298,7 @@ struct UnifiedDetailMoreMenu: View {
         .contentShape(Circle())
     }
     .accessibilityLabel("更多")
-    .onAppear { savedLocally = LocalCollectionStore.isCollected(post) }
+    .onAppear { savedLocally = OfflineCacheStore.isSaved(post) }
   }
 }
 
@@ -292,13 +310,17 @@ extension View {
     onRight: @escaping (String) -> Void,
     menuPost: UnifiedPost? = nil,
     onRefresh: (() -> Void)? = nil,
-    onSearch: (() -> Void)? = nil
+    onSearch: (() -> Void)? = nil,
+    rightCollected: Bool? = nil,
+    onToggleRightCollect: (() -> Void)? = nil
   ) -> some View {
     modifier(UnifiedDetailTopBarModifier(
       author: author, platformLabel: platformLabel, rightTitle: rightTitle,
       rightTopics: rightTopics,
       onAuthor: onAuthor, onRight: onRight,
-      menuPost: menuPost, onRefresh: onRefresh, onSearch: onSearch))
+      menuPost: menuPost, onRefresh: onRefresh, onSearch: onSearch,
+      rightCollected: rightCollected,
+      onToggleRightCollect: onToggleRightCollect))
   }
 }
 
