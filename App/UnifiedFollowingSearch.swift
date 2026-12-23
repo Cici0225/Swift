@@ -176,6 +176,7 @@ struct UnifiedFollowingView: View {
           }
           .accessibilityLabel("私信")
         }
+        .shellTopBarCollapse(collapsed: model.tab != .following)
       }
       .navigationDestination(for: UnifiedTopicRoute.self) { route in
         UnifiedTopicView(route: route) { post in
@@ -578,6 +579,7 @@ struct UnifiedSearchView: View {
         } trailing: {
           filterButton
         }
+        .shellTopBarCollapse(collapsed: model.tab != .search)
       }
       .navigationDestination(for: UnifiedTopicRoute.self) { route in
         UnifiedTopicView(route: route) { post in

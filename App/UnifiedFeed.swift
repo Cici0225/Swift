@@ -6,6 +6,16 @@
 // （平台差异只剩标题/空态/页眉/附加动作参数）。
 import SwiftUI
 
+
+/// 任务取消判定一份：切页/刷新顶掉旧请求产生的取消不是失败，
+/// 不显「加载失败：已取消」横幅（知乎真机反馈 2026-12-23）。
+func isCancellationError(_ error: Error) -> Bool {
+  if error is CancellationError { return true }
+  if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+  let ns = error as NSError
+  return ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled
+}
+
 /// 一次拉取的结果：页面 + 各平台错误（单源恒空，聚合多源用）。
 struct UnifiedFeedFetchResult {
   var page: UnifiedPage
@@ -86,7 +96,9 @@ final class UnifiedFeedModel {
         }
       }
     } catch {
-      self.error = error.localizedDescription
+      if !isCancellationError(error) {
+        self.error = error.localizedDescription
+      }
     }
   }
 
@@ -106,8 +118,10 @@ final class UnifiedFeedModel {
       hasMore = result.page.hasMore
       error = nil
     } catch {
-      self.error = error.localizedDescription
-      hasMore = false
+      if !isCancellationError(error) {
+        self.error = error.localizedDescription
+        hasMore = false
+      }
     }
   }
 
@@ -283,7 +297,8 @@ final class MultiSourceFeedModel {
       collected += page.items.unifiedFiltered
       posts = UnifiedPost.mergedByTime(collected, seq: &seq)
     case .failure(let error):
-      state.error = error.localizedDescription
+      // 取消不算该源失败，不显横幅、不清旧结果。
+      state.error = isCancellationError(error) ? nil : error.localizedDescription
       states[platform] = state
     }
   }

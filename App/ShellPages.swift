@@ -395,6 +395,8 @@ final class MyAccountsModel {
 }
 
 struct MyPageView: View {
+  /// 顶栏收缩触发（壳层传：我的页签未选中时收起，四页统一）。
+  var topBarCollapsed = false
   private var accountsModel: MyAccountsModel { MyAccountsModel.shared }
   private var accounts: [ShellAccountRow] { accountsModel.rows }
   @State private var settingsQuery = ""
@@ -439,6 +441,7 @@ struct MyPageView: View {
           }
           .accessibilityLabel("关注用户")
         }
+        .shellTopBarCollapse(collapsed: topBarCollapsed)
       }
       .navigationDestination(item: $authorRoute) { route in
         UnifiedAuthorDestinationView(route: route)

@@ -434,7 +434,6 @@ struct ShellRootView: View {
     // 会把底栏换成搜索框且呈现态易残留，底栏不复现。Tab(role:.search)
     // 保留，只作独立圆钮切页签。
     .overlay(alignment: .top) { topBar }
-    .animation(.snappy(duration: 0.25), value: model.chromeHidden)
     .onChange(of: model.tab) { _, _ in tabBarExpandedOverride = false }
     .onChange(of: model.platform) { _, _ in tabBarExpandedOverride = false }
     .onChange(of: model.feedMode) { _, _ in tabBarExpandedOverride = false }
@@ -511,7 +510,7 @@ struct ShellRootView: View {
       case .search:
         UnifiedSearchView(model: model)
       case .mine where !model.platformOverride:
-MyPageView()
+        MyPageView(topBarCollapsed: model.tab != .mine)
       case .home, .mine:
         ZStack {
           ForEach(ShellPlatform.allCases, id: \.self) { platform in
@@ -573,7 +572,7 @@ MyPageView()
         // 搜索统一走 UnifiedSearchView，此分支不可达（2026-12-23 删聚合搜索）。
         Color.clear
       case .mine:
-MyPageView()
+        MyPageView(topBarCollapsed: model.tab != .mine)
       }
     case .zhihu:
       ZhihuUnifiedTabView(
@@ -633,9 +632,7 @@ MyPageView()
     } trailing: {
       plusMenu
     }
-    .opacity(model.chromeHidden ? 0 : 1)
-    .offset(y: model.chromeHidden ? -56 : 0)
-    .allowsHitTesting(!model.chromeHidden)
+    .shellTopBarCollapse(collapsed: model.chromeHidden)
   }
 
   /// 顶栏胶囊双态（包 B）：聚合推荐/聚合关注等，默认推荐；

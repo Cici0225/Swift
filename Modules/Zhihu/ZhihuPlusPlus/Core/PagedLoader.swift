@@ -11,6 +11,8 @@ final class PagedLoader<Item: Identifiable & Hashable> {
     private(set) var isEnd = false
     private(set) var hasLoaded = false
     var error: ZhihuError?
+    /// 最近一次加载是否因任务取消中止（不算失败，不显横幅）。
+    private(set) var wasCancelled = false
 
     @ObservationIgnored var initialURL: @MainActor () -> String
     @ObservationIgnored private let include: String?
@@ -111,6 +113,7 @@ final class PagedLoader<Item: Identifiable & Hashable> {
         let currentGeneration = generation
         isLoading = true
         error = nil
+        wasCancelled = false
         await willLoad(items)
         let url = reset ? initialURL() : (nextURL ?? initialURL())
         do {
@@ -124,6 +127,14 @@ final class PagedLoader<Item: Identifiable & Hashable> {
             )
             guard currentGeneration == generation else { return }
             apply(json, reset: reset)
+        } catch is CancellationError {
+            guard currentGeneration == generation else { return }
+            wasCancelled = true
+            error = nil
+        } catch let urlError as URLError where urlError.code == .cancelled {
+            guard currentGeneration == generation else { return }
+            wasCancelled = true
+            error = nil
         } catch let zhihuError as ZhihuError {
             guard currentGeneration == generation else { return }
             error = zhihuError
@@ -133,6 +144,6 @@ final class PagedLoader<Item: Identifiable & Hashable> {
             self.error = ZhihuError(message: error.localizedDescription)
             hasLoaded = true
         }
-        isLoading = false
+        if currentGeneration == generation { isLoading = false }
     }
 }

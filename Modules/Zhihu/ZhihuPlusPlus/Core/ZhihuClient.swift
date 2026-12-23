@@ -186,7 +186,15 @@ final class ZhihuClient: @unchecked Sendable {
             request.setValue(value, forHTTPHeaderField: key)
         }
 
-        let (data, response) = try await session.data(for: request)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch let error as URLError where error.code == .cancelled {
+            // 任务取消（切页/刷新顶掉旧请求）不是加载失败，
+            // 统一抛 CancellationError，上层静默不显横幅。
+            throw CancellationError()
+        }
         guard let http = response as? HTTPURLResponse else {
             throw ZhihuError(message: "无效的响应")
         }

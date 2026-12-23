@@ -65,13 +65,14 @@ extension ZhihuEntry {
         } else {
             await loader.loadMore()
         }
+        if loader.wasCancelled { throw CancellationError() }
         if let error = loader.error {
             // 聚合首拉常与启动期其它请求撞车触发风控/限流（真机出现过
             // 已登录仍加载失败）：补一次游客 Cookie 后延迟重试一轮；
             // 仍失败则记录验证地址，壳层横幅可直达安全验证。
             recordVerificationURL(error.verificationURL)
             if error.verificationURL == nil {
-                try? await Task.sleep(for: .seconds(1.5))
+                try await Task.sleep(for: .seconds(1.5))
                 await ZhihuClient.shared.ensureGuestCookies()
                 if isRefresh {
                     await loader.refresh()
@@ -79,6 +80,7 @@ extension ZhihuEntry {
                     await loader.loadMore()
                 }
             }
+            if loader.wasCancelled { throw CancellationError() }
             if let retryError = loader.error {
                 recordVerificationURL(retryError.verificationURL)
                 throw retryError
@@ -87,7 +89,10 @@ extension ZhihuEntry {
         recordVerificationURL(nil)
 
         let newItems = isRefresh ? loader.items : Array(loader.items.dropFirst(loadedBefore))
-        let visibleItems = newItems.filter { $0.filterReason == nil }
+        // 聚合里的知乎同为推荐算法流，同样做新鲜度整理，
+        // 免得几个月前的回答混进聚合时间线。
+        let visibleItems = freshRecommendationItems(
+            newItems.filter { $0.filterReason == nil })
         for item in visibleItems {
             aggregateItemsByID[item.id] = item
         }
@@ -131,7 +136,7 @@ extension ZhihuEntry {
             text: target.excerpt,
             sourceLabel: "知乎",
             avatarURL: target.author?.avatarURL,
-            date: target.createdTime > 0 ? Date(timeIntervalSince1970: TimeInterval(target.createdTime)) : nil,
+            date: target.effectiveTime > 0 ? Date(timeIntervalSince1970: TimeInterval(target.effectiveTime)) : nil,
             imageURLs: target.thumbnail.map { [$0] } ?? [],
             kindLabel: target.kind.label,
             authorHeadline: target.author?.headline.isEmpty == false

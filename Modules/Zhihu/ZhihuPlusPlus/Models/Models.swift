@@ -97,7 +97,10 @@ struct FeedTarget: Hashable, Identifiable {
     var thumbnail: URL?
     var isPaid: Bool
     var createdTime: Int
+    var updatedTime: Int
     var url: String
+    /// 新鲜度时间：取创建/更新较新者（老回答被编辑/顶起也算新动态）。
+    var effectiveTime: Int { max(createdTime, updatedTime) }
 
     init?(json: JSONValue) {
         guard let type = json["type"].string else { return nil }
@@ -112,6 +115,7 @@ struct FeedTarget: Hashable, Identifiable {
         followerCount = json["follower_count"].intValue
         thumbnail = (json["thumbnail"].nonEmptyString ?? json["thumbnails"][0].nonEmptyString).flatMap(URL.init(string:))
         createdTime = json["created_time"].int ?? json["created"].intValue
+        updatedTime = json["updated_time"].int ?? json["updated"].intValue
         url = json["url"].stringValue
 
         let excerptSource = json["excerpt"].nonEmptyString
@@ -161,6 +165,7 @@ struct FeedTarget: Hashable, Identifiable {
         followerCount = 0
         isPaid = false
         createdTime = 0
+        updatedTime = 0
         url = ""
     }
 

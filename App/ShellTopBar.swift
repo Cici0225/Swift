@@ -16,6 +16,41 @@ enum ShellTopBarMetrics {
   /// 蒙版向下渐隐的额外高度。
   static let fadeHeight: CGFloat = 28
   static let titleFont = Font.system(size: 20, weight: .bold)
+  /// 顶栏收缩（收起）上移距离：四页同一数值。
+  static let collapseOffset: CGFloat = -56
+  /// 顶栏收缩/展开动画：四页同一曲线同一时长（首页原 snappy
+  /// 0.25，2026-12-23 统一到关注/我的/搜索，不再只有首页有）。
+  static let collapseAnimation = Animation.snappy(duration: 0.25)
+}
+
+/// 顶栏收缩动画一份逻辑（2026-12-23）：收起 = 上移
+/// collapseOffset + 淡出 + 不可点，展开反之，曲线统一
+/// collapseAnimation。触发口径四页一致：本页签未选中或停在
+/// 详情时 collapsed=true。appeared 保证切页签进来时从收起态
+/// 动画展开（TabView 隐藏页的 collapsed 翻转可能不带动画，
+/// 靠 onAppear 复位补上）；离开时复位，下次进来再播。
+struct ShellTopBarCollapseModifier: ViewModifier {
+  let collapsed: Bool
+  @State private var appeared = false
+
+  private var hidden: Bool { collapsed || !appeared }
+
+  func body(content: Content) -> some View {
+    content
+      .opacity(hidden ? 0 : 1)
+      .offset(y: hidden ? ShellTopBarMetrics.collapseOffset : 0)
+      .allowsHitTesting(!hidden)
+      .animation(ShellTopBarMetrics.collapseAnimation, value: hidden)
+      .onAppear { appeared = true }
+      .onDisappear { appeared = false }
+  }
+}
+
+extension View {
+  /// 四页顶栏共用收缩动画，见 ShellTopBarCollapseModifier。
+  func shellTopBarCollapse(collapsed: Bool) -> some View {
+    modifier(ShellTopBarCollapseModifier(collapsed: collapsed))
+  }
 }
 
 /// 三段式顶栏。center/trailing 由各页提供；背景为渐变蒙版，

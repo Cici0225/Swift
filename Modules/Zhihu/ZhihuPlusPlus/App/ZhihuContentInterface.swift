@@ -28,7 +28,7 @@ extension ZhihuEntry {
         }
         let loader = surfaceLoaders[surface.rawValue] ?? makeSurfaceLoader(surface)
         surfaceLoaders[surface.rawValue] = loader
-        return try await page(from: loader, cursor: cursor)
+        return try await page(from: loader, cursor: cursor, surface: surface)
     }
 
     private static func makeSurfaceLoader(_ surface: ZhihuFeedSurface) -> PagedLoader<FeedItem> {
@@ -86,8 +86,24 @@ extension ZhihuEntry {
         }
     }
 
+    /// 推荐新鲜度整理：topstory/recommend 是算法流，老回答
+    /// （几十天/几个月前）占大头、时间线刷不到新内容。
+    /// 按有效时间倒序重排，并过滤 14 天前的内容；整页都旧时
+    /// 保留最新 3 条不空屏，继续下拉分页找新内容。
+    static func freshRecommendationItems(_ items: [FeedItem]) -> [FeedItem] {
+        let sorted = items.sorted {
+            $0.target.effectiveTime > $1.target.effectiveTime
+        }
+        let cutoff = Int(Date().timeIntervalSince1970) - 14 * 24 * 3600
+        let fresh = sorted.filter {
+            $0.target.effectiveTime == 0 || $0.target.effectiveTime >= cutoff
+        }
+        return fresh.isEmpty ? Array(sorted.prefix(3)) : fresh
+    }
+
     private static func page(
-        from loader: PagedLoader<FeedItem>, cursor: String?
+        from loader: PagedLoader<FeedItem>, cursor: String?,
+        surface: ZhihuFeedSurface
     ) async throws -> ZhihuAggregatePage {
         let loadedBefore = loader.items.count
         let isRefresh = cursor == nil || !loader.hasLoaded
@@ -96,15 +112,17 @@ extension ZhihuEntry {
         } else {
             await loader.loadMore()
         }
+        if loader.wasCancelled { throw CancellationError() }
         if let error = loader.error {
             recordVerificationURL(error.verificationURL)
             // 40352 风控走 verificationURL 分流（壳层去验证横幅）；
             // 401 未登录/失效补游客 Cookie 无用，直接抛错占位。
             if error.verificationURL == nil, error.statusCode != 401 {
-                try? await Task.sleep(for: .seconds(1.5))
+                try await Task.sleep(for: .seconds(1.5))
                 await ZhihuClient.shared.ensureGuestCookies()
                 if isRefresh { await loader.refresh() } else { await loader.loadMore() }
             }
+            if loader.wasCancelled { throw CancellationError() }
             if let retryError = loader.error {
                 recordVerificationURL(retryError.verificationURL)
                 throw retryError
@@ -112,7 +130,12 @@ extension ZhihuEntry {
         }
         recordVerificationURL(nil)
         let newItems = isRefresh ? loader.items : Array(loader.items.dropFirst(loadedBefore))
-        let visibleItems = newItems.filter { $0.filterReason == nil }
+        var visibleItems = newItems.filter { $0.filterReason == nil }
+        // 推荐/发现是算法流，做新鲜度整理；关注流是时间线、
+        // 热榜是榜单顺序，都保持接口顺序不重排不过滤。
+        if surface == .home || surface == .discover {
+            visibleItems = freshRecommendationItems(visibleItems)
+        }
         for item in visibleItems {
             aggregateItemsByID[item.id] = item
         }
