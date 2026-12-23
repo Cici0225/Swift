@@ -578,14 +578,14 @@ struct MyPageView: View {
 final class SettingsStore {
   var weibo = WeiboEntry.settingsSnapshot()
   var zhihu = ZhihuEntry.settingsSnapshot()
-  var store.refreshTieba()
+  var tieba = TiebaEntry.settingsSnapshot()
 
   func refresh() {
     refreshWeibo(); refreshZhihu(); refreshTieba()
   }
   func refreshWeibo() { weibo = WeiboEntry.settingsSnapshot() }
   func refreshZhihu() { zhihu = ZhihuEntry.settingsSnapshot() }
-  func refreshTieba() { store.refreshTieba() }
+  func refreshTieba() { tieba = TiebaEntry.settingsSnapshot() }
 
   func weiboBinding<Value>(
     _ key: WritableKeyPath<WeiboSettingsSnapshot, Value>,
