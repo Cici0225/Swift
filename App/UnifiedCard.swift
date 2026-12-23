@@ -1,6 +1,6 @@
-// 统一卡片：只认 UnifiedPost，贴吧 UI 风格（间距/圆角/字号层级/
-// 图片网格/玻璃材质）。聚合页先落地；后续各平台列表拆 UI 时复用
-// 同一组件，进哪个流无差别。
+// 统一行：只认 UnifiedPost，全平台同一行样式（2026-12-23 用户
+// 参考图定：去灰底卡片，白底行 + 一条分隔线分割）。聚合/各平台
+// 列表/搜索/话题/作者页共用同一组件，进哪个流无差别。
 import SwiftUI
 
 extension UnifiedPlatform {
@@ -62,10 +62,13 @@ struct UnifiedPostCard: View {
       }
       countsRow
     }
-    .padding(14)
+    .padding(.vertical, 12)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
-    .clipped()
+    // 分隔线贴满屏宽：各列表容器水平 padding 均为 16，
+    // 负 padding 抵消后线到边（参考图形态）。
+    .overlay(alignment: .bottom) {
+      Divider().padding(.horizontal, -16)
+    }
     .contentShape(Rectangle())
     .onTapGesture {
       guard let onOpen else { return }

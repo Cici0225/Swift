@@ -31,11 +31,11 @@ func openUnifiedSearch(_ query: String) {
 /// 一体化：返回+头像+昵称连体，中间留距，用户参考图形态）。
 ///
 /// 导航栏保持可见但背景隐藏、标题为空（藏栏会杀系统 pop 且
-/// chrome 无处安放，run #43 反馈 2）；系统 back button 是独立
-/// 圆钮并入不了一体胶囊，故隐藏，返回走胶囊内 chevron +
-/// 左边缘右滑自定义手势（EdgeSwipeBackModifier，@GestureState
-/// 自动复位防残留）。showsCustomBack 的全屏 cover 根详情外层
-/// 已有同款手势，此处禁用防双打。右胶囊：title 为首个话题/
+/// chrome 无处安放，run #43 反馈 2）。转场统一系统 pop
+/// （2026-12-23）：不藏系统 back button、不叠自定义边缘手势，
+/// 左胶囊只装头像+昵称（系统返回钮在其左侧独立玻璃圆钮，
+/// 一体胶囊形态让位于系统转场稳定性，用户定调稳定优先）。
+/// 右胶囊：title 为首个话题/
 /// 进吧/问题，topics 多于一个时点按开首个、长按菜单展开全部；
 /// 不要分享（用户定）。
 struct UnifiedDetailTopBarModifier: ViewModifier {
@@ -43,11 +43,6 @@ struct UnifiedDetailTopBarModifier: ViewModifier {
   let platformLabel: String
   let rightTitle: String?
   var rightTopics: [String] = []
-  /// 全屏 cover 根详情（外层已有边缘手势兜底）时为 true，
-  /// 本 modifier 不再叠边缘手势防双打；其余详情由本 modifier
-  /// 补左边缘右滑返回（一体胶囊需隐藏系统 back button，
-  /// 系统 interactive pop 随之失效，见下）。
-  var showsCustomBack = false
   let onBack: () -> Void
   let onAuthor: () -> Void
   let onRight: (String) -> Void
@@ -58,13 +53,8 @@ struct UnifiedDetailTopBarModifier: ViewModifier {
       .navigationBarTitleDisplayMode(.inline)
       .toolbar(.visible, for: .navigationBar)
       .toolbarBackground(.hidden, for: .navigationBar)
-      // 一体胶囊（阶段0，用户参考图形态）：返回+头像+昵称连在
-      // 同一个玻璃胶囊里，中间留距。系统 back button 是独立
-      // 圆钮无法并入胶囊，故隐藏之，返回走胶囊内 chevron +
-      // 左边缘右滑手势（showsCustomBack 的 cover 根详情由外层
-      // 手势独占，此处不叠）。
-      .navigationBarBackButtonHidden(true)
-      .edgeSwipeBack(enabled: !showsCustomBack) { onBack() }
+      // 不藏系统 back button：interactive pop + 内容区 pop
+      // 手势全走系统（2026-12-23 转场统一）。
       .toolbar {
         ToolbarItem(placement: .topBarLeading) {
           leftCapsule
@@ -79,48 +69,35 @@ struct UnifiedDetailTopBarModifier: ViewModifier {
       }
   }
 
-  /// 左一体胶囊：chevron 返回与头像/昵称同胶囊、中间留距，
-  /// 两区各自可点（返回 / 进作者主页）。
+  /// 左胶囊：头像+昵称（点进作者主页）；返回走系统 back button。
   private var leftCapsule: some View {
-    HStack(spacing: 14) {
-      Button { onBack() } label: {
-        Image(systemName: "chevron.left")
-          .font(.body.weight(.semibold))
-          .foregroundStyle(.primary)
-          .frame(width: 28, height: 40)
-          .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      .accessibilityLabel("返回")
-
-      Button { onAuthor() } label: {
-        HStack(spacing: 8) {
-          CachedRemoteImage(url: author.avatarURL) { image in
-            image.resizable().scaledToFill()
-          } placeholder: {
-            Image(systemName: "person.crop.circle.fill").foregroundStyle(.secondary)
-          }
-          .frame(width: 28, height: 28)
-          .clipShape(Circle())
-          VStack(alignment: .leading, spacing: 0) {
-            Text(author.name.isEmpty ? platformLabel : author.name)
-              .font(.subheadline.weight(.semibold))
-              .lineLimit(1)
-            if let handle = author.handle, !handle.isEmpty {
-              Text(handle).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-            }
+    Button { onAuthor() } label: {
+      HStack(spacing: 8) {
+        CachedRemoteImage(url: author.avatarURL) { image in
+          image.resizable().scaledToFill()
+        } placeholder: {
+          Image(systemName: "person.crop.circle.fill").foregroundStyle(.secondary)
+        }
+        .frame(width: 28, height: 28)
+        .clipShape(Circle())
+        VStack(alignment: .leading, spacing: 0) {
+          Text(author.name.isEmpty ? platformLabel : author.name)
+            .font(.subheadline.weight(.semibold))
+            .lineLimit(1)
+          if let handle = author.handle, !handle.isEmpty {
+            Text(handle).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
           }
         }
-        .contentShape(Rectangle())
       }
-      .buttonStyle(.plain)
-      .accessibilityLabel("\(author.name)主页")
+      .contentShape(Rectangle())
     }
+    .buttonStyle(.plain)
+    .accessibilityLabel("\(author.name)主页")
     .foregroundStyle(.primary)
-    .padding(.leading, 10)
+    .padding(.leading, 6)
     .padding(.trailing, 14)
     .frame(height: 40)
-    .frame(maxWidth: 230, alignment: .leading)
+    .frame(maxWidth: 210, alignment: .leading)
     .glassEffect(.regular.interactive(), in: .capsule)
   }
 
@@ -156,13 +133,13 @@ struct UnifiedDetailTopBarModifier: ViewModifier {
 extension View {
   func unifiedDetailTopBar(
     author: UnifiedAuthor, platformLabel: String, rightTitle: String?,
-    rightTopics: [String] = [], showsCustomBack: Bool = false,
+    rightTopics: [String] = [],
     onBack: @escaping () -> Void, onAuthor: @escaping () -> Void,
     onRight: @escaping (String) -> Void
   ) -> some View {
     modifier(UnifiedDetailTopBarModifier(
       author: author, platformLabel: platformLabel, rightTitle: rightTitle,
-      rightTopics: rightTopics, showsCustomBack: showsCustomBack,
+      rightTopics: rightTopics,
       onBack: onBack, onAuthor: onAuthor, onRight: onRight))
   }
 }

@@ -30,6 +30,11 @@ struct ThreadDetailView: View {
     /// 作者/吧名，加载完成前胶囊占位，加载后以接口数据为准。
     private let unifiedChrome: Bool
     private let onClose: (() -> Void)?
+    /// 转场统一系统 pop（2026-12-23）：push 形态（模块内 push、
+    /// 壳层栈 embedded push）不藏系统 back button、胶囊不带
+    /// chevron；仅模态根详情（自带栈根、无栈可 pop）为 false，
+    /// 胶囊 chevron 走 onClose 关闭。
+    private let usesSystemBack: Bool
     private let initialAuthorName: String?
     private let initialAuthorAvatarURL: URL?
     private let initialForumName: String?
@@ -121,6 +126,7 @@ struct ThreadDetailView: View {
         openForumInParent: ((Forum) -> Void)? = nil,
         unifiedChrome: Bool = true,
         onClose: (() -> Void)? = nil,
+        usesSystemBack: Bool = true,
         initialAuthorName: String? = nil,
         initialAuthorAvatarURL: URL? = nil,
         initialForumName: String? = nil
@@ -139,6 +145,7 @@ struct ThreadDetailView: View {
         self.openForumInParent = openForumInParent
         self.unifiedChrome = unifiedChrome
         self.onClose = onClose
+        self.usesSystemBack = usesSystemBack
         self.initialAuthorName = initialAuthorName
         self.initialAuthorAvatarURL = initialAuthorAvatarURL
         self.initialForumName = initialForumName
@@ -205,15 +212,14 @@ struct ThreadDetailView: View {
             // 见 unifiedToolbar）。非统一形态保持原导航栏。
             .navigationTitle(unifiedChrome ? "" : threadNavigationTitle)
             .navigationBarTitleDisplayMode(.inline)
-            // 阶段0一体胶囊：返回并入左胶囊，隐藏系统 back
-            // button；边缘返回由 tiebaEdgeSwipeBack 补（宿主
-            // onClose 形态外层壳层已有手势，此处只在内栈 push
-            // 形态启用，防双打）。
-            .navigationBarBackButtonHidden(unifiedChrome)
+            // 转场统一系统 pop（2026-12-23）：push 形态不藏系统
+            // back button、不叠自定义手势；模态根详情藏钮，
+            // 边缘手势+胶囊 chevron 走 onClose。
+            .navigationBarBackButtonHidden(unifiedChrome && !usesSystemBack)
             .tiebaEdgeSwipeBack(
-                enabled: unifiedChrome && onClose == nil
+                enabled: unifiedChrome && !usesSystemBack
                     && selectedSubpostPost == nil
-            ) { dismiss() }
+            ) { if let onClose { onClose() } else { dismiss() } }
             .toolbar(unifiedChrome ? .visible : .automatic, for: .navigationBar)
             .toolbarBackground(
                 unifiedChrome ? .hidden : .automatic, for: .navigationBar)
@@ -834,11 +840,11 @@ struct ThreadDetailView: View {
         .sharedBackgroundVisibility(.hidden)
     }
 
-    /// 左一体胶囊（阶段0，与壳层 UnifiedDetailTopBar 同形态）：
-    /// chevron 返回+头像+昵称连体、中间留距，两区各自可点。
-    /// 返回动作：宿主 onClose 优先，否则内栈 dismiss/pop。
+    /// 左胶囊（与壳层 UnifiedDetailTopBar 同形态）：头像+昵称；
+    /// 模态根详情额外带 chevron 关闭（push 形态返回走系统钮）。
     private var unifiedLeftCapsule: some View {
         HStack(spacing: 14) {
+            if !usesSystemBack {
             Button {
                 if let onClose {
                     onClose()
@@ -854,6 +860,7 @@ struct ThreadDetailView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("返回")
+            }
 
             Button {
                 if let author = unifiedAuthor {
@@ -896,7 +903,7 @@ struct ThreadDetailView: View {
             )
         }
         .foregroundStyle(.primary)
-        .padding(.leading, 10)
+        .padding(.leading, usesSystemBack ? 6 : 10)
         .padding(.trailing, 14)
         .frame(height: 40)
         .frame(maxWidth: 210, alignment: .leading)

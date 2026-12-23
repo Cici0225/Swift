@@ -17,17 +17,14 @@ enum ShellTopBarMetrics {
 
 /// 三段式顶栏。center/trailing 由各页提供；背景为渐变蒙版，
 /// 向上延伸进状态栏区、向下渐隐，滚动内容从其下穿过渐糊。
-struct ShellTopBar<Center: View, Trailing: View>: View {
-  let title: String
+struct ShellTopBar<Leading: View, Center: View, Trailing: View>: View {
+  @ViewBuilder let leading: () -> Leading
   @ViewBuilder let center: () -> Center
   @ViewBuilder let trailing: () -> Trailing
 
   var body: some View {
     HStack(spacing: 12) {
-      Text(title)
-        .font(ShellTopBarMetrics.titleFont)
-        .foregroundStyle(.primary)
-        .lineLimit(1)
+      leading()
         .fixedSize()
       center()
         .frame(maxWidth: .infinity)
@@ -70,7 +67,24 @@ struct ShellTopBar<Center: View, Trailing: View>: View {
   }
 }
 
-extension ShellTopBar where Center == EmptyView {
+extension ShellTopBar where Leading == Text {
+  init(
+    title: String,
+    @ViewBuilder center: @escaping () -> Center,
+    @ViewBuilder trailing: @escaping () -> Trailing
+  ) {
+    self.init(
+      leading: {
+        Text(title)
+          .font(ShellTopBarMetrics.titleFont)
+          .foregroundStyle(.primary)
+          .lineLimit(1)
+      },
+      center: center, trailing: trailing)
+  }
+}
+
+extension ShellTopBar where Leading == Text, Center == EmptyView {
   init(title: String, @ViewBuilder trailing: @escaping () -> Trailing) {
     self.init(title: title, center: { EmptyView() }, trailing: trailing)
   }

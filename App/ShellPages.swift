@@ -3,9 +3,8 @@
 // import TiebaNative -> TiebaModule、TiebaShellBridge -> TiebaEntry、
 // accountSummary() 改为 async；一键签到经 onSignAll 回调走
 // TiebaEntry.startSignAll()（无 presenter 参数）。
-// 注：TiebaSearchView 保留备用——当前底栏「搜索」在贴吧平台直接切
-// TiebaShellController.selected = .search（贴吧模块自带搜索页），
-// 聚合搜索点贴吧热词走 TiebaEntry.openSearch(keyword:)。
+// 注：搜索统一走 UnifiedSearchView（2026-12-23 删聚合/贴吧/微博/知乎
+// 四份不可达的单平台搜索，只剩统一搜索一份）。
 import SwiftUI
 import TiebaModule
 import UniformTypeIdentifiers
@@ -51,233 +50,41 @@ enum ShellPlatform: String, CaseIterable {
 
 // MARK: - 聚合混排流
 
-@MainActor
-@Observable
-final class AggregateFeedModel {
-  /// 双态各自一个实例保活（包 B/C）：推荐 = 贴吧 personalized +
-  /// 知乎 recommend + 微博 hottimeline 热门/发现（降级）；
-  /// 关注 = 微博 friendstimeline + 知乎 moments + 贴吧关注的吧
-  /// 逐吧聚合（降级）。聚合不含 X。
-  let mode: FeedMode
-  private(set) var items: [UnifiedPost] = []
-  private(set) var errors: [UnifiedPlatform: String] = [:]
-  private(set) var isLoading = false
-  private(set) var hasLoaded = false
-
-  private var cursors: [UnifiedPlatform: String?] = [:]
-  private var hasMore: [UnifiedPlatform: Bool] = [:]
-  /// 正在展示启动缓存、尚未网络刷新：滑到底先 refresh 而非拿空 cursor 续拉。
-  private var isShowingCache = false
-  private var seq = 0
-  private let adapters: [any UnifiedPlatformAdapter]
-
-  init(mode: FeedMode) {
-    self.mode = mode
-    adapters = UnifiedAdapters.aggregate(mode: mode)
-  }
-
-  /// 双态各自的启动缓存键，沿用缓存首屏语义。
-  private var cacheName: String { "aggregate.\(mode.rawValue)" }
-
-  // 阶段0：降级来源说明横幅已删（说明文案不占屏），
-  // 数据源语义见 UnifiedAdapters 注释。
-
-  var canLoadMore: Bool { adapters.contains { hasMore[$0.platform] == true } }
-
-  func loadIfNeeded() async {
-    guard !hasLoaded else { return }
-    // 缓存优先（默认）：先展示上次混排顶部，不自动刷新；
-    // 双击首页 tab（通知）/下拉/滑到底才刷。hasMore 先全置 true，
-    // 免得缓存态误显「没有更多了」，loadMore 会拦截转 refresh。
-    // 推荐态兼容旧键 aggregate.home（双态前的混排即推荐构成）。
-    let cached = FeedCache.cachedIfCacheFirst(cacheName)
-      ?? (mode == .recommend ? FeedCache.cachedIfCacheFirst("aggregate.home") : nil)
-    if let cached {
-      items = cached.unifiedFiltered
-      hasMore = Dictionary(uniqueKeysWithValues: adapters.map { ($0.platform, true) })
-      hasLoaded = true
-      isShowingCache = true
-      return
-    }
-    await refresh()
-  }
-
-  func refresh() async {
-    guard !isLoading else { return }
-    isLoading = true
-    defer { isLoading = false; hasLoaded = true }
-    var collected: [UnifiedPost] = []
-    var newErrors: [UnifiedPlatform: String] = [:]
-    await withTaskGroup(
-      of: (UnifiedPlatform, Result<UnifiedPage, Error>).self
-    ) { group in
-      for adapter in adapters {
-        group.addTask {
-          do { return (adapter.platform, .success(try await adapter.page(cursor: nil))) }
-          catch { return (adapter.platform, .failure(error)) }
-        }
-      }
-      for await (platform, result) in group {
-        switch result {
-        case .success(let page):
-          collected += page.items
-          cursors[platform] = page.nextCursor
-          hasMore[platform] = page.hasMore
-        case .failure(let error):
-          newErrors[platform] = error.localizedDescription
-          hasMore[platform] = false
-        }
-      }
-    }
-    errors = newErrors
-    // 全平台失败且已有内容（缓存或上次结果）时保留展示，不被空结果清屏。
-    if !(collected.isEmpty && !newErrors.isEmpty && !items.isEmpty) {
-      items = merged(collected).unifiedFiltered
-    }
-    // 至少一家成功才算刷新成功：退出缓存态并写缓存（部分失败时缓存
-    // 与当前展示一致地缺该平台）；全失败则保留旧缓存展示、不覆盖。
-    if !collected.isEmpty {
-      isShowingCache = false
-      FeedCache.save(cacheName, items)
-    }
-  }
-
-  func loadMore() async {
-    guard !isLoading, canLoadMore else { return }
-    // 缓存态没有有效 cursor，滑到底转为刷新拿最新首屏（之后可正常分页）。
-    if isShowingCache { await refresh(); return }
-    isLoading = true
-    defer { isLoading = false }
-    var collected = items
-    await withTaskGroup(
-      of: (UnifiedPlatform, Result<UnifiedPage, Error>).self
-    ) { group in
-      for adapter in adapters where hasMore[adapter.platform] == true {
-        let cursor = cursors[adapter.platform] ?? nil
-        group.addTask {
-          do { return (adapter.platform, .success(try await adapter.page(cursor: cursor))) }
-          catch { return (adapter.platform, .failure(error)) }
-        }
-      }
-      for await (platform, result) in group {
-        switch result {
-        case .success(let page):
-          collected += page.items
-          cursors[platform] = page.nextCursor
-          hasMore[platform] = page.hasMore
-          errors[platform] = nil
-        case .failure(let error):
-          errors[platform] = error.localizedDescription
-          hasMore[platform] = false
-        }
-      }
-    }
-    items = merged(collected).unifiedFiltered
-  }
-
-  func retry(_ platform: UnifiedPlatform) async {
-    errors[platform] = nil
-    hasMore[platform] = true
-    if items.contains(where: { $0.id.platform == platform }) {
-      await loadMore()
-    } else {
-      await refresh()
-    }
-  }
-
-  private func merged(_ all: [UnifiedPost]) -> [UnifiedPost] {
-    var seen = Set<String>()
-    var deduped = all.filter { seen.insert($0.id.key).inserted }
-    for index in deduped.indices where deduped[index].seq == 0 {
-      seq += 1
-      deduped[index].seq = seq
-    }
-    return deduped.sorted {
-      switch ($0.createdAt, $1.createdAt) {
-      case let (a?, b?): return a > b
-      case (_?, nil): return true
-      case (nil, _?): return false
-      case (nil, nil): return $0.seq < $1.seq
-      }
-    }
-  }
-}
-
 struct AggregateFeedView: View {
   let mode: FeedMode
   /// 当前双态是否可见（隐藏保活实例不响应双击刷新通知）。
   var isActive = true
   let onOpen: (UnifiedPost) -> Void
-  @State private var model: AggregateFeedModel
+  @State private var model: UnifiedFeedModel
   @State private var showingZhihuVerification = false
 
   init(mode: FeedMode, isActive: Bool = true, onOpen: @escaping (UnifiedPost) -> Void) {
     self.mode = mode
     self.isActive = isActive
     self.onOpen = onOpen
-    _model = State(initialValue: AggregateFeedModel(mode: mode))
+    let fetcher = AggregateFeedFetcher(mode: mode)
+    _model = State(initialValue: UnifiedFeedModel(
+      cacheName: "aggregate.\(mode.rawValue)",
+      fallbackCacheName: mode == .recommend ? "aggregate.home" : nil,
+      sortsByTime: true,
+      fetch: { cursor in try await fetcher.fetch(cursor: cursor) }))
   }
 
   var body: some View {
     ScrollViewReader { proxy in
-    ScrollView {
-      LazyVStack(spacing: 12) {
-        Color.clear.frame(height: 0).id("aggregate-feed-top")
-        ForEach(Array(model.errors.keys), id: \.self) { source in
-          HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle")
-            Text("\(source.rawValue)加载失败：\(model.errors[source] ?? "")")
-              .font(.footnote)
-              .lineLimit(2)
-            Spacer()
-            if source == .zhihu, ZhihuEntry.pendingVerificationURL != nil {
-              Button("去验证") { showingZhihuVerification = true }
-                .font(.footnote.weight(.semibold))
-            }
-            Button("重试") { Task { await model.retry(source) } }
-              .font(.footnote.weight(.semibold))
-          }
-          .padding(12)
-          .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
-        }
-
-        ForEach(model.items) { item in
-          UnifiedPostCard(post: item, onOpen: { onOpen(item) })
-            .onAppear {
-              if item.id.key == model.items.last?.id.key {
-                Task { await model.loadMore() }
-              }
-            }
-        }
-
-        if model.isLoading {
-          ProgressView().padding(.vertical, 16)
-        } else if model.hasLoaded, model.items.isEmpty {
-          ContentUnavailableView(
-            "暂无聚合内容", systemImage: "square.stack.3d.up",
-            description: Text(mode == .following
-              ? "登录微博、贴吧、知乎后，这里会混排关注流（知乎关注流与贴吧关注的吧需登录）"
-              : "登录微博、贴吧、知乎后，这里会混排三平台信息流"))
-            .padding(.top, 60)
-        } else if model.hasLoaded, !model.canLoadMore, !model.items.isEmpty {
-          Text("没有更多了").font(.footnote).foregroundStyle(.secondary).padding(.vertical, 12)
-        }
+      UnifiedFeedListView(
+        model: model, topID: "aggregate-feed-top", errorTitle: nil,
+        emptyTitle: "暂无聚合内容",
+        emptyDescription: mode == .following
+          ? "登录微博、贴吧、知乎后，这里会混排关注流（知乎关注流与贴吧关注的吧需登录）"
+          : "登录微博、贴吧、知乎后，这里会混排三平台信息流",
+        onOpen: onOpen)
+      // 双击首页 tab：滚顶 + 刷新；双态保活只有当前可见态响应。
+      .onReceive(NotificationCenter.default.publisher(for: .shellHomeReselectRefresh)) { note in
+        guard isActive, note.userInfo?["target"] == nil else { return }
+        withAnimation { proxy.scrollTo("aggregate-feed-top", anchor: .top) }
+        Task { await model.refresh() }
       }
-      .padding(.horizontal, 16)
-      .padding(.top, 64)
-      .padding(.bottom, 96)
-    }
-    .background(Color(.systemBackground))
-    .refreshable { await model.refresh() }
-    .task { await model.loadIfNeeded() }
-    // 双击首页 tab（壳层发通知，聚合页无 scrollToken）：滚顶 + 刷新。
-    // 双态保活两实例都收到通知，只有当前可见态响应。
-    .onReceive(NotificationCenter.default.publisher(for: .shellHomeReselectRefresh)) { note in
-      // 带 target 的是贴吧关注态双击刷新，聚合不响应。
-      guard isActive, note.userInfo?["target"] == nil else { return }
-      withAnimation { proxy.scrollTo("aggregate-feed-top", anchor: .top) }
-      Task { await model.refresh() }
-    }
     }
     .sheet(isPresented: $showingZhihuVerification, onDismiss: {
       Task { await model.retry(.zhihu) }
@@ -338,102 +145,6 @@ struct AggregateFollowingView: View {
       .frame(width: 32, height: 32)
       .background(platform.tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
       .foregroundStyle(platform.tint)
-  }
-}
-
-// MARK: - 搜索（聚合汇总 / 贴吧搜索）
-
-struct AggregateSearchView: View {
-  let onOpenWeiboSearch: (String) -> Void
-  let onOpenTiebaSearch: (String) -> Void
-  let onOpenZhihuSearch: (String) -> Void
-  @State private var weiboHot: [String] = []
-  @State private var tiebaHot: [String] = []
-  @State private var zhihuHot: [String] = []
-
-  var body: some View {
-    List {
-      Section("微博热搜") {
-        if weiboHot.isEmpty { Text("加载中…").foregroundStyle(.secondary) }
-        ForEach(Array(weiboHot.prefix(10).enumerated()), id: \.offset) { index, word in
-          Button { onOpenWeiboSearch(word) } label: { hotRow(index + 1, word) }
-        }
-      }
-      Section("贴吧热门") {
-        if tiebaHot.isEmpty { Text("加载中…").foregroundStyle(.secondary) }
-        ForEach(Array(tiebaHot.prefix(10).enumerated()), id: \.offset) { index, word in
-          Button { onOpenTiebaSearch(word) } label: { hotRow(index + 1, word) }
-        }
-      }
-      Section("知乎热搜") {
-        if zhihuHot.isEmpty { Text("加载中…").foregroundStyle(.secondary) }
-        ForEach(Array(zhihuHot.prefix(10).enumerated()), id: \.offset) { index, word in
-          Button { onOpenZhihuSearch(word) } label: { hotRow(index + 1, word) }
-        }
-      }
-    }
-    .safeAreaInset(edge: .top) { Color.clear.frame(height: 52) }
-    .task {
-      async let weibo = try? WeiboEntry.hotSearchWords()
-      async let tieba = try? TiebaEntry.hotThreadTitles()
-      async let zhihu = try? ZhihuEntry.hotSearchWords()
-      weiboHot = await weibo ?? []
-      tiebaHot = await tieba ?? []
-      zhihuHot = await zhihu ?? []
-    }
-  }
-
-  private func hotRow(_ rank: Int, _ word: String) -> some View {
-    HStack(spacing: 12) {
-      Text("\(rank)").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-        .frame(width: 22, alignment: .trailing)
-      Text(word).foregroundStyle(.primary).lineLimit(1)
-      Spacer()
-    }
-  }
-}
-
-struct TiebaSearchView: View {
-  let onSearch: (String) -> Void
-  @State private var query = ""
-  @State private var hot: [String] = []
-
-  var body: some View {
-    List {
-      Section {
-        HStack(spacing: 8) {
-          Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-          TextField("搜吧、搜帖、搜人", text: $query)
-            .submitLabel(.search)
-            .onSubmit { submit(query) }
-          if !query.isEmpty {
-            Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
-              .foregroundStyle(.secondary)
-          }
-        }
-      }
-      Section("热门") {
-        if hot.isEmpty { Text("加载中…").foregroundStyle(.secondary) }
-        ForEach(Array(hot.enumerated()), id: \.offset) { index, word in
-          Button { submit(word) } label: {
-            HStack(spacing: 12) {
-              Text("\(index + 1)").font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary).frame(width: 22, alignment: .trailing)
-              Text(word).foregroundStyle(.primary).lineLimit(1)
-              Spacer()
-            }
-          }
-        }
-      }
-    }
-    .safeAreaInset(edge: .top) { Color.clear.frame(height: 52) }
-    .task { hot = (try? await TiebaEntry.hotThreadTitles()) ?? [] }
-  }
-
-  private func submit(_ keyword: String) {
-    let trimmed = keyword.trimmingCharacters(in: .whitespaces)
-    guard !trimmed.isEmpty else { return }
-    onSearch(trimmed)
   }
 }
 
@@ -1437,7 +1148,84 @@ struct BlocklistHubView: View {
   }
 }
 
-// MARK: - 统一设置子页：关键词列表（微博 / X 过滤词）
+// MARK: - 统一设置子页：屏蔽编辑器（一套 section 组件装三平台）
+
+/// 屏蔽列表 section（统一化合并）：此前微博关键词/知乎屏蔽词/
+/// 贴吧关键词·用户·吧三份编辑器各写一遍输入行+列表+删除，
+/// 现共用本组件，平台差异只剩数据与写回回调。
+struct BlocklistSectionView<Item: Identifiable>: View {
+  let header: String?
+  let prompt: String
+  let emptyText: String
+  let items: [Item]
+  let label: (Item) -> String
+  var detail: ((Item) -> String?)? = nil
+  var maxCount: Int? = nil
+  var maxLength: Int? = nil
+  /// nil 时无输入行（知乎屏蔽用户只删不加）。
+  var onAdd: ((String) -> Void)? = nil
+  let onDelete: (IndexSet) -> Void
+  var onClear: (() -> Void)? = nil
+  @State private var input = ""
+
+  private var trimmedInput: String {
+    var value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let maxLength { value = String(value.prefix(maxLength)) }
+    return value
+  }
+
+  private var isFull: Bool {
+    if let maxCount { return items.count >= maxCount }
+    return false
+  }
+
+  var body: some View {
+    Section {
+      if onAdd != nil {
+        HStack(spacing: 8) {
+          TextField(prompt, text: $input)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .onSubmit(add)
+          Button("添加", action: add)
+            .disabled(trimmedInput.isEmpty || isFull)
+        }
+      }
+      if items.isEmpty {
+        Text(emptyText).foregroundStyle(.secondary)
+      } else {
+        ForEach(items) { item in
+          HStack {
+            Text(label(item))
+            if let detail = detail?(item) {
+              Spacer()
+              Text(detail).font(.footnote).foregroundStyle(.secondary)
+            }
+          }
+        }
+        .onDelete(perform: onDelete)
+        if let onClear {
+          Button("清空", role: .destructive, action: onClear)
+        }
+      }
+    } header: {
+      if let header { Text(header) }
+    }
+  }
+
+  private func add() {
+    let value = trimmedInput
+    guard !value.isEmpty, !isFull, let onAdd else { return }
+    onAdd(value)
+    input = ""
+  }
+}
+
+/// 字符串列表的 Identifiable 包装（屏蔽词以词本身为身份）。
+struct BlocklistWord: Identifiable {
+  let word: String
+  var id: String { word }
+}
 
 struct KeywordListEditorView: View {
   let title: String
@@ -1447,7 +1235,6 @@ struct KeywordListEditorView: View {
   var maxLength: Int? = nil
   @State private var keywords: [String]
   let onChange: ([String]) -> Void
-  @State private var input = ""
 
   init(
     title: String, prompt: String, emptyText: String,
@@ -1465,128 +1252,66 @@ struct KeywordListEditorView: View {
 
   var body: some View {
     List {
-      Section {
-        HStack(spacing: 8) {
-          TextField(prompt, text: $input)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .onSubmit(add)
-          Button("添加", action: add)
-            .disabled(trimmedInput.isEmpty || isFull)
-        }
-        if keywords.isEmpty {
-          Text(emptyText).foregroundStyle(.secondary)
-        } else {
-          ForEach(keywords, id: \.self) { keyword in
-            Text(keyword)
-          }
-          .onDelete { offsets in
-            keywords.remove(atOffsets: offsets)
-            onChange(keywords)
-          }
-        }
-      }
+      BlocklistSectionView(
+        header: nil, prompt: prompt, emptyText: emptyText,
+        items: keywords.map(BlocklistWord.init),
+        label: { $0.word }, maxCount: maxCount, maxLength: maxLength,
+        onAdd: { value in
+          // 与模块规范化一致地去重（不区分大小写）。
+          guard !keywords.contains(where: {
+            $0.lowercased() == value.lowercased()
+          }) else { return }
+          keywords.append(value)
+          onChange(keywords)
+        },
+        onDelete: { offsets in
+          keywords.remove(atOffsets: offsets)
+          onChange(keywords)
+        })
     }
     .navigationTitle(title)
     .navigationBarTitleDisplayMode(.inline)
     .toolbar { EditButton() }
   }
-
-  private var trimmedInput: String {
-    var value = input.trimmingCharacters(in: .whitespacesAndNewlines)
-    if let maxLength { value = String(value.prefix(maxLength)) }
-    return value
-  }
-
-  private var isFull: Bool {
-    if let maxCount { return keywords.count >= maxCount }
-    return false
-  }
-
-  private func add() {
-    let value = trimmedInput
-    guard !value.isEmpty, !isFull else { return }
-    // 与模块规范化一致地去重（不区分大小写），避免界面与存储不一致。
-    guard !keywords.contains(where: {
-      $0.lowercased() == value.lowercased()
-    }) else {
-      input = ""
-      return
-    }
-    keywords.append(value)
-    input = ""
-    onChange(keywords)
-  }
 }
-
-// MARK: - 统一设置子页：知乎屏蔽
 
 struct ZhihuBlocklistSettingsView: View {
   @Binding var zhihu: ZhihuSettingsSnapshot
-  @State private var input = ""
 
   var body: some View {
     List {
-      Section {
-        HStack(spacing: 8) {
-          TextField("添加屏蔽词", text: $input)
-            .onSubmit(add)
-          Button("添加", action: add)
-            .disabled(input.trimmingCharacters(in: .whitespaces).isEmpty)
-        }
-        if zhihu.blockedKeywords.isEmpty {
-          Text("暂无屏蔽词").foregroundStyle(.secondary)
-        } else {
-          ForEach(zhihu.blockedKeywords, id: \.self) { keyword in
-            Text(keyword)
-          }
-          .onDelete { offsets in
-            var updated = zhihu.blockedKeywords
-            updated.remove(atOffsets: offsets)
-            ZhihuEntry.updateSettings(blockedKeywords: updated)
-            zhihu = ZhihuEntry.settingsSnapshot()
-          }
-        }
-      } header: {
-        Text("屏蔽词")
-      }
-
-      Section {
-        if zhihu.blockedUsers.isEmpty {
-          Text("长按信息流中的内容可以屏蔽作者").foregroundStyle(.secondary)
-        } else {
-          ForEach(zhihu.blockedUsers) { user in
-            Text(user.name)
-          }
-          .onDelete { offsets in
-            let ids = offsets.map { zhihu.blockedUsers[$0].id }
-            ZhihuEntry.updateSettings(removeBlockedUserIDs: ids)
-            zhihu = ZhihuEntry.settingsSnapshot()
-          }
-        }
-      } header: {
-        Text("屏蔽用户")
-      }
+      BlocklistSectionView(
+        header: "屏蔽词", prompt: "添加屏蔽词", emptyText: "暂无屏蔽词",
+        items: zhihu.blockedKeywords.map(BlocklistWord.init),
+        label: { $0.word },
+        onAdd: { value in
+          ZhihuEntry.updateSettings(blockedKeywords: zhihu.blockedKeywords + [value])
+          zhihu = ZhihuEntry.settingsSnapshot()
+        },
+        onDelete: { offsets in
+          var updated = zhihu.blockedKeywords
+          updated.remove(atOffsets: offsets)
+          ZhihuEntry.updateSettings(blockedKeywords: updated)
+          zhihu = ZhihuEntry.settingsSnapshot()
+        })
+      BlocklistSectionView(
+        header: "屏蔽用户", prompt: "", emptyText: "长按信息流中的内容可以屏蔽作者",
+        items: zhihu.blockedUsers,
+        label: { $0.name },
+        onDelete: { offsets in
+          let ids = offsets.map { zhihu.blockedUsers[$0].id }
+          ZhihuEntry.updateSettings(removeBlockedUserIDs: ids)
+          zhihu = ZhihuEntry.settingsSnapshot()
+        })
     }
     .navigationTitle("知乎屏蔽设置")
     .navigationBarTitleDisplayMode(.inline)
     .toolbar { EditButton() }
   }
-
-  private func add() {
-    let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !value.isEmpty else { return }
-    ZhihuEntry.updateSettings(blockedKeywords: zhihu.blockedKeywords + [value])
-    zhihu = ZhihuEntry.settingsSnapshot()
-    input = ""
-  }
 }
-
-// MARK: - 统一设置子页：贴吧屏蔽
 
 struct TiebaBlocklistSettingsView: View {
   @Binding var tieba: TiebaSettingsSnapshot
-  @State private var inputs: [String: String] = [:]
   @State private var clearKind: String?
 
   private let kinds: [(kind: String, header: String, prompt: String, empty: String)] = [
@@ -1598,7 +1323,23 @@ struct TiebaBlocklistSettingsView: View {
   var body: some View {
     List {
       ForEach(kinds, id: \.kind) { section in
-        blockSection(section)
+        let entries = tieba.blocklist.filter { $0.kind == section.kind }
+        BlocklistSectionView(
+          header: section.header, prompt: section.prompt,
+          emptyText: section.empty, items: entries,
+          label: { $0.value },
+          detail: { entry in
+            entry.kind == "user" ? entry.userID.map { "UID \($0)" } : nil
+          },
+          onAdd: { value in
+            TiebaEntry.addBlocklistEntry(kind: section.kind, value: value)
+            tieba = TiebaEntry.settingsSnapshot()
+          },
+          onDelete: { offsets in
+            TiebaEntry.removeBlocklistEntries(ids: offsets.map { entries[$0].id })
+            tieba = TiebaEntry.settingsSnapshot()
+          },
+          onClear: { clearKind = section.kind })
       }
     }
     .navigationTitle("贴吧屏蔽设置")
@@ -1624,61 +1365,8 @@ struct TiebaBlocklistSettingsView: View {
     }
   }
 
-  @ViewBuilder
-  private func blockSection(
-    _ section: (kind: String, header: String, prompt: String, empty: String)
-  ) -> some View {
-    let entries = tieba.blocklist.filter { $0.kind == section.kind }
-    Section {
-      HStack(spacing: 8) {
-        TextField(section.prompt, text: inputBinding(section.kind))
-          .textInputAutocapitalization(.never)
-          .autocorrectionDisabled()
-          .onSubmit { add(section.kind) }
-        Button("添加") { add(section.kind) }
-          .disabled(trimmed(section.kind).isEmpty)
-      }
-      if entries.isEmpty {
-        Text(section.empty).foregroundStyle(.secondary)
-      } else {
-        ForEach(entries) { entry in
-          HStack {
-            Text(entry.value)
-            if entry.kind == "user", let userID = entry.userID {
-              Spacer()
-              Text("UID \(userID)").font(.footnote).foregroundStyle(.secondary)
-            }
-          }
-        }
-        .onDelete { offsets in
-          TiebaEntry.removeBlocklistEntries(ids: offsets.map { entries[$0].id })
-          tieba = TiebaEntry.settingsSnapshot()
-        }
-        Button("清空", role: .destructive) { clearKind = section.kind }
-      }
-    } header: {
-      Text(section.header)
-    }
-  }
-
   private func header(for kind: String?) -> String {
     kinds.first { $0.kind == kind }?.header ?? ""
-  }
-
-  private func inputBinding(_ kind: String) -> Binding<String> {
-    Binding(get: { inputs[kind] ?? "" }, set: { inputs[kind] = $0 })
-  }
-
-  private func trimmed(_ kind: String) -> String {
-    (inputs[kind] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-  }
-
-  private func add(_ kind: String) {
-    let value = trimmed(kind)
-    guard !value.isEmpty else { return }
-    TiebaEntry.addBlocklistEntry(kind: kind, value: value)
-    tieba = TiebaEntry.settingsSnapshot()
-    inputs[kind] = ""
   }
 }
 

@@ -278,7 +278,7 @@ struct UnifiedTopicView: View {
 
   var body: some View {
     ScrollView {
-      LazyVStack(alignment: .leading, spacing: 12) {
+      LazyVStack(alignment: .leading, spacing: 0) {
         header
         ForEach(model.errorPlatforms, id: \.self) { platform in
           errorBanner(platform)

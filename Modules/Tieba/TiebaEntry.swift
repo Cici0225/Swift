@@ -1370,12 +1370,19 @@ private struct TiebaLoginPromptView: View {
     }
 }
 
-/// 呈现型路由的根视图：自带 NavigationStack 与关闭按钮。
+/// 路由根视图。模态呈现时自带 NavigationStack 与关闭按钮；
+/// embedded（壳层导航栈 push）时不套内层栈、不套 VC 宿主，
+/// 直接作为纯 SwiftUI 目的地进外层栈，返回走外层 pop
+/// （2026-12-23 修关注吧点不进/帖子进不去：外层 push 目的地
+/// 里嵌 Representable→HostingController→内层 NavigationStack
+/// 是两 bug 同一根因）。帖内进吧/进用户/搜索的
+/// navigationDestination 都注册在页面自身，挂外层栈同样生效。
 private struct TiebaRouteRootView: View {
     let route: TiebaShellRoute
     @ObservedObject var runtime: TiebaRuntime
     @ObservedObject var readingPreferencesStore: ReadingPreferencesStore
     let onClose: () -> Void
+    var embedded = false
 
     private var isThreadRoute: Bool {
         if case .thread = route { return true }
@@ -1383,17 +1390,23 @@ private struct TiebaRouteRootView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            content
-                .toolbar {
-                    // 帖子详情自带统一 chrome 左胶囊返回（onClose），
-                    // 不再叠系统关闭按钮；设置/进吧保留关闭。
-                    if !isThreadRoute {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button("关闭", action: onClose)
+        Group {
+            if embedded {
+                content
+            } else {
+                NavigationStack {
+                    content
+                        .toolbar {
+                            // 帖子详情自带统一 chrome 左胶囊返回（onClose），
+                            // 不再叠系统关闭按钮；设置/进吧保留关闭。
+                            if !isThreadRoute {
+                                ToolbarItem(placement: .topBarLeading) {
+                                    Button("关闭", action: onClose)
+                                }
+                            }
                         }
-                    }
                 }
+            }
         }
         .tiebaEnvironment(runtime)
         .background(Color(.systemBackground))
@@ -1420,6 +1433,7 @@ private struct TiebaRouteRootView: View {
             ThreadDetailView(
                 account: runtime.account, threadID: id,
                 unifiedChrome: true, onClose: onClose,
+                usesSystemBack: embedded,
                 initialAuthorName: authorName,
                 initialAuthorAvatarURL: authorAvatarURL,
                 initialForumName: forumName)
@@ -1666,47 +1680,68 @@ private final class TiebaRootViewController: UIViewController {
     }
 }
 
-// MARK: - 聚合详情宿主与统一设置接口
+// MARK: - 壳层 push 目的地与统一设置接口
 
 extension TiebaEntry {
-    /// 聚合页打开帖子详情：独立导航栈宿主由壳层呈现，关闭返回聚合
-    /// 原位置；帖内进吧/进用户走同一栈的 navigationDestination。
+    /// 帖子详情纯 SwiftUI 目的地（壳层导航栈直接 push）。
+    /// onClose 由壳层 pop；左胶囊返回与边缘手势见 ThreadDetailView。
     @MainActor
-    public static func makeThreadDetailViewController(
-        id: Int64, onClose: @escaping @MainActor () -> Void,
-        authorName: String? = nil, authorAvatarURL: URL? = nil,
-        forumName: String? = nil
-    ) -> UIViewController {
-        let runtime = TiebaRuntime.shared
-        let root = TiebaRouteRootView(
-            route: .thread(
-                id: id, authorName: authorName,
-                authorAvatarURL: authorAvatarURL, forumName: forumName),
-            runtime: runtime,
-            readingPreferencesStore: runtime.readingPreferencesStore,
-            onClose: onClose)
-        let hosting = UIHostingController(rootView: root)
-        hosting.view.backgroundColor = .systemBackground
-        return hosting
+    public struct ThreadDetailHostView: View {
+        private let id: Int64
+        private let authorName: String?
+        private let authorAvatarURL: URL?
+        private let forumName: String?
+        private let onClose: @MainActor () -> Void
+
+        public init(
+            id: Int64, onClose: @escaping @MainActor () -> Void,
+            authorName: String? = nil, authorAvatarURL: URL? = nil,
+            forumName: String? = nil
+        ) {
+            self.id = id
+            self.authorName = authorName
+            self.authorAvatarURL = authorAvatarURL
+            self.forumName = forumName
+            self.onClose = onClose
+        }
+
+        public var body: some View {
+            let runtime = TiebaRuntime.shared
+            TiebaRouteRootView(
+                route: .thread(
+                    id: id, authorName: authorName,
+                    authorAvatarURL: authorAvatarURL, forumName: forumName),
+                runtime: runtime,
+                readingPreferencesStore: runtime.readingPreferencesStore,
+                onClose: onClose, embedded: true)
+        }
     }
 
-    /// 进吧宿主（阶段0）：供壳层当前可见导航栈 push（关注页
-    /// 关注的吧），不再经页签根 VC 排队呈现——关注页是强制
-    /// 统合页，贴吧页签根 VC 在该页签永不挂载，排队路由
-    /// 无限期 pending 导致点不进。onClose 由壳层 pop。
+    /// 进吧纯 SwiftUI 目的地（壳层导航栈直接 push，关注页
+    /// 关注的吧）。返回走系统 back button + interactive pop。
     @MainActor
-    public static func makeForumViewController(
-        name: String, id: Int64, onClose: @escaping @MainActor () -> Void
-    ) -> UIViewController {
-        let runtime = TiebaRuntime.shared
-        let root = TiebaRouteRootView(
-            route: .forum(name: name, id: id),
-            runtime: runtime,
-            readingPreferencesStore: runtime.readingPreferencesStore,
-            onClose: onClose)
-        let hosting = UIHostingController(rootView: root)
-        hosting.view.backgroundColor = .systemBackground
-        return hosting
+    public struct ForumHostView: View {
+        private let name: String
+        private let id: Int64
+        private let onClose: @MainActor () -> Void
+
+        public init(
+            name: String, id: Int64,
+            onClose: @escaping @MainActor () -> Void
+        ) {
+            self.name = name
+            self.id = id
+            self.onClose = onClose
+        }
+
+        public var body: some View {
+            let runtime = TiebaRuntime.shared
+            TiebaRouteRootView(
+                route: .forum(name: name, id: id),
+                runtime: runtime,
+                readingPreferencesStore: runtime.readingPreferencesStore,
+                onClose: onClose, embedded: true)
+        }
     }
 
     /// 显示模式（system/light/dark），壳层统一主题同步用。

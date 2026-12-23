@@ -16,10 +16,9 @@ import ZhihuModule
 /// 聚合/搜索/关注点开详情统一走导航栈 push，不再全屏 cover 上浮。
 /// 微博/知乎/X 详情不藏导航栏，返回用系统 interactive pop
 /// （藏栏会杀掉系统 pop 手势，见 UnifiedDetailChrome）。
-/// 贴吧详情是模块宿主 VC 自带内层导航栈（进吧/作者/搜索在内层
-/// push），外层壳栈若再显示导航栏会与内层 chrome 双行叠加，
-/// 故贴吧目的地外层藏栏、内层保留关闭钮，左边缘返回用自定义
-/// 手势独占（外层藏栏时系统 pop 已失效，不会双打透叠）。
+/// 贴吧详情/进吧是纯 SwiftUI 目的地直接进外层栈（2026-12-23
+/// 删 VC 宿主+内层导航栈，关注吧点不进/帖子进不去的根因），
+/// 帖内进吧/作者/搜索的 destination 注册在页面自身。
 // 进吧路由（阶段0）：关注页当前导航栈 push 贴吧吧页，
 // per-push identity 防复用旧宿主 VC。
 struct TiebaForumRoute: Hashable, Identifiable {
@@ -43,16 +42,13 @@ struct UnifiedDetailDestination: View {
         UnifiedWeiboDetailView(post: post, onClose: onClose, onOpenRelated: onOpenRelated)
       case .tieba:
         if let id = Int64(post.id.rawID) {
-          CachedHostedViewController(make: {
-            TiebaEntry.makeThreadDetailViewController(
-              id: id, onClose: { onClose() },
-              authorName: post.author.name,
-              authorAvatarURL: post.author.avatarURL,
-              forumName: post.source?.name)
-          })
-          .ignoresSafeArea(.container, edges: .bottom)
-          .toolbar(.hidden, for: .navigationBar)
-          .edgeSwipeBack { onClose() }
+          // 纯 SwiftUI 目的地直接进外层栈（2026-12-23）：不再套
+          // VC 宿主+内层导航栈，导航栏由详情统一 chrome 自管。
+          TiebaEntry.ThreadDetailHostView(
+            id: id, onClose: { onClose() },
+            authorName: post.author.name,
+            authorAvatarURL: post.author.avatarURL,
+            forumName: post.source?.name)
         } else {
           ContentUnavailableView("无法打开详情", systemImage: "exclamationmark.triangle")
         }
@@ -64,26 +60,6 @@ struct UnifiedDetailDestination: View {
     // per-push identity：同一帖子再打开也是全新目的地视图，
     // 不复用旧宿主 VC/closing 残留态（阶段0）。
     .id(post.pushID ?? post.id.key)
-  }
-}
-
-/// path 非空兜底关闭钮（阶段0）：挂在导航栈根页 overlay，
-/// 正常 push 时被目的地覆盖不可见；目的地残留透明/无 chrome
-/// 时露出，点按 pop 一层，防无顶底栏无法返回只能杀 App。
-struct PathFallbackCloseButton: View {
-  let action: () -> Void
-  var body: some View {
-    Button { action() } label: {
-      Image(systemName: "xmark")
-        .font(.body.weight(.semibold))
-        .foregroundStyle(.primary)
-        .frame(width: 40, height: 40)
-        .glassEffect(.regular.interactive(), in: Circle())
-        .contentShape(Circle())
-    }
-    .accessibilityLabel("关闭")
-    .padding(.top, 64)
-    .padding(.trailing, 16)
   }
 }
 
@@ -222,25 +198,14 @@ struct UnifiedFollowingView: View {
           onClose: { if !path.isEmpty { path.removeLast() } })
       }
       .navigationDestination(for: TiebaForumRoute.self) { route in
-        // 进吧走当前可见导航栈 push（阶段0）：旧路由排进关注
-        // 页签永不挂载的贴吧根 VC，无限期 pending 点不进。
-        CachedHostedViewController(make: {
-          TiebaEntry.makeForumViewController(
-            name: route.name, id: route.forumID,
-            onClose: { if !path.isEmpty { path.removeLast() } })
-        })
-        .ignoresSafeArea(.container, edges: .bottom)
-        .toolbar(.hidden, for: .navigationBar)
+        // 进吧纯 SwiftUI 目的地直接 push（2026-12-23）：不再套
+        // VC 宿主+内层导航栈；系统 back button + interactive
+        // pop 返回，底栏隐藏与详情一致。
+        TiebaEntry.ForumHostView(
+          name: route.name, id: route.forumID,
+          onClose: { if !path.isEmpty { path.removeLast() } })
         .toolbar(.hidden, for: .tabBar)
-        .edgeSwipeBack { if !path.isEmpty { path.removeLast() } }
         .id(route.pushID)
-      }
-      .overlay(alignment: .topTrailing) {
-        if !path.isEmpty {
-          PathFallbackCloseButton {
-            if !path.isEmpty { path.removeLast() }
-          }
-        }
       }
     }
     .sheet(isPresented: $showingPrivateMessages) {
@@ -515,7 +480,7 @@ private struct PrivateMessagesSheet: View {
         }
       }
       .navigationDestination(isPresented: $showingTieba) {
-        HostedViewControllerBridge(
+        HostedShellViewController(
           viewController: model.rootViewController(
             for: ShellContentKey(platform: .tieba, tab: .following)))
           .ignoresSafeArea(.container, edges: .bottom)
@@ -539,13 +504,6 @@ private struct PrivateMessagesSheet: View {
       Text("待接入").font(.caption).foregroundStyle(.tertiary)
     }
   }
-}
-
-/// 模块根 VC 嵌入（关注页内 push 贴吧/X 消息页用）。
-struct HostedViewControllerBridge: UIViewControllerRepresentable {
-  let viewController: UIViewController
-  func makeUIViewController(context: Context) -> UIViewController { viewController }
-  func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}
 }
 
 // MARK: - 统一搜索（强制统合）
@@ -664,15 +622,8 @@ struct UnifiedSearchView: View {
           onOpenRelated: { pushPost($0) },
           onClose: { if !path.isEmpty { path.removeLast() } })
       }
-      .overlay(alignment: .topTrailing) {
-        if !path.isEmpty {
-          PathFallbackCloseButton {
-            if !path.isEmpty { path.removeLast() }
-          }
-        }
-      }
       .navigationDestination(isPresented: $showingTiebaSearch) {
-        HostedViewControllerBridge(
+        HostedShellViewController(
           viewController: model.rootViewController(
             for: ShellContentKey(platform: .tieba, tab: .search)))
           .ignoresSafeArea(.container, edges: .bottom)
@@ -915,9 +866,7 @@ struct UnifiedSearchView: View {
         ForEach(discoverPlatforms, id: \.self) { platform in
           if visitedDiscover.contains(platform) {
             discoverFeed(platform)
-              .opacity(discoverPlatform == platform ? 1 : 0)
-              .allowsHitTesting(discoverPlatform == platform)
-              .accessibilityHidden(discoverPlatform != platform)
+              .keepAliveVisible(discoverPlatform == platform)
           }
         }
       }
@@ -1027,7 +976,7 @@ struct UnifiedSearchView: View {
 
   private var resultsList: some View {
     ScrollView {
-      LazyVStack(spacing: 12) {
+      LazyVStack(spacing: 0) {
         if searching { ProgressView().padding(.vertical, 16) }
         ForEach(visibleErrorPlatforms, id: \.self) { platform in
           HStack(spacing: 8) {
@@ -1175,7 +1124,7 @@ private struct DiscoverFeedView: View {
 
   var body: some View {
     ScrollView {
-      LazyVStack(spacing: 12) {
+      LazyVStack(spacing: 0) {
         if let errorText {
           HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle")

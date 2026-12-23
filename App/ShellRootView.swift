@@ -373,56 +373,10 @@ final class ShellModel {
     }
   }
 
-  /// 聚合详情宿主：详情推在壳层呈现的独立导航栈上，三平台同一
-  /// 全屏转场；关闭后回到聚合原位置（聚合页状态不销毁）。
-  func makeAggregateDetailViewController(
-    _ post: UnifiedPost, onClose: @escaping @MainActor () -> Void
-  ) -> UIViewController? {
-    switch post.id.platform {
-    case .weibo:
-      return nil
-    case .tieba:
-      guard let id = Int64(post.id.rawID) else { return nil }
-      return TiebaEntry.makeThreadDetailViewController(id: id, onClose: onClose)
-    case .zhihu:
-      return nil
-    case .x:
-      return nil
-    }
-  }
-
-  func clearAggregateDetail() {
-    WeiboEntry.clearExternalDetail()
-  }
-
   func openAggregateFollowing(_ target: ShellPlatform) {
     platform = target
     tab = .following
     platformOverride = false
-    markCreated()
-    applySelection()
-  }
-
-  func openWeiboSearch(_ word: String) {
-    platform = .weibo
-    tab = .search
-    platformOverride = false
-    weiboController.pendingSearchQuery = word
-    markCreated()
-    applySelection()
-  }
-
-  func openTiebaSearch(_ word: String) {
-    showPlatformRoot(.tieba, tab: .search) { [self] in
-      tiebaController.openSearch(keyword: word)
-    }
-  }
-
-  func openZhihuSearch(word: String? = nil) {
-    platform = .zhihu
-    tab = .search
-    platformOverride = false
-    if let word { zhihuController.pendingSearchQuery = word }
     markCreated()
     applySelection()
   }
@@ -597,9 +551,7 @@ struct ShellRootView: View {
             let key = ShellContentKey(platform: platform, tab: tab)
             if model.createdContents.contains(key) {
               platformContent(platform, tab: tab)
-                .opacity(isVisible(platform, tab: tab) ? 1 : 0)
-                .allowsHitTesting(isVisible(platform, tab: tab))
-                .accessibilityHidden(!isVisible(platform, tab: tab))
+                .keepAliveVisible(isVisible(platform, tab: tab))
                 .zIndex(isVisible(platform, tab: tab) ? 1 : 0)
             }
           }
@@ -614,16 +566,7 @@ struct ShellRootView: View {
         identity: "\(tab.rawValue)-\(model.platform.rawValue)-\(model.platformOverride)-\(model.feedMode.rawValue)",
         expandedOverride: $tabBarExpandedOverride)
     }
-    .background {
-      // 双态横滑探针只挂首页页签；详情/非首页禁用，
-      // 系统 pop 与底栏拖动不受影响（见 FeedModeSwipeProbe）。
-      if tab == .home {
-        FeedModeSwipeProbe(
-          isEnabled: model.tab == .home && !model.platformOverride
-            && !model.homeDetailVisible,
-          onSwipe: { left in model.handleHomeSwipe(left: left) })
-      }
-    }
+    // 双态横滑已改原生 FeedModePager 分页跟手，自定义探针退役。
     // 底栏显隐按页签自身状态声明（见 ShellModel.tabBarHidden）：
     // 非选中页签恒 .visible，绝不让首页的隐藏声明泄漏到其他页签；
     // 各页签详情 destination 自带 .hidden，pop 后靠这里的 .visible 复现。
@@ -647,17 +590,17 @@ struct ShellRootView: View {
         NavigationStack(path: Binding(
           get: { model.aggregatePath }, set: { model.aggregatePath = $0 })
         ) {
-          // 双态保活：推荐/关注各一实例，首次切到才建、之后显隐。
-          ZStack {
-            ForEach(FeedMode.allCases, id: \.self) { mode in
-              if model.visitedAggregateModes.contains(mode) || mode == model.feedMode {
-                AggregateFeedView(mode: mode, isActive: mode == model.feedMode) { post in
-                  model.aggregatePath.appendPush(post)
-                }
-                .opacity(mode == model.feedMode ? 1 : 0)
-                .allowsHitTesting(mode == model.feedMode)
-                .accessibilityHidden(mode != model.feedMode)
+          // 双态原生分页跟手滑动，首次切到才建、之后保活。
+          FeedModePager(
+            feedMode: model.feedMode,
+            onModeChange: { model.switchFeedMode($0) }
+          ) { mode in
+            if model.visitedAggregateModes.contains(mode) || mode == model.feedMode {
+              AggregateFeedView(mode: mode, isActive: mode == model.feedMode) { post in
+                model.aggregatePath.appendPush(post)
               }
+            } else {
+              Color.clear
             }
           }
             .toolbar(.hidden, for: .navigationBar)
@@ -665,15 +608,6 @@ struct ShellRootView: View {
             // pushed 页级声明，pop 回根页时以此恢复底栏，不依赖
             // 外层 Group 的偏好是否被重新求值。
             .toolbar(.visible, for: .tabBar)
-            .overlay(alignment: .topTrailing) {
-              if !model.aggregatePath.isEmpty {
-                PathFallbackCloseButton {
-                  if !model.aggregatePath.isEmpty {
-                    model.aggregatePath.removeLast()
-                  }
-                }
-              }
-            }
             .navigationDestination(for: UnifiedPost.self) { post in
               UnifiedDetailDestination(
                 post: post,
@@ -686,10 +620,8 @@ struct ShellRootView: View {
       case .following:
         AggregateFollowingView { target in model.openAggregateFollowing(target) }
       case .search:
-        AggregateSearchView(
-          onOpenWeiboSearch: { word in model.openWeiboSearch(word) },
-          onOpenTiebaSearch: { word in model.openTiebaSearch(word) },
-          onOpenZhihuSearch: { word in model.openZhihuSearch(word: word) })
+        // 搜索统一走 UnifiedSearchView，此分支不可达（2026-12-23 删聚合搜索）。
+        Color.clear
       case .mine:
         MyPageView(
           onOpenAccount: { target, isLoggedIn in
@@ -699,15 +631,18 @@ struct ShellRootView: View {
     case .zhihu:
       ZhihuUnifiedTabView(
         controller: model.zhihuController, model: model.zhihuModel, tab: tab,
-        isActive: isVisible(platform, tab: tab), feedMode: model.feedMode)
+        isActive: isVisible(platform, tab: tab), feedMode: model.feedMode,
+        onFeedModeChange: { model.switchFeedMode($0) })
     case .weibo:
       WeiboUnifiedTabView(
         controller: model.weiboController, model: model.weiboModel, tab: tab,
-        isActive: isVisible(platform, tab: tab), feedMode: model.feedMode)
+        isActive: isVisible(platform, tab: tab), feedMode: model.feedMode,
+        onFeedModeChange: { model.switchFeedMode($0) })
     case .x:
       XUnifiedTabView(
         model: model.xModel, tab: tab,
         isActive: isVisible(platform, tab: tab), feedMode: model.feedMode,
+        onFeedModeChange: { model.switchFeedMode($0) },
         onDetailVisibilityChanged: { model.detailVisible[.x] = $0 })
     case .tieba:
       if tab == .home {
@@ -716,9 +651,10 @@ struct ShellRootView: View {
         // 托管 VC 保活在下，切回推荐滚动位置不丢。
         TiebaHomeDualView(
           feedMode: model.feedMode,
+          onFeedModeChange: { model.switchFeedMode($0) },
           onDetailVisibilityChanged: { model.detailVisible[.tieba] = $0 })
       } else {
-        HostedViewController(
+        HostedShellViewController(
           viewController: model.rootViewController(
             for: ShellContentKey(platform: platform, tab: tab)))
       }
@@ -733,8 +669,12 @@ struct ShellRootView: View {
   /// 双态横滑探针挂页签 VC view，顶栏 overlay 不在其子树、
   /// 不误触横滑。
   private var topBar: some View {
-    ShellTopBar(title: "首页") {
-      platformMenu
+    // 首页布局（2026-12-23）：平台胶囊左上取代「首页」标题，
+    // 推荐/关注分段居中，右 + 不变。
+    ShellTopBar {
+      platformPickerMenu
+    } center: {
+      feedModePicker
     } trailing: {
       plusMenu
     }
@@ -748,20 +688,19 @@ struct ShellRootView: View {
   /// 双态切换靠首页根页横滑（FeedModeSwipeProbe）。
   /// 阶段1统一顶栏：平台菜单（压缩为图标+平台名）+ 原生
   /// segmented 分段玻璃（推荐/关注，选中玻璃块系统提供）。
-  private var platformMenu: some View {
-    HStack(spacing: 8) {
-      platformPickerMenu
-      Picker("双态", selection: Binding(
-        get: { model.feedMode },
-        set: { model.switchFeedMode($0) })
-      ) {
-        ForEach(FeedMode.allCases, id: \.self) { mode in
-          Text(mode.label).tag(mode)
-        }
+  /// 推荐/关注原生分段（居中）：选中玻璃块系统提供，与
+  /// FeedModePager 横滑 selection 双向同步跟手。
+  private var feedModePicker: some View {
+    Picker("双态", selection: Binding(
+      get: { model.feedMode },
+      set: { model.switchFeedMode($0) })
+    ) {
+      ForEach(FeedMode.allCases, id: \.self) { mode in
+        Text(mode.label).tag(mode)
       }
-      .pickerStyle(.segmented)
-      .frame(width: 128)
     }
+    .pickerStyle(.segmented)
+    .frame(width: 140)
   }
 
   private var platformPickerMenu: some View {
@@ -857,18 +796,6 @@ struct ShellRootView: View {
   }
 
 
-}
-
-/// 把模块根 VC 嵌入 SwiftUI。VC 由 ShellModel 缓存保活，
-/// Representable 本身不创建/销毁，只交出同一实例。
-private struct HostedViewController: UIViewControllerRepresentable {
-  let viewController: UIViewController
-
-  func makeUIViewController(context: Context) -> UIViewController {
-    viewController
-  }
-
-  func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}
 }
 
 // MARK: - 右上 + 的两个页面

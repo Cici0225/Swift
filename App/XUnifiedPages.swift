@@ -53,6 +53,7 @@ struct XUnifiedTabView: View {
   let tab: ShellTab
   var isActive = true
   var feedMode: FeedMode = .recommend
+  var onFeedModeChange: (FeedMode) -> Void = { _ in }
   var onDetailVisibilityChanged: (Bool) -> Void = { _ in }
 
   var body: some View {
@@ -60,20 +61,17 @@ struct XUnifiedTabView: View {
       Group {
         switch tab {
         case .home:
-          ZStack {
-            ForEach(FeedMode.allCases, id: \.self) { mode in
-              if model.visitedHomeModes.contains(mode) || mode == feedMode {
-                XFeedListView(
-                  mode: mode,
-                  scrollToken: model.scrollTokens[.home] ?? 0,
-                  isActive: mode == feedMode
-                ) { post in
-                  model.paths[.home, default: []].appendPush(post)
-                }
-                .opacity(mode == feedMode ? 1 : 0)
-                .allowsHitTesting(mode == feedMode)
-                .accessibilityHidden(mode != feedMode)
+          FeedModePager(feedMode: feedMode, onModeChange: onFeedModeChange) { mode in
+            if model.visitedHomeModes.contains(mode) || mode == feedMode {
+              XFeedListView(
+                mode: mode,
+                scrollToken: model.scrollTokens[.home] ?? 0,
+                isActive: mode == feedMode
+              ) { post in
+                model.paths[.home, default: []].appendPush(post)
               }
+            } else {
+              Color.clear
             }
           }
           .onAppear { model.visitedHomeModes.insert(feedMode) }
@@ -105,15 +103,6 @@ struct XUnifiedTabView: View {
       }
       .background(Color(.systemBackground))
       .toolbar(.hidden, for: .navigationBar)
-      .overlay(alignment: .topTrailing) {
-        if !(model.paths[tab] ?? []).isEmpty {
-          PathFallbackCloseButton {
-            if !(model.paths[tab] ?? []).isEmpty {
-              model.paths[tab]?.removeLast()
-            }
-          }
-        }
-      }
       .navigationDestination(for: UnifiedPost.self) { post in
         UnifiedXDetailView(post: post) { related in
           model.paths[tab, default: []].appendPush(related)
@@ -140,88 +129,13 @@ struct XUnifiedTabView: View {
 
 // MARK: - 首页双态时间线（推荐=为你 / 关注）
 
-@MainActor
-@Observable
-final class XFeedModel {
-  let mode: FeedMode
-  private(set) var items: [UnifiedPost] = []
-  private(set) var error: String?
-  private(set) var isLoading = false
-  private(set) var hasLoaded = false
-  private(set) var hasMore = true
-  private var cursor: String?
-  private let adapter = XUnifiedAdapter()
-  /// 正在展示启动缓存、尚未网络刷新：滑到底先 refresh 而非拿空 cursor 续拉。
-  private var isShowingCache = false
-
-  init(mode: FeedMode) { self.mode = mode }
-
-  /// 双态各自缓存键；关注沿用旧键 x.home（双态前即关注流）。
-  private var cacheName: String { mode == .recommend ? "x.forYou" : "x.home" }
-
-  private func fetchPage(cursor: String?) async throws -> UnifiedPage {
-    if mode == .recommend {
-      return try await adapter.forYouPage(cursor: cursor)
-    }
-    return try await adapter.page(cursor: cursor)
-  }
-
-  func loadIfNeeded() async {
-    guard !hasLoaded else { return }
-    // 缓存优先（默认）：先展示上次顶部，不自动刷新；双击 tab/下拉/滑到底才刷。
-    if let cached = FeedCache.cachedIfCacheFirst(cacheName) {
-      items = cached.unifiedFiltered
-      hasLoaded = true
-      isShowingCache = true
-      return
-    }
-    await refresh()
-  }
-
-  func refresh() async {
-    guard !isLoading else { return }
-    isLoading = true
-    defer { isLoading = false; hasLoaded = true }
-    do {
-      let page = try await fetchPage(cursor: nil)
-      items = page.items.unifiedFiltered
-      cursor = page.nextCursor
-      hasMore = page.hasMore
-      error = nil
-      isShowingCache = false
-      FeedCache.save(cacheName, items)
-    } catch {
-      self.error = error.localizedDescription
-    }
-  }
-
-  func loadMore() async {
-    guard !isLoading, hasMore, hasLoaded else { return }
-    // 缓存态没有有效 cursor，滑到底转为刷新拿最新首屏（之后可正常分页）。
-    if isShowingCache { await refresh(); return }
-    isLoading = true
-    defer { isLoading = false }
-    do {
-      let page = try await fetchPage(cursor: cursor)
-      var seen = Set(items.map(\.id.key))
-      items += page.items.unifiedFiltered.filter { seen.insert($0.id.key).inserted }
-      cursor = page.nextCursor
-      hasMore = page.hasMore
-      error = nil
-    } catch {
-      self.error = error.localizedDescription
-      hasMore = false
-    }
-  }
-}
-
 struct XFeedListView: View {
   let mode: FeedMode
   var scrollToken = 0
   /// 双态保活时只有当前可见实例响应双击刷新。
   var isActive = true
   let onOpen: (UnifiedPost) -> Void
-  @State private var model: XFeedModel
+  @State private var model: UnifiedFeedModel
 
   init(
     mode: FeedMode, scrollToken: Int = 0, isActive: Bool = true,
@@ -231,58 +145,30 @@ struct XFeedListView: View {
     self.scrollToken = scrollToken
     self.isActive = isActive
     self.onOpen = onOpen
-    _model = State(initialValue: XFeedModel(mode: mode))
+    let adapter = XUnifiedAdapter()
+    _model = State(initialValue: UnifiedFeedModel(
+      cacheName: mode == .recommend ? "x.forYou" : "x.home",
+      fetch: { cursor in
+        UnifiedFeedFetchResult(page: mode == .recommend
+          ? try await adapter.forYouPage(cursor: cursor)
+          : try await adapter.page(cursor: cursor))
+      }))
   }
 
   var body: some View {
     ScrollViewReader { proxy in
-      ScrollView {
-        LazyVStack(spacing: 12) {
-          Color.clear.frame(height: 0).id("x-feed-top")
-          HStack {
-            Text(mode == .recommend ? "为你" : "关注").font(.headline)
-            Text(mode == .recommend ? "HomeTimeline" : "HomeLatestTimeline")
-              .font(.caption).foregroundStyle(.secondary)
-            Spacer()
-          }
-          if let error = model.error {
-            HStack(spacing: 8) {
-              Image(systemName: "exclamationmark.triangle")
-              Text("X 加载失败：\(error)").font(.footnote).lineLimit(2)
-              Spacer()
-              Button("重试") { Task { await model.refresh() } }
-                .font(.footnote.weight(.semibold))
-            }
-            .padding(12)
-            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
-          }
-          ForEach(model.items) { item in
-            UnifiedPostCard(post: item, onOpen: { onOpen(item) })
-              .onAppear {
-                if item.id.key == model.items.last?.id.key {
-                  Task { await model.loadMore() }
-                }
-              }
-          }
-          if model.isLoading {
-            ProgressView().padding(.vertical, 16)
-          } else if model.hasLoaded, model.items.isEmpty, model.error == nil {
-            ContentUnavailableView(
-              "暂无内容", systemImage: "xmark",
-              description: Text("下拉刷新试试（X 需梯子）"))
-              .padding(.top, 40)
-          } else if model.hasLoaded, !model.hasMore, !model.items.isEmpty {
-            Text("没有更多了").font(.footnote).foregroundStyle(.secondary).padding(.vertical, 12)
-          }
+      UnifiedFeedListView(
+        model: model, topID: "x-feed-top",
+        errorTitle: "X 加载失败", emptyIcon: "xmark",
+        emptyDescription: "下拉刷新试试（X 需梯子）", onOpen: onOpen) {
+        HStack {
+          Text(mode == .recommend ? "为你" : "关注").font(.headline)
+          Spacer()
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 64)
-        .padding(.bottom, 96)
+      } errorAccessory: {
+        EmptyView()
       }
-      .refreshable { await model.refresh() }
-      .task { await model.loadIfNeeded() }
       .onChange(of: scrollToken) { _, _ in
-        // 双击首页 tab：滚顶 + 刷新（双态保活只有当前可见实例响应）。
         guard isActive else { return }
         withAnimation { proxy.scrollTo("x-feed-top", anchor: .top) }
         Task { await model.refresh() }
@@ -296,9 +182,6 @@ struct XFeedListView: View {
 struct UnifiedXDetailView: View {
   let post: UnifiedPost
   var onClose: (() -> Void)?
-  /// 全屏 cover 根详情无栈可 pop 时补自绘关闭钮；push 详情
-  /// 用系统 back button 保 pop 手势（见 UnifiedDetailChrome）。
-  var showsCustomBack = false
   let onOpenRelated: (UnifiedPost) -> Void
 
   @State private var detail: UnifiedPost?
@@ -405,8 +288,7 @@ struct UnifiedXDetailView: View {
         author: shown.author, platformLabel: "X",
         rightTitle: shown.topics.first,
         rightTopics: shown.topics,
-        showsCustomBack: showsCustomBack,
-        onBack: { if let onClose { onClose() } else { dismiss() } },
+          onBack: { if let onClose { onClose() } else { dismiss() } },
         onAuthor: {
           if shown.author.id.isEmpty {
             actionError = "作者主页接口缺少作者 id"

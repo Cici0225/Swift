@@ -264,7 +264,7 @@ struct UnifiedAuthorView: View {
 
   var body: some View {
     ScrollView {
-      LazyVStack(alignment: .leading, spacing: 12) {
+      LazyVStack(alignment: .leading, spacing: 0) {
         header
         if route.platform == .zhihu {
           Picker("内容", selection: $zhihuArticles) {
