@@ -433,6 +433,10 @@ enum UnifiedSettings {
   static let readingLineSpacingKey = "shell.readingLineSpacing"
   static let readingMediaLoadingKey = "shell.readingMediaLoading"
 
+  /// 检测更新自动检测开关（设置「检测更新」组，默认开：
+  /// 打开设置即自动查一次最新成功构建）。
+  static let autoCheckUpdateKey = "shell.autoCheckUpdate"
+
   /// 图片缓存上限（MB）：设置 Picker 一份口径，同步四平台与
   /// 壳层 UnifiedImageCache/URLCache。默认 300。
   static let imageCacheLimitMBKey = "shell.imageCacheLimitMB"

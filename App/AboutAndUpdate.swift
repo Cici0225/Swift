@@ -104,6 +104,10 @@ struct UpdateCheckSection: View {
   }
 
   @State private var state: CheckState = .idle
+  /// 自动检测开关（2026-12-23）：开时打开设置自动查一次，
+  /// 刚打开开关也立即查；关时只手动点「检测更新」。
+  @AppStorage(UnifiedSettings.autoCheckUpdateKey)
+  private var autoCheck = true
 
   var body: some View {
     Section {
@@ -111,6 +115,10 @@ struct UpdateCheckSection: View {
         "当前版本",
         value: "\(BuildInfo.version) (\(BuildInfo.buildNumber))")
       LabeledContent("构建日期", value: BuildInfo.buildDateText)
+      Toggle("自动检测更新", isOn: $autoCheck)
+        .onChange(of: autoCheck) { _, enabled in
+          if enabled { Task { await check() } }
+        }
       Button {
         Task { await check() }
       } label: {
@@ -126,6 +134,9 @@ struct UpdateCheckSection: View {
       resultRows
     } header: {
       Text("检测更新")
+    }
+    .task {
+      if autoCheck { await check() }
     }
   }
 

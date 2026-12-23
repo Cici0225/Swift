@@ -654,14 +654,6 @@ struct UnifiedSettingsView: View {
   @State private var confirmingClearCache = false
   /// 贴吧图片缓存用量（全局汇总徽标用，异步读）。
   @State private var tiebaCacheBytes = 0
-  @State private var confirmingTiebaLogout = false
-  @State private var tiebaLoggedOut = false
-  @State private var tiebaLogoutError: String?
-
-  private var tiebaLoggedIn: Bool {
-    !tiebaLoggedOut
-      && (accounts.first { $0.platform == .tieba }?.isLoggedIn ?? false)
-  }
 
   var body: some View {
     Group {
@@ -802,39 +794,19 @@ struct UnifiedSettingsView: View {
         }
       }
 
-      // MARK: 账号与数据
-      if show("账号", "数据", "本地保存", "退出", "登录") {
+      // MARK: 账号与数据（2026-12-23 只留贴吧本地保存的
+      // 帖子；微博/X 账号管理、本地收藏、退出贴吧登录已删）
+      if show("账号", "数据", "本地保存", "贴吧") {
         Section {
-          if show("账号", "微博", "X") {
-            NavigationLink {
-              WeiboAccountsSettingsView()
-            } label: {
-              Label("微博 / X 账号管理", systemImage: "person.2")
+          NavigationLink {
+            TiebaSavedThreadsSettingsView {
+              store.refreshTieba()
             }
-          }
-          if show("本地收藏", "收藏", "数据") {
-            NavigationLink {
-              LocalCollectionsView()
-            } label: {
-              Label("本地收藏（微博 / X）", systemImage: "star")
-            }
-          }
-          if show("本地保存", "贴吧", "数据") {
-            NavigationLink {
-              TiebaSavedThreadsSettingsView {
-                store.refreshTieba()
-              }
-            } label: {
-              HStack {
-                Label("贴吧本地保存的帖子", systemImage: "internaldrive")
-                Spacer()
-                Text("\(tieba.savedThreadCount) 个").foregroundStyle(.secondary)
-              }
-            }
-          }
-          if tiebaLoggedIn, show("退出", "登录", "贴吧") {
-            Button("退出贴吧登录", role: .destructive) {
-              confirmingTiebaLogout = true
+          } label: {
+            HStack {
+              Label("贴吧本地保存的帖子", systemImage: "internaldrive")
+              Spacer()
+              Text("\(tieba.savedThreadCount) 个").foregroundStyle(.secondary)
             }
           }
         } header: {
@@ -875,22 +847,6 @@ struct UnifiedSettingsView: View {
     } message: {
       Text("已下载的图片会被删除，之后浏览时重新下载。")
     }
-    .confirmationDialog("退出贴吧登录？", isPresented: $confirmingTiebaLogout, titleVisibility: .visible) {
-      Button("退出登录", role: .destructive) {
-        Task {
-          do {
-            try await TiebaEntry.logout()
-            tiebaLoggedOut = true
-          } catch {
-            tiebaLogoutError = error.localizedDescription
-          }
-        }
-      }
-      Button("取消", role: .cancel) {}
-    } message: {
-      Text("这会清除本机保存的百度登录状态。")
-    }
-    .errorAlert($tiebaLogoutError, title: "退出贴吧失败")
     .onChange(of: themeMode) { _, mode in
       WeiboEntry.updateSettings(themeMode: mode)
       TiebaEntry.setAppearance(rawValue: mode)
