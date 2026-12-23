@@ -80,18 +80,21 @@ struct UnifiedFollowingView: View {
   /// 页内搜索弹框关闭后要执行的跳转（关框动画与 push 不打架）。
   @State private var pendingTopic: String?
   @State private var pendingForum: TiebaForumSummary?
-  /// append 防重记录（异构 NavigationPath 无法读栈顶，自记）。
+  /// append 防重记录（异构 NavigationPath 无法读栈顶，自记）：
+  /// 只认 0.8 秒内同帖连点，pop 后再点同一帖不被旧记录吞掉。
   @State private var lastPushedPostKey: String?
-  @State private var lastPushedPathCount = 0
+  @State private var lastPushedAt: Date?
 
-  /// push 详情：栈顶同帖忽略（连点防重），带 per-push identity。
+  /// push 详情：连点同帖忽略，带 per-push identity。
   private func pushPost(_ post: UnifiedPost) {
-    if path.count == lastPushedPathCount, lastPushedPostKey == post.id.key {
+    if lastPushedPostKey == post.id.key, let lastPushedAt,
+      Date().timeIntervalSince(lastPushedAt) < 0.8
+    {
       return
     }
     path.append(post.freshPushCopy())
     lastPushedPostKey = post.id.key
-    lastPushedPathCount = path.count
+    lastPushedAt = Date()
   }
 
   var body: some View {
@@ -553,17 +556,19 @@ struct UnifiedSearchView: View {
   @State private var submitGeneration = 0
   /// 已处理过的外部打开搜索 token，避免页签重现时重复提交。
   @State private var lastHandledSubmitToken = -1
-  /// append 防重记录（同关注页）。
+  /// append 防重记录（同关注页，只认 0.8 秒内连点）。
   @State private var lastPushedPostKey: String?
-  @State private var lastPushedPathCount = 0
+  @State private var lastPushedAt: Date?
 
   private func pushPost(_ post: UnifiedPost) {
-    if path.count == lastPushedPathCount, lastPushedPostKey == post.id.key {
+    if lastPushedPostKey == post.id.key, let lastPushedAt,
+      Date().timeIntervalSince(lastPushedAt) < 0.8
+    {
       return
     }
     path.append(post.freshPushCopy())
     lastPushedPostKey = post.id.key
-    lastPushedPathCount = path.count
+    lastPushedAt = Date()
   }
 
   private var searching: Bool { activeSearchCount > 0 }
