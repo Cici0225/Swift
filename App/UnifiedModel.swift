@@ -56,7 +56,7 @@ enum RichTextSegment: Hashable, Sendable {
 
 // 启动缓存需要 Codable；关联值枚举手写编解码（kind + text/url）。
 extension RichTextSegment: Codable {
-  private enum CodingKeys: String, CodingKey { case kind, text, url }
+  enum CodingKeys: String, CodingKey { case kind, text, url }
   func encode(to encoder: Encoder) throws {
     var container = encoder.container(keyedBy: CodingKeys.self)
     switch self {
@@ -266,6 +266,94 @@ struct UnifiedPost: Identifiable, Hashable, Sendable, Codable {
     var copy = self
     copy.pushID = UUID().uuidString
     return copy
+  }
+}
+
+// MARK: - 旧缓存容错解码（run #110 首页黑屏）
+//
+// 合成 Decodable 不认属性默认值：后来新增的非可选字段
+// （isCollected/isFollowingAuthor/isSensitive 等）在旧落盘
+// 缓存里没有键，整批解码失败、缓存全丢，首页只能等网络，
+// 单源一慢就整页空白。以下手写 decode 全部 decodeIfPresent
+// + 默认值，旧缓存永远能读；encode 仍走合成。
+
+extension UnifiedAuthor {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+    name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+    handle = try c.decodeIfPresent(String.self, forKey: .handle)
+    avatarURL = try c.decodeIfPresent(URL.self, forKey: .avatarURL)
+    isVerified = try c.decodeIfPresent(Bool.self, forKey: .isVerified) ?? false
+    badgeText = try c.decodeIfPresent(String.self, forKey: .badgeText)
+    portrait = try c.decodeIfPresent(String.self, forKey: .portrait)
+  }
+  enum CodingKeys: String, CodingKey {
+    case id, name, handle, avatarURL, isVerified, badgeText, portrait
+  }
+}
+
+extension UnifiedMedia {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    kind = try c.decodeIfPresent(Kind.self, forKey: .kind) ?? .image
+    url = try c.decode(URL.self, forKey: .url)
+    thumbnailURL = try c.decodeIfPresent(URL.self, forKey: .thumbnailURL)
+    width = try c.decodeIfPresent(Int.self, forKey: .width)
+    height = try c.decodeIfPresent(Int.self, forKey: .height)
+    isSensitive = try c.decodeIfPresent(Bool.self, forKey: .isSensitive) ?? false
+    durationSeconds = try c.decodeIfPresent(Int.self, forKey: .durationSeconds)
+  }
+  enum CodingKeys: String, CodingKey {
+    case kind, url, thumbnailURL, width, height, isSensitive, durationSeconds
+  }
+}
+
+extension UnifiedViewerState {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    isLiked = try c.decodeIfPresent(Bool.self, forKey: .isLiked) ?? false
+    isReposted = try c.decodeIfPresent(Bool.self, forKey: .isReposted) ?? false
+    vote = try c.decodeIfPresent(Int.self, forKey: .vote) ?? 0
+    isFollowingAuthor =
+      try c.decodeIfPresent(Bool.self, forKey: .isFollowingAuthor) ?? false
+    isCollected = try c.decodeIfPresent(Bool.self, forKey: .isCollected) ?? false
+  }
+  enum CodingKeys: String, CodingKey {
+    case isLiked, isReposted, vote, isFollowingAuthor, isCollected
+  }
+}
+
+extension UnifiedPost {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(UnifiedPostID.self, forKey: .id)
+    routeOwner = try c.decodeIfPresent(String.self, forKey: .routeOwner) ?? ""
+    author = try c.decodeIfPresent(UnifiedAuthor.self, forKey: .author)
+      ?? UnifiedAuthor()
+    createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt)
+    title = try c.decodeIfPresent(String.self, forKey: .title)
+    body = try c.decodeIfPresent(RichText.self, forKey: .body)
+      ?? RichText(plain: "")
+    media = try c.decodeIfPresent([UnifiedMedia].self, forKey: .media) ?? []
+    bodyBlocks = try c.decodeIfPresent([UnifiedBodyBlock].self, forKey: .bodyBlocks)
+    quoted = try c.decodeIfPresent(UnifiedPostBox.self, forKey: .quoted)
+    repostContext = try c.decodeIfPresent(
+      UnifiedRepostContext.self, forKey: .repostContext)
+    counts = try c.decodeIfPresent(UnifiedCounts.self, forKey: .counts)
+      ?? UnifiedCounts()
+    viewerState = try c.decodeIfPresent(
+      UnifiedViewerState.self, forKey: .viewerState) ?? UnifiedViewerState()
+    source = try c.decodeIfPresent(UnifiedSourceRef.self, forKey: .source)
+    kindLabel = try c.decodeIfPresent(String.self, forKey: .kindLabel)
+    actionText = try c.decodeIfPresent(String.self, forKey: .actionText)
+    seq = try c.decodeIfPresent(Int.self, forKey: .seq) ?? 0
+    pushID = try c.decodeIfPresent(String.self, forKey: .pushID)
+  }
+  enum CodingKeys: String, CodingKey {
+    case id, routeOwner, author, createdAt, title, body, media, bodyBlocks
+    case quoted, repostContext, counts, viewerState, source, kindLabel
+    case actionText, seq, pushID
   }
 }
 

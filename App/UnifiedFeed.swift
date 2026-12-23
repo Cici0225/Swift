@@ -4,6 +4,7 @@
 // UnifiedFeedModel（数据源以 fetch 闭包注入，聚合多源由状态化
 // fetcher 在闭包内维护各平台游标）+ UnifiedFeedListView
 // （平台差异只剩标题/空态/页眉/附加动作参数）。
+import Foundation
 import SwiftUI
 
 
@@ -19,6 +20,50 @@ func isCancellationError(_ error: Error) -> Bool {
   if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return true }
   if error.localizedDescription == "已取消" { return true }
   return String(describing: error) == "cancelled"
+}
+
+/// 单源拉取超时（run #110 首页黑屏）：聚合刷新等全部源
+/// 落定才上屏，任一源挂住（节流队列/接口无响应）整页
+/// 空白。12 秒未回按失败处理、其余源先上屏，迟到结果
+/// 丢弃。竞速用 continuation 先到先得，不等不响应取消
+/// 的任务真正结束。
+struct FeedFetchTimeout: Error, LocalizedError {
+  var errorDescription: String? { "加载超时，下拉重试" }
+}
+
+func fetchPageWithTimeout<Value>(
+  seconds: Double = 12,
+  _ operation: @escaping @Sendable () async throws -> Value
+) async throws -> Value {
+  let once = ResumeOnce<Value>()
+  return try await withCheckedThrowingContinuation { continuation in
+    once.arm(continuation)
+    Task {
+      do { once.resume(.success(try await operation())) }
+      catch { once.resume(.failure(error)) }
+    }
+    Task {
+      try? await Task.sleep(for: .seconds(seconds))
+      once.resume(.failure(FeedFetchTimeout()))
+    }
+  }
+}
+
+final class ResumeOnce<Value>: @unchecked Sendable {
+  private let lock = NSLock()
+  private var continuation: CheckedContinuation<Value, Error>?
+  private var resumed = false
+  func arm(_ continuation: CheckedContinuation<Value, Error>) {
+    lock.lock(); self.continuation = continuation; lock.unlock()
+  }
+  func resume(_ result: Result<Value, Error>) {
+    lock.lock()
+    guard !resumed, let continuation else { lock.unlock(); return }
+    resumed = true
+    self.continuation = nil
+    lock.unlock()
+    continuation.resume(with: result)
+  }
 }
 
 /// 一次拉取的结果：页面 + 各平台错误（单源恒空，聚合多源用）。
@@ -123,7 +168,20 @@ final class UnifiedFeedModel {
     }
   }
 
+  private var loadTask: Task<Void, Never>?
+
   func loadIfNeeded() async {
+    guard !hasLoaded else { return }
+    // 列表容器与包装层各挂一份 .task 并发首载：只跑一份，
+    // 另一份等它落定，避免双 refresh 代次互顶整页空白。
+    if let loadTask { await loadTask.value; return }
+    let task = Task { await self.loadFirst() }
+    loadTask = task
+    await task.value
+    loadTask = nil
+  }
+
+  private func loadFirst() async {
     guard !hasLoaded else { return }
     // 缓存优先（默认）：先展示上次顶部，不自动刷新；
     // 双击 tab/下拉/滑到底才刷。hasMore 先置 true，免得缓存态
@@ -131,7 +189,7 @@ final class UnifiedFeedModel {
     if let cacheName {
       let cached = FeedCache.cachedIfCacheFirst(cacheName)
         ?? fallbackCacheName.flatMap { FeedCache.cachedIfCacheFirst($0) }
-      if let cached {
+      if let cached, !cached.unifiedFiltered.isEmpty {
         items = cached.unifiedFiltered
         hasMore = true
         hasLoaded = true
@@ -181,7 +239,7 @@ final class UnifiedFeedModel {
     isLoading = true
     defer { if gen == generation { isLoading = false; hasLoaded = true } }
     do {
-      let result = try await fetch(nil)
+      let result = try await fetchPageWithTimeout { try await fetch(nil) }
       guard gen == generation else { return }
       errors = result.errors
       // 全失败且已有内容（缓存或上次结果）时保留展示，不清屏。
@@ -252,7 +310,7 @@ final class UnifiedFeedModel {
     do {
       // 推荐源耗尽后 cursor 已无意义：拉新鲜一批去重追加，
       // 而不是停在「没有更多了」。
-      let result = try await fetch(sourceExhausted ? nil : cursor)
+      let result = try await fetchPageWithTimeout { try await fetch(sourceExhausted ? nil : cursor) }
       guard gen == generation else { return }
       errors.merge(result.errors) { _, new in new }
       var seen = Set(items.map(\.id.key))
@@ -552,7 +610,7 @@ final class MultiSourceFeedModel {
       for job in jobs {
         group.addTask {
           do {
-            let page = try await fetchPage(job.platform, job.cursor)
+            let page = try await fetchPageWithTimeout { try await fetchPage(job.platform, job.cursor) }
             return (job.platform, job.requestID, .success(page))
           } catch {
             // 取消后必须真正完成这一次拉取：微博节流队列里
@@ -562,9 +620,11 @@ final class MultiSourceFeedModel {
               return (job.platform, job.requestID, .failure(error))
             }
             do {
-              let page = try await Task.detached {
-                try await fetchPage(job.platform, job.cursor)
-              }.value
+              let page = try await fetchPageWithTimeout {
+                try await Task.detached {
+                  try await fetchPage(job.platform, job.cursor)
+                }.value
+              }
               return (job.platform, job.requestID, .success(page))
             } catch {
               return (job.platform, job.requestID, .failure(error))
@@ -785,13 +845,28 @@ struct UnifiedPostListView<Header: View, ErrorAccessory: View>: View {
   @ViewBuilder
   private var footer: some View {
     if isLoading || !hasLoaded {
-      // 未加载完成绝不纯空白（run #101 首页黑空白）：转圈兜底。
-      ProgressView().padding(.vertical, 16)
-    } else if showsEmptyState, hasLoaded, items.isEmpty, error == nil {
-      ContentUnavailableView(
-        emptyTitle, systemImage: emptyIcon,
-        description: Text(emptyDescription))
-        .padding(.top, 40)
+      // 未加载完成绝不纯空白（run #101/#110 首页黑屏）：
+      // 空列表时转圈+文案居中显眼，不只一个小圈。
+      if items.isEmpty {
+        VStack(spacing: 12) {
+          ProgressView()
+          Text("正在加载…").font(.subheadline).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 120)
+      } else {
+        ProgressView().padding(.vertical, 16)
+      }
+    } else if showsEmptyState, hasLoaded, items.isEmpty {
+      // 空+失败也必须显空态与重试，绝不纯黑空白。
+      VStack(spacing: 12) {
+        ContentUnavailableView(
+          emptyTitle, systemImage: emptyIcon,
+          description: Text(error ?? emptyDescription))
+        Button("重试") { onRetry() }
+          .buttonStyle(.glassProminent)
+      }
+      .padding(.top, 40)
     } else if hasMore, !items.isEmpty, loadMoreByButton || !autoLoadMoreEnabled {
       // 话题页按钮形态，或自动分页连续空批限次后手动重试。
       Button(action: { (onLoadMoreManual ?? onLoadMore)() }) {

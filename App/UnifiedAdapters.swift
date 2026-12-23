@@ -99,9 +99,23 @@ enum WeiboRecommendFilter {
     guard await MainActor.run(body: { WeiboEntry.isWeiboLoggedIn }) else {
       return marked
     }
-    let ids = await followedIDs()
+    // 关注名单不阻塞推荐首屏（run #110 首页黑屏嫌疑）：
+    // 无缓存时后台拉、这次只认帖子自带标记，下次刷新
+    // 名单已就绪再兜底过滤。
+    let ids = followedIDsNonBlocking()
     guard !ids.isEmpty else { return marked }
     return marked.filter { !ids.contains($0.author.id) }
+  }
+
+  @MainActor
+  private static func followedIDsNonBlocking() -> Set<String> {
+    if let cachedAt, Date().timeIntervalSince(cachedAt) < 1800 {
+      return cachedIDs
+    }
+    if inFlight == nil {
+      inFlight = Task { await followedIDs() }
+    }
+    return cachedIDs
   }
 
   @MainActor
@@ -109,7 +123,6 @@ enum WeiboRecommendFilter {
     if let cachedAt, Date().timeIntervalSince(cachedAt) < 1800 {
       return cachedIDs
     }
-    if let inFlight { return await inFlight.value }
     let task = Task<Set<String>, Never> {
       var ids: Set<String> = []
       var cursor: String?
