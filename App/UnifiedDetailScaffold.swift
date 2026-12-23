@@ -121,6 +121,8 @@ struct UnifiedDetailScaffold<Content: View, Bottom: View>: View {
   @Binding var actionError: String?
   @Binding var playingVideo: URL?
   let load: () async -> Void
+  /// 右上统一菜单的帖子（搜索/刷新/保存本地/复制/浏览器/分享）。
+  var menuPost: UnifiedPost? = nil
   var onAppearExtra: () -> Void = {}
   @ViewBuilder let content: (ScrollViewProxy) -> Content
   @ViewBuilder let bottom: (ScrollViewProxy) -> Bottom
@@ -139,7 +141,15 @@ struct UnifiedDetailScaffold<Content: View, Bottom: View>: View {
       .unifiedDetailTopBar(
         author: author, platformLabel: platformLabel,
         rightTitle: rightTitle, rightTopics: rightTopics,
-        onAuthor: onAuthor, onRight: onRight)
+        onAuthor: onAuthor, onRight: onRight,
+        menuPost: menuPost,
+        onRefresh: { Task { await load() } },
+        onSearch: {
+          let name = rightTitle ?? menuPost?.title ?? author.name
+          topicRoute = UnifiedTopicRoute(
+            name: name,
+            scope: menuPost?.id.platform == .x ? .x : .combined)
+        })
       .safeAreaInset(edge: .bottom) {
         bottom(proxy)
       }

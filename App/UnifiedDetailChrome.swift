@@ -5,6 +5,7 @@
 // 正文下平台独有区由各详情页自己放（知乎赞/踩、微博排序等）。
 import Observation
 import SwiftUI
+import UIKit
 
 /// 壳层 chrome 显隐统一计数（2026-12-23 逻辑错误修复）：
 /// 详情/作者/话题无论从首页 path push，还是卡片内
@@ -60,6 +61,12 @@ struct UnifiedDetailTopBarModifier: ViewModifier {
   var rightTopics: [String] = []
   let onAuthor: () -> Void
   let onRight: (String) -> Void
+  /// 统一右上菜单（贴吧同款补齐其他平台，2026-12-23）：
+  /// 搜索/刷新/保存到本地/复制链接/浏览器打开/分享（菜单内
+  /// 分享，右胶囊仍不放分享）。post 为 nil 时不显示菜单。
+  var menuPost: UnifiedPost? = nil
+  var onRefresh: (() -> Void)? = nil
+  var onSearch: (() -> Void)? = nil
 
   func body(content: Content) -> some View {
     content
@@ -74,39 +81,33 @@ struct UnifiedDetailTopBarModifier: ViewModifier {
           leftCapsule
         }
         .sharedBackgroundVisibility(.hidden)
-        if let rightTitle, !rightTitle.isEmpty {
-          ToolbarItem(placement: .topBarTrailing) {
-            rightCapsule(rightTitle)
+        ToolbarItem(placement: .topBarTrailing) {
+          HStack(spacing: 8) {
+            if let rightTitle, !rightTitle.isEmpty {
+              rightCapsule(rightTitle)
+            }
+            if let menuPost {
+              UnifiedDetailMoreMenu(
+                post: menuPost, onRefresh: onRefresh, onSearch: onSearch)
+            }
           }
-          .sharedBackgroundVisibility(.hidden)
         }
+        .sharedBackgroundVisibility(.hidden)
       }
   }
 
-  /// 左胶囊：头像+昵称（点进作者主页）；返回走系统 back button。
+  /// 左头像圆钮（2026-12-23）：头像圆、控件也圆，固定 40；
+  /// 点进作者主页，昵称走 accessibility；返回走系统 back button。
   private var leftCapsule: some View {
     Button { onAuthor() } label: {
-      HStack(spacing: 8) {
-        AvatarView(url: author.avatarURL, size: 28)
-        VStack(alignment: .leading, spacing: 0) {
-          Text(author.name.isEmpty ? platformLabel : author.name)
-            .font(.subheadline.weight(.semibold))
-            .lineLimit(1)
-          if let handle = author.handle, !handle.isEmpty {
-            Text(handle).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-          }
-        }
-      }
-      .contentShape(Rectangle())
+      AvatarView(url: author.avatarURL, size: 40)
+        .frame(width: 40, height: 40)
+        .clipShape(Circle())
+        .glassEffect(.regular.interactive(), in: Circle())
+        .contentShape(Circle())
     }
     .buttonStyle(.plain)
-    .accessibilityLabel("\(author.name)主页")
-    .foregroundStyle(.primary)
-    .padding(.leading, 6)
-    .padding(.trailing, 14)
-    .frame(height: 40)
-    .frame(maxWidth: 210, alignment: .leading)
-    .glassEffect(.regular.interactive(), in: .capsule)
+    .accessibilityLabel("\(author.name.isEmpty ? platformLabel : author.name)主页")
   }
 
   private func rightCapsule(_ rightTitle: String) -> some View {
@@ -138,17 +139,99 @@ struct UnifiedDetailTopBarModifier: ViewModifier {
   }
 }
 
+extension UnifiedPost {
+  /// 原平台网页链接（复制/浏览器/分享共用一份构造）。
+  var webURL: URL? {
+    switch id.platform {
+    case .weibo:
+      return URL(string: "https://m.weibo.cn/status/\(id.rawID)")
+    case .x:
+      let handle = author.handle?.trimmingCharacters(in: CharacterSet(charactersIn: "@")) ?? "i"
+      return URL(string: "https://x.com/\(handle)/status/\(id.rawID)")
+    case .tieba:
+      return URL(string: "https://tieba.baidu.com/p/\(id.rawID)")
+    case .zhihu:
+      if id.rawID.hasPrefix("question:") {
+        return URL(string: "https://www.zhihu.com/question/\(id.rawID.dropFirst(9))")
+      }
+      if id.rawID.hasPrefix("answer:") {
+        return URL(string: "https://www.zhihu.com/answer/\(id.rawID.dropFirst(7))")
+      }
+      return URL(string: "https://www.zhihu.com/search?q=\(title ?? author.name)")
+    }
+  }
+}
+
+/// 详情右上列表菜单（固定 40 圆钮）：与贴吧详情菜单同项。
+struct UnifiedDetailMoreMenu: View {
+  let post: UnifiedPost
+  var onRefresh: (() -> Void)?
+  var onSearch: (() -> Void)?
+  @Environment(\.openURL) private var openURL
+  @State private var savedLocally = false
+
+  var body: some View {
+    Menu {
+      if let onSearch {
+        Button(action: onSearch) {
+          Label("搜索", systemImage: "magnifyingglass")
+        }
+      }
+      if let onRefresh {
+        Button(action: onRefresh) {
+          Label("刷新", systemImage: "arrow.clockwise")
+        }
+      }
+      Button {
+        savedLocally = LocalCollectionStore.toggle(post)
+      } label: {
+        Label(
+          savedLocally ? "取消本地保存" : "保存到本地",
+          systemImage: "arrow.down.doc")
+      }
+      if let url = post.webURL {
+        Button {
+          UIPasteboard.general.string = url.absoluteString
+        } label: {
+          Label("复制链接", systemImage: "doc.on.doc")
+        }
+        Button {
+          openURL(url)
+        } label: {
+          Label("浏览器打开", systemImage: "safari")
+        }
+        ShareLink(item: url) {
+          Label("分享", systemImage: "square.and.arrow.up")
+        }
+      }
+    } label: {
+      Image(systemName: "ellipsis")
+        .font(.body.weight(.semibold))
+        .foregroundStyle(.primary)
+        .frame(width: 40, height: 40)
+        .glassEffect(.regular.interactive(), in: Circle())
+        .contentShape(Circle())
+    }
+    .accessibilityLabel("更多")
+    .onAppear { savedLocally = LocalCollectionStore.isCollected(post) }
+  }
+}
+
 extension View {
   func unifiedDetailTopBar(
     author: UnifiedAuthor, platformLabel: String, rightTitle: String?,
     rightTopics: [String] = [],
     onAuthor: @escaping () -> Void,
-    onRight: @escaping (String) -> Void
+    onRight: @escaping (String) -> Void,
+    menuPost: UnifiedPost? = nil,
+    onRefresh: (() -> Void)? = nil,
+    onSearch: (() -> Void)? = nil
   ) -> some View {
     modifier(UnifiedDetailTopBarModifier(
       author: author, platformLabel: platformLabel, rightTitle: rightTitle,
       rightTopics: rightTopics,
-      onAuthor: onAuthor, onRight: onRight))
+      onAuthor: onAuthor, onRight: onRight,
+      menuPost: menuPost, onRefresh: onRefresh, onSearch: onSearch))
   }
 }
 

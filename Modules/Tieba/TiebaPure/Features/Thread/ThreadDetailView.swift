@@ -842,59 +842,42 @@ struct ThreadDetailView: View {
 
     /// 左胶囊（与壳层 UnifiedDetailTopBar 同形态）：头像+昵称；
     /// 模态根详情额外带 chevron 关闭（push 形态返回走系统钮）。
+    /// 左头像圆钮（2026-12-23）：头像圆、控件也圆，固定 40；
+    /// 模态根详情返回钮独立 40 圆钮。
     private var unifiedLeftCapsule: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 8) {
             if !usesSystemBack {
-            Button {
-                if let onClose {
-                    onClose()
-                } else {
-                    dismiss()
+                Button {
+                    if let onClose { onClose() } else { dismiss() }
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 40, height: 40)
+                        .glassEffect(.regular.interactive(), in: Circle())
+                        .contentShape(Circle())
                 }
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .frame(width: 28, height: 40)
-                    .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityLabel("返回")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("返回")
-            }
-
             Button {
-                if let author = unifiedAuthor {
-                    openUser(author)
-                }
+                if let author = unifiedAuthor { openUser(author) }
             } label: {
-                HStack(spacing: 8) {
-                    AsyncImage(
-                        url: unifiedAuthor?.portraitURL ?? initialAuthorAvatarURL
-                    ) { image in
-                        image.resizable().scaledToFill()
-                    } placeholder: {
-                        Image(systemName: "person.crop.circle.fill")
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(width: 28, height: 28)
-                    .clipShape(Circle())
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(
-                            unifiedAuthor?.displayNameResolved
-                                ?? initialAuthorName ?? "贴吧"
-                        )
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                        if let levelName = unifiedAuthor?.levelName,
-                           levelName.isEmpty == false {
-                            Text(levelName)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                    }
+                AsyncImage(
+                    url: unifiedAuthor?.portraitURL ?? initialAuthorAvatarURL
+                ) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    Image(systemName: "person.crop.circle.fill")
+                        .resizable().scaledToFit()
+                        .foregroundStyle(.secondary)
+                        .padding(7)
+                        .background(Color(.tertiarySystemFill), in: Circle())
                 }
-                .contentShape(Rectangle())
+                .frame(width: 40, height: 40)
+                .clipShape(Circle())
+                .glassEffect(.regular.interactive(), in: Circle())
+                .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .disabled(unifiedAuthor == nil)
@@ -902,12 +885,6 @@ struct ThreadDetailView: View {
                 "\(unifiedAuthor?.displayNameResolved ?? initialAuthorName ?? "楼主")主页"
             )
         }
-        .foregroundStyle(.primary)
-        .padding(.leading, usesSystemBack ? 6 : 10)
-        .padding(.trailing, 14)
-        .frame(height: 40)
-        .frame(maxWidth: 210, alignment: .leading)
-        .glassEffect(.regular.interactive(), in: .capsule)
     }
 
     @ViewBuilder

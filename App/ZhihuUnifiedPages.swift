@@ -151,7 +151,7 @@ struct UnifiedZhihuDetailView: View {
       },
       topicRoute: $topicRoute, authorRoute: $authorRoute,
       actionError: $actionError, playingVideo: $playingVideo,
-      load: { await load() }
+      load: { await load() }, menuPost: detail ?? post
     ) { _ in
       if let detail {
         if let title = detail.title, !title.isEmpty {

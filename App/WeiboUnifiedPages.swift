@@ -241,7 +241,7 @@ struct UnifiedWeiboDetailView: View {
       onRight: { topicRoute = UnifiedTopicRoute(name: $0, scope: .combined) },
       topicRoute: $topicRoute, authorRoute: $authorRoute,
       actionError: $actionError, playingVideo: $playingVideo,
-      load: { await load() },
+      load: { await load() }, menuPost: shown,
       onAppearExtra: { localCollected = LocalCollectionStore.isCollected(post) }
     ) { _ in
       if !shown.body.isEmpty {
