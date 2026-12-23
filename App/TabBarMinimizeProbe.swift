@@ -27,6 +27,9 @@ struct TabBarMinimizeProbe: UIViewRepresentable {
   /// true 时壳层把 tabBarMinimizeBehavior 切到 .never 展开底栏；
   /// false 时切回 .onScrollDown 武装收缩。
   let expandedOverride: Binding<Bool>
+  /// 大概率处于收缩态（已下滚过阈值且未展开覆盖）：壳层据此
+  /// 实现两段式点选——收缩时第一次点只展开不切页。
+  let minimizedLikely: Binding<Bool>
 
   func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -40,7 +43,8 @@ struct TabBarMinimizeProbe: UIViewRepresentable {
   func updateUIView(_ uiView: UIView, context: Context) {
     context.coordinator.update(
       view: uiView, isActive: isActive, identity: identity,
-      expandedOverride: expandedOverride)
+      expandedOverride: expandedOverride,
+      minimizedLikely: minimizedLikely)
   }
 
   static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
@@ -69,6 +73,7 @@ struct TabBarMinimizeProbe: UIViewRepresentable {
     private var isActive = false
     private var identity = ""
     private var expandedOverride: Binding<Bool>?
+    private var minimizedLikely: Binding<Bool>?
     private var observations: [ObjectIdentifier: NSKeyValueObservation] = [:]
     private var observed: [ObjectIdentifier: WeakScrollView] = [:]
     private var states: [ObjectIdentifier: ScrollState] = [:]
@@ -77,10 +82,12 @@ struct TabBarMinimizeProbe: UIViewRepresentable {
 
     func update(
       view: UIView, isActive: Bool, identity: String,
-      expandedOverride: Binding<Bool>
+      expandedOverride: Binding<Bool>,
+      minimizedLikely: Binding<Bool>
     ) {
       probeView = view
       self.expandedOverride = expandedOverride
+      self.minimizedLikely = minimizedLikely
       let identityChanged = identity != self.identity
       self.identity = identity
       if !isActive {
@@ -106,6 +113,7 @@ struct TabBarMinimizeProbe: UIViewRepresentable {
       teardownObservations()
       states.removeAll()
       isActive = false
+      setMinimizedLikely(false)
     }
 
     private func teardownObservations() {
@@ -131,9 +139,17 @@ struct TabBarMinimizeProbe: UIViewRepresentable {
     }
 
     private func setExpandedOverride(_ expanded: Bool) {
+      if expanded { setMinimizedLikely(false) }
       guard let expandedOverride, expandedOverride.wrappedValue != expanded
       else { return }
       expandedOverride.wrappedValue = expanded
+    }
+
+    private func setMinimizedLikely(_ minimized: Bool) {
+      guard let minimizedLikely,
+        minimizedLikely.wrappedValue != minimized
+      else { return }
+      minimizedLikely.wrappedValue = minimized
     }
 
     // MARK: 主滚动视图发现与注册
@@ -288,6 +304,7 @@ struct TabBarMinimizeProbe: UIViewRepresentable {
         state.last = offset
         states[id] = state
         // 回到顶部系统本会展开；切回 .onScrollDown 武装下次收缩。
+        setMinimizedLikely(false)
         setExpandedOverride(false)
         return
       }
@@ -302,6 +319,7 @@ struct TabBarMinimizeProbe: UIViewRepresentable {
       } else if moved > Self.threshold {
         // 继续下滚：切回 .onScrollDown，系统重新收缩。
         setExpandedOverride(false)
+        if offset > 60 { setMinimizedLikely(true) }
         state.anchor = offset
       }
       state.last = offset

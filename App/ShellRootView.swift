@@ -414,6 +414,9 @@ struct ShellRootView: View {
   /// 下滚/回顶/切平台页签时复位切回 .onScrollDown 武装收缩。
   /// 见 TabBarMinimizeProbe 根因说明。
   @State private var tabBarExpandedOverride = false
+  /// 底栏大概率收缩中（探针上报）：两段式点选，收缩时
+  /// 第一次点任意页签只展开底栏、不切页不重选，再点才进页。
+  @State private var tabBarMinimizedLikely = false
   @State private var showingTiebaComposePicker = false
   @AppStorage(UnifiedSettings.themeModeKey) private var themeMode = "system"
   @AppStorage(UnifiedSettings.themeColorKey) private var themeColor = "blue"
@@ -447,7 +450,10 @@ struct ShellRootView: View {
     // 会把底栏换成搜索框且呈现态易残留，底栏不复现。Tab(role:.search)
     // 保留，只作独立圆钮切页签。
     .overlay(alignment: .top) { topBar }
-    .onChange(of: model.tab) { _, _ in tabBarExpandedOverride = false }
+    .onChange(of: model.tab) { _, _ in
+      tabBarExpandedOverride = false
+      tabBarMinimizedLikely = false
+    }
     .onChange(of: model.platform) { _, _ in tabBarExpandedOverride = false }
     .onChange(of: model.feedMode) { _, _ in tabBarExpandedOverride = false }
     .onChange(of: model.tiebaController.selected) { _, _ in
@@ -487,7 +493,17 @@ struct ShellRootView: View {
   private var tabSelection: Binding<ShellTab> {
     Binding(
       get: { model.tab },
-      set: { model.selectTab($0) })
+      set: { next in
+        // 两段式点选（2026-12-23 真机追加）：底栏收缩时
+        // 第一次点先展开（切 .never），不切页、不触发重选
+        // 滚顶；展开后再点才进对应页。搜索圆钮同此。
+        if tabBarMinimizedLikely, !tabBarExpandedOverride {
+          tabBarMinimizedLikely = false
+          tabBarExpandedOverride = true
+          return
+        }
+        model.selectTab(next)
+      })
   }
 
   private var weiboLoginBinding: Binding<Bool> {
@@ -545,7 +561,8 @@ struct ShellRootView: View {
       TabBarMinimizeProbe(
         isActive: model.tab == tab,
         identity: "\(tab.rawValue)-\(model.platform.rawValue)-\(model.platformOverride)-\(model.feedMode.rawValue)",
-        expandedOverride: $tabBarExpandedOverride)
+        expandedOverride: $tabBarExpandedOverride,
+        minimizedLikely: $tabBarMinimizedLikely)
     }
     // 双态横滑已改原生 FeedModePager 分页跟手，自定义探针退役。
     // 底栏显隐按页签自身状态声明（见 ShellModel.tabBarHidden）：
