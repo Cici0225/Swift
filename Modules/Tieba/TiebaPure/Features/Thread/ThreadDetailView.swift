@@ -2871,21 +2871,36 @@ private struct ReplyControlBar: View {
     let onSeeLzChange: (Bool) -> Void
     let onSortChange: (ThreadReplySort) -> Void
 
+    /// 原生分段胶囊（2026-12-23 参考视频滑动）：系统
+    /// Picker(.segmented) 选中胶囊跟手滑动，整条原生液态
+    /// 玻璃胶囊，与壳层 UnifiedReplyControlBar 同形态。
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: TiebaPureTheme.Spacing.sm) {
-                filterControls
-                Spacer(minLength: TiebaPureTheme.Spacing.sm)
-                sortControls
+        HStack(spacing: TiebaPureTheme.Spacing.sm) {
+            Picker(
+                "回复过滤",
+                selection: Binding(get: { seeLz }, set: { onSeeLzChange($0) })
+            ) {
+                Text("全部回复").tag(false)
+                Text("只看作者").tag(true)
             }
-            VStack(alignment: .leading, spacing: TiebaPureTheme.Spacing.xs) {
-                filterControls
-                sortControls
+            .pickerStyle(.segmented)
+            .frame(maxWidth: .infinity)
+            .accessibilityIdentifier("thread-reply-controls")
+            Picker(
+                "回复排序",
+                selection: Binding(get: { sortType }, set: { onSortChange($0) })
+            ) {
+                ForEach(ThreadReplySort.allCases) { item in
+                    Text(item.title).tag(item)
+                }
             }
+            .pickerStyle(.segmented)
+            .frame(maxWidth: .infinity)
         }
+        .padding(4)
+        .glassEffect(.regular, in: Capsule())
         .padding(.horizontal, TiebaPureTheme.Spacing.md)
         .frame(minHeight: controlHeight, alignment: .center)
-        .background(.regularMaterial)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("thread-reply-control-bar")
     }
@@ -2895,100 +2910,6 @@ private struct ReplyControlBar: View {
             readerFontSize: readingPreferences.fontSize,
             dynamicTypeSize: dynamicTypeSize
         )
-    }
-
-    private var filterControls: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: TiebaPureTheme.Spacing.md) {
-                filterButton(title: "全部回复", isSelected: seeLz == false) {
-                    onSeeLzChange(false)
-                }
-                .accessibilityIdentifier("thread-reply-controls")
-                filterButton(title: "只看作者", isSelected: seeLz) {
-                    onSeeLzChange(true)
-                }
-            }
-            VStack(alignment: .leading, spacing: TiebaPureTheme.Spacing.xxs) {
-                filterButton(title: "全部回复", isSelected: seeLz == false) {
-                    onSeeLzChange(false)
-                }
-                .accessibilityIdentifier("thread-reply-controls")
-                filterButton(title: "只看作者", isSelected: seeLz) {
-                    onSeeLzChange(true)
-                }
-            }
-        }
-    }
-
-    private var sortControls: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 0) {
-                ForEach(ThreadReplySort.allCases) { item in
-                    sortButton(item)
-                }
-            }
-            .frame(height: controlHeight, alignment: .center)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(TiebaPureTheme.ColorToken.readerGroupedBackground)
-            )
-            VStack(alignment: .leading, spacing: TiebaPureTheme.Spacing.xxs) {
-                ForEach(ThreadReplySort.allCases) { item in
-                    sortButton(item)
-                }
-            }
-            .background(
-                RoundedRectangle(cornerRadius: TiebaPureTheme.Radius.chip, style: .continuous)
-                    .fill(TiebaPureTheme.ColorToken.readerGroupedBackground)
-            )
-        }
-    }
-
-    private func sortButton(_ item: ThreadReplySort) -> some View {
-        Button {
-            onSortChange(item)
-        } label: {
-            Text(item.title)
-                .font(Font(ReplyControlBarTypography.font(
-                    textStyle: .subheadline,
-                    isEmphasized: sortType == item,
-                    readerFontSize: readingPreferences.fontSize,
-                    dynamicTypeSize: dynamicTypeSize
-                )))
-                .foregroundStyle(sortType == item ? Color.primary : Color.secondary)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .frame(minWidth: 48, minHeight: controlHeight, alignment: .center)
-                .offset(y: ReplyControlBarLayout.opticalTextOffset)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(sortType == item ? Color(uiColor: .systemBackground) : Color.clear)
-                        .padding(3)
-                )
-        }
-        .buttonStyle(.plain)
-        .minTouchTarget()
-        .accessibilityLabel("按\(item.title)排列回复")
-        .accessibilityValue(sortType == item ? "已选择" : "未选择")
-        .accessibilityIdentifier("thread-reply-sort-\(item.rawValue)")
-        .accessibilityAddTraits(sortType == item ? [.isSelected] : [])
-    }
-
-    private func filterButton(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(Font(ReplyControlBarTypography.font(
-                    textStyle: .body,
-                    isEmphasized: isSelected,
-                    readerFontSize: readingPreferences.fontSize,
-                    dynamicTypeSize: dynamicTypeSize
-                )))
-                .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-                .frame(minHeight: controlHeight, alignment: .center)
-                .offset(y: ReplyControlBarLayout.opticalTextOffset)
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
     }
 }
 
