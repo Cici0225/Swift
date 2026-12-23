@@ -734,7 +734,7 @@ struct UnifiedSettingsView: View {
       }
 
       // MARK: 启动与刷新（进入应用刷新 + 每日自动签到同组，
-      // 2026-12-23 用户定；立即签到随签到行一并迁入）
+      // 2026-12-23 用户定）
       if show("启动", "刷新", "缓存", "签到") {
         Section {
           if show("启动", "刷新") {
@@ -746,21 +746,7 @@ struct UnifiedSettingsView: View {
               isOn: store.tiebaBinding(\.automaticSignEnabled) {
                 TiebaEntry.updateSettings(automaticSignEnabled: $0)
               })
-            Button {
-              ShellTiebaSignState.shared.start()
-            } label: {
-              HStack {
-                Label("立即签到（贴吧）", systemImage: "hand.tap")
-                Spacer()
-                if ShellTiebaSignState.shared.isSigning {
-                  ProgressView().controlSize(.small)
-                }
-              }
-            }
-            .disabled(ShellTiebaSignState.shared.isSigning || !tiebaLoggedIn)
-            if let signText = ShellTiebaSignState.shared.text {
-              Text(signText).font(.footnote).foregroundStyle(.secondary)
-            }
+            // 立即签到已剔除（2026-12-23：关注页已有一键签到）。
           }
         } header: {
           Text("启动与刷新")
