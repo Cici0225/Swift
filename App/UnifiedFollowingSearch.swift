@@ -699,11 +699,10 @@ struct UnifiedSearchView: View {
       .safeAreaInset(edge: .top, spacing: 0) {
         // 搜索页顶栏三段式（包 D）：左「搜索」/ 中搜索框 /
         // 右筛选图标（四平台勾选现有逻辑不变）。
+        // 搜索框改单一全局 searchable（挂 TabView，字段
+        // 取代底栏），搜索页顶栏只留标题+平台筛选。
         ShellTopBar(title: "搜索") {
-          ShellTopBarSearchField(
-            placeholder: "搜索", text: $queryText,
-            focused: $searchFocused,
-            onSubmit: { submit(queryText) })
+          EmptyView()
         } trailing: {
           filterButton
         }
@@ -743,6 +742,9 @@ struct UnifiedSearchView: View {
     .onAppear { handleExternalSubmitIfNeeded() }
     .onChange(of: model.searchSubmitToken) { _, _ in
       handleExternalSubmitIfNeeded()
+    }
+    .onChange(of: model.searchQuery) { _, newValue in
+      if queryText != newValue { queryText = newValue }
     }
     .onChange(of: queryText) { _, newValue in
       if model.searchQuery != newValue {

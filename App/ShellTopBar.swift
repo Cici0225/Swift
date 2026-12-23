@@ -86,52 +86,10 @@ struct ShellTopBar<Leading: View, Center: View, Trailing: View>: View {
     }
     .padding(.horizontal, ShellTopBarMetrics.horizontalPadding)
     .frame(height: ShellTopBarMetrics.height)
-    .background(alignment: .top) { topMask }
+    // 顶栏删自绘毛玻璃蒙版（2026-12-24 苹果文档梳理 §2）：
+    // 可读性交系统 scroll edge effect，控件自身液态玻璃保留。
   }
 
-  /// 顶部蒙版：ultraThinMaterial 毛玻璃 + 系统背景色渐变
-  /// （2026-12-23 用户明确不去掉毛玻璃，只去动画，
-  /// 见 ShellTopBarCollapseModifier），整体再以 alpha
-  /// 渐变向下渐隐。蒙版下沿与胶囊控件底部平齐
-  /// （2026-12-23 用户定：纵向太宽，收窄），渐隐段收进
-  /// 胶囊高度内完成，不再伸到顶栏下沿之下。
-  private var topMask: some View {
-    // 渐隐起点 = 胶囊顶边在蒙版总高中的位置；此前保持
-    // 遮盖，胶囊高度内渐隐到 0，下沿正好落在胶囊底边。
-    let totalHeight =
-      ShellTopBarMetrics.statusBarAllowance + ShellTopBarMetrics.capsuleBottom
-    let fadeStart =
-      (ShellTopBarMetrics.statusBarAllowance
-        + (ShellTopBarMetrics.height - ShellTopBarMetrics.controlHeight) / 2)
-      / totalHeight
-    return Rectangle()
-      .fill(.ultraThinMaterial)
-      .overlay {
-        LinearGradient(
-          stops: [
-            .init(color: Color(.systemBackground).opacity(0.85), location: 0),
-            .init(
-              color: Color(.systemBackground).opacity(0.55), location: fadeStart),
-            .init(color: Color(.systemBackground).opacity(0), location: 1),
-          ],
-          startPoint: .top, endPoint: .bottom)
-      }
-      .mask {
-        LinearGradient(
-          stops: [
-            .init(color: .black, location: 0),
-            .init(color: .black.opacity(0.92), location: fadeStart),
-            .init(color: .black.opacity(0), location: 1),
-          ],
-          startPoint: .top, endPoint: .bottom)
-      }
-      // 向上盖住状态栏区，下沿与胶囊控件底部平齐：
-      // 总高 = 状态栏余量 + 胶囊底边距顶栏顶边，offset
-      // 上移状态栏余量使下沿落在胶囊底边。
-      .frame(height: totalHeight)
-      .offset(y: -ShellTopBarMetrics.statusBarAllowance)
-      .allowsHitTesting(false)
-  }
 }
 
 /// 左段标题形态（具体类型供泛型约束，修饰后的 Text 不是 Text）。

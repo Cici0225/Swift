@@ -51,6 +51,9 @@ final class ShellModel {
   /// 关键词、筛选与提交令牌供搜索页读写。
   var searchQuery = ""
   var searchSubmitToken = 0
+  /// 单一全局 searchable 呈现态（2026-12-24 苹果文档梳理
+  /// 路径 A）：.searchable 挂 TabView 本体，搜索页不再自带框。
+  var searchPresented = false
   private(set) var createdContents: Set<ShellContentKey> = [
     ShellContentKey(platform: .aggregate, tab: .home)
   ]
@@ -418,6 +421,14 @@ struct ShellRootView: View {
   /// 第一次点任意页签只展开底栏、不切页不重选，再点才进页。
   @State private var tabBarMinimizedLikely = false
   @State private var showingTiebaComposePicker = false
+  /// 全局搜索作用域（searchScopes）：全部=微博/贴吧/知乎
+  /// 默认勾选（X 默认关需梯子），单选平台只搜该平台；
+  /// 与搜索页筛选 sheet 共用同一组 AppStorage 勾选键。
+  @State private var searchScope = "全部"
+  @AppStorage(UnifiedSettings.searchIncludeWeiboKey) private var includeWeibo = true
+  @AppStorage(UnifiedSettings.searchIncludeTiebaKey) private var includeTieba = true
+  @AppStorage(UnifiedSettings.searchIncludeZhihuKey) private var includeZhihu = true
+  @AppStorage(UnifiedSettings.searchIncludeXKey) private var includeX = false
   @AppStorage(UnifiedSettings.themeModeKey) private var themeMode = "system"
   @AppStorage(UnifiedSettings.themeColorKey) private var themeColor = "blue"
   @AppStorage(UnifiedSettings.themeColorCustomKey) private var themeColorCustom = ""
@@ -449,6 +460,39 @@ struct ShellRootView: View {
     // searchable/searchScopes/tabViewSearchActivation：系统 morph
     // 会把底栏换成搜索框且呈现态易残留，底栏不复现。Tab(role:.search)
     // 保留，只作独立圆钮切页签。
+    // 单一全局搜索（路径 A）：searchable 挂 TabView 本体，
+    // 点搜索圆钮字段取代底栏展开，Cancel 回原标签；
+    // scopes 做平台作用域。× 只清文本、Cancel 关闭，
+    // 为原生语义（无右×关闭定制位）。
+    .searchable(
+      text: Binding(
+        get: { model.searchQuery },
+        set: { model.searchQuery = $0 }),
+      isPresented: Binding(
+        get: { model.searchPresented },
+        set: { model.searchPresented = $0 }),
+      prompt: "搜索全部平台")
+    .searchScopes($searchScope) {
+      Text("全部").tag("全部")
+      Text("微博").tag("微博")
+      Text("贴吧").tag("贴吧")
+      Text("知乎").tag("知乎")
+      Text("X").tag("X")
+    }
+    .onSubmit(of: .search) {
+      model.tab = .search
+      model.platformOverride = false
+      model.searchSubmitToken += 1
+    }
+    .onChange(of: searchScope) { _, scope in
+      switch scope {
+      case "微博": includeWeibo = true; includeTieba = false; includeZhihu = false; includeX = false
+      case "贴吧": includeWeibo = false; includeTieba = true; includeZhihu = false; includeX = false
+      case "知乎": includeWeibo = false; includeTieba = false; includeZhihu = true; includeX = false
+      case "X": includeWeibo = false; includeTieba = false; includeZhihu = false; includeX = true
+      default: includeWeibo = true; includeTieba = true; includeZhihu = true; includeX = false
+      }
+    }
     .overlay(alignment: .top) { topBar }
     .onChange(of: model.tab) { _, _ in
       tabBarExpandedOverride = false
