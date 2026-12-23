@@ -380,8 +380,8 @@ struct UnifiedPostListView<Header: View, ErrorAccessory: View>: View {
               onRetryPlatform(platform)
             }
           }
-          ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-            if ranked {
+          if ranked {
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
               HStack(alignment: .top, spacing: 10) {
                 Text("\(index + 1)")
                   .font(.title3.weight(.bold))
@@ -389,7 +389,10 @@ struct UnifiedPostListView<Header: View, ErrorAccessory: View>: View {
                   .frame(width: 28)
                 card(item)
               }
-            } else {
+            }
+          } else {
+            // 非排名流不 enumerated 重建数组，滑动中少一轮分配/重排。
+            ForEach(items) { item in
               card(item)
             }
           }

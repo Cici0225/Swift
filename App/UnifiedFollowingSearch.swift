@@ -172,11 +172,7 @@ struct UnifiedFollowingView: View {
           localSearchEntry
         } trailing: {
           Button { showingPrivateMessages = true } label: {
-            Label("私信", systemImage: "envelope")
-              .font(.subheadline.weight(.semibold))
-              .padding(.horizontal, 12)
-              .frame(height: 36)
-              .glassEffect(.regular.interactive(), in: .capsule)
+            ShellTopBarCircleIcon(systemName: "envelope")
           }
           .accessibilityLabel("私信")
         }
@@ -662,7 +658,7 @@ struct UnifiedSearchView: View {
       }
       .foregroundStyle(isDefaultSelection ? Color.secondary : Color.accentColor)
       .padding(.horizontal, 10)
-      .frame(height: 36)
+      .frame(height: ShellTopBarMetrics.controlHeight)
       .background(Color(.secondarySystemBackground), in: Capsule())
       .contentShape(Capsule())
     }

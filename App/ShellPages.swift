@@ -435,11 +435,7 @@ struct MyPageView: View {
             placeholder: "搜索设置项", text: $settingsQuery)
         } trailing: {
           Button { showingFollowingUsers = true } label: {
-            Label("关注用户", systemImage: "person.2")
-              .font(.subheadline.weight(.semibold))
-              .padding(.horizontal, 12)
-              .frame(height: 36)
-              .glassEffect(.regular.interactive(), in: .capsule)
+            ShellTopBarCircleIcon(systemName: "person.2")
           }
           .accessibilityLabel("关注用户")
         }

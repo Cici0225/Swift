@@ -61,7 +61,9 @@ struct DualFeedPager<Content: View>: View {
   let feedMode: FeedMode
   var onModeChange: (FeedMode) -> Void = { _ in }
   @ViewBuilder let content: (FeedMode, Bool) -> Content
-  @State private var visited: Set<FeedMode> = [.recommend]
+  // 两页预渲染（2026-12-23 横滑掉帧）：推荐/关注首次即建实例
+  // 并预加载，横滑中不再新建整页列表/触发首屏布局。
+  @State private var visited: Set<FeedMode> = Set(FeedMode.allCases)
 
   var body: some View {
     FeedModePager(feedMode: feedMode, onModeChange: onModeChange) { mode in

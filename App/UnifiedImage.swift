@@ -3,6 +3,7 @@
 // 同 URL 只下载一次；已缓存图首帧直接上屏，不闪占位图标
 // （我的页头像闪、卡片图闪的共同根源是裸 AsyncImage 无缓存）。
 // 微博图床需 Referer，统一在此注入，四平台同逻辑。
+import ImageIO
 import SwiftUI
 import UIKit
 
@@ -29,6 +30,20 @@ final class UnifiedImageCache {
     }
   }
 
+  nonisolated static func downsample(_ data: Data, maxPixel: Int) -> UIImage? {
+    let options: [CFString: Any] = [
+      kCGImageSourceCreateThumbnailFromImageAlways: true,
+      kCGImageSourceCreateThumbnailWithTransform: true,
+      kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+      kCGImageSourceShouldCacheImmediately: true,
+    ]
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+      let cg = CGImageSourceCreateThumbnailAtIndex(
+        source, 0, options as CFDictionary)
+    else { return UIImage(data: data) }
+    return UIImage(cgImage: cg)
+  }
+
   func clear() {
     memory.removeAllObjects()
     inFlight.removeAll()
@@ -48,10 +63,13 @@ final class UnifiedImageCache {
       if let host = url.host, host.contains("sinaimg") || host.contains("weibo") {
         request.setValue("https://weibo.com/", forHTTPHeaderField: "Referer")
       }
-      guard let (data, _) = try? await URLSession.shared.data(for: request),
-        let image = UIImage(data: data)
+      guard let (data, _) = try? await URLSession.shared.data(for: request)
       else { return nil }
-      return image
+      // 降采样后台解码（2026-12-23 横滑掉帧）：原图全尺寸在
+      // 主线程解码+上屏缩放是滑动卡顿源；缩到屏宽级 1200px。
+      return await Task.detached(priority: .userInitiated) {
+        Self.downsample(data, maxPixel: 1200)
+      }.value
     }
     inFlight[url] = task
     let image = await task.value

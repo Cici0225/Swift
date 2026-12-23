@@ -624,7 +624,7 @@ MyPageView()
   private var topBar: some View {
     // 首页布局（2026-12-23）：平台胶囊左上取代「首页」标题，
     // 推荐/关注分段居中，右 + 不变。
-    ShellTopBar {
+    ShellTopBar(centerAbsolutely: true) {
       platformPickerMenu
     } center: {
       feedModePicker
@@ -653,7 +653,8 @@ MyPageView()
       }
     }
     .pickerStyle(.segmented)
-    .frame(width: 140)
+    .controlSize(.large)
+    .frame(width: 160, height: ShellTopBarMetrics.controlHeight)
   }
 
   private var platformPickerMenu: some View {
@@ -670,19 +671,9 @@ MyPageView()
         }
       }
     } label: {
-      HStack(spacing: 5) {
-        Image(systemName: model.platform.icon)
-          .font(.subheadline.weight(.semibold))
-        Text(model.platform.rawValue)
-          .font(.subheadline.weight(.semibold))
-        Image(systemName: "chevron.down")
-          .font(.caption2.weight(.bold))
-          .foregroundStyle(.secondary)
-      }
-      .foregroundStyle(.primary)
-      .padding(.horizontal, 12)
-      .frame(height: 40)
-      .glassEffect(.regular.interactive(), in: .capsule)
+      // 只留图标圆形，与右侧 + 对称（2026-12-23）；平台名在
+      // 点击展开的列表里以图标+文字显示。
+      ShellTopBarCircleIcon(systemName: model.platform.icon)
     }
     .accessibilityLabel(
       "切换平台，当前\(model.platform.feedLabel(model.feedMode))，左滑切关注右滑回推荐")
@@ -739,11 +730,7 @@ MyPageView()
         }
       }
     } label: {
-      Image(systemName: "plus")
-        .font(.body.weight(.semibold))
-        .foregroundStyle(.primary)
-        .frame(width: 40, height: 40)
-        .glassEffect(.regular.interactive(), in: Circle())
+      ShellTopBarCircleIcon(systemName: "plus")
     }
     .accessibilityLabel("发布或添加平台")
   }

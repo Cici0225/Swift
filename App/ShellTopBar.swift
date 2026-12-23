@@ -9,6 +9,9 @@ import SwiftUI
 /// 顶栏尺寸常量：四页同高同边距。
 enum ShellTopBarMetrics {
   static let height: CGFloat = 48
+  /// 三控件统一高度（2026-12-23 真机反馈）：左右圆钮与中段
+  /// 分段同高 40，不再中段最短。
+  static let controlHeight: CGFloat = 40
   static let horizontalPadding: CGFloat = 16
   /// 蒙版向下渐隐的额外高度。
   static let fadeHeight: CGFloat = 28
@@ -18,18 +21,35 @@ enum ShellTopBarMetrics {
 /// 三段式顶栏。center/trailing 由各页提供；背景为渐变蒙版，
 /// 向上延伸进状态栏区、向下渐隐，滚动内容从其下穿过渐糊。
 struct ShellTopBar<Leading: View, Center: View, Trailing: View>: View {
+  /// true 时中段按整栏宽度绝对居中（首页推荐/关注），
+  /// 不受左右控件宽度差影响；false 时中段填满剩余空间
+  /// （搜索框类）。
+  var centerAbsolutely = false
   @ViewBuilder let leading: () -> Leading
   @ViewBuilder let center: () -> Center
   @ViewBuilder let trailing: () -> Trailing
 
   var body: some View {
-    HStack(spacing: 12) {
-      leading()
-        .fixedSize()
-      center()
-        .frame(maxWidth: .infinity)
-      trailing()
-        .fixedSize()
+    Group {
+      if centerAbsolutely {
+        ZStack {
+          HStack(spacing: 12) {
+            leading().fixedSize()
+            Spacer(minLength: 0)
+            trailing().fixedSize()
+          }
+          center()
+        }
+      } else {
+        HStack(spacing: 12) {
+          leading()
+            .fixedSize()
+          center()
+            .frame(maxWidth: .infinity)
+          trailing()
+            .fixedSize()
+        }
+      }
     }
     .padding(.horizontal, ShellTopBarMetrics.horizontalPadding)
     .frame(height: ShellTopBarMetrics.height)
@@ -96,6 +116,22 @@ extension ShellTopBar where Leading == ShellTopBarTitle, Center == EmptyView {
   }
 }
 
+/// 顶栏圆钮图标（只留图标，2026-12-23）：左右对称同径
+/// controlHeight，玻璃圆形；文字靠展开列表/accessibility。
+struct ShellTopBarCircleIcon: View {
+  let systemName: String
+  var body: some View {
+    Image(systemName: systemName)
+      .font(.body.weight(.semibold))
+      .foregroundStyle(.primary)
+      .frame(
+        width: ShellTopBarMetrics.controlHeight,
+        height: ShellTopBarMetrics.controlHeight)
+      .glassEffect(.regular.interactive(), in: Circle())
+      .contentShape(Circle())
+  }
+}
+
 /// 顶栏中段搜索栏形态（关注页内搜索入口 / 我的搜索设置项 /
 /// 搜索页搜索框共用外观）：圆角填充 + 放大镜 + 清空钮。
 struct ShellTopBarSearchField: View {
@@ -127,7 +163,7 @@ struct ShellTopBarSearchField: View {
       }
     }
     .padding(.horizontal, 12)
-    .frame(height: 36)
+    .frame(height: ShellTopBarMetrics.controlHeight)
     .background(Color(.secondarySystemBackground), in: Capsule())
   }
 
@@ -159,7 +195,7 @@ struct ShellTopBarSearchEntry: View {
         Spacer(minLength: 0)
       }
       .padding(.horizontal, 12)
-      .frame(height: 36)
+      .frame(height: ShellTopBarMetrics.controlHeight)
       .background(Color(.secondarySystemBackground), in: Capsule())
       .contentShape(Capsule())
     }
