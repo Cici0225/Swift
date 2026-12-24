@@ -240,7 +240,7 @@ final class UnifiedFeedModel {
     isLoading = true
     defer { if gen == generation { isLoading = false; hasLoaded = true } }
     do {
-      let result = try await fetchPageWithTimeout { try await fetch(nil) }
+      let result = try await fetchPageWithTimeout { try await self.fetch(nil) }
       guard gen == generation else { return }
       errors = result.errors
       // 全失败且已有内容（缓存或上次结果）时保留展示，不清屏。
@@ -314,7 +314,7 @@ final class UnifiedFeedModel {
     do {
       // 推荐源耗尽后 cursor 已无意义：拉新鲜一批去重追加，
       // 而不是停在「没有更多了」。
-      let result = try await fetchPageWithTimeout { try await fetch(sourceExhausted ? nil : cursor) }
+      let result = try await fetchPageWithTimeout { try await self.fetch(self.sourceExhausted ? nil : self.cursor) }
       guard gen == generation else { return }
       errors.merge(result.errors) { _, new in new }
       var seen = Set(items.map(\.id.key))
