@@ -202,6 +202,25 @@ final class UnifiedFeedModel {
         return
       }
     }
+    // 首屏缓存缺失/解码失败时，盘上预存批次就是种子：
+    // 先整批上屏再后台补仓，绝不空着等网络（#129 首页
+    // 刷不出来：缓存键换新后首屏无缓存，预存批次却只在
+    // 缓存命中路径恢复，网络一慢整页空白）。
+    restorePrefetched()
+    if !prefetched.isEmpty {
+      items = prefetched
+      prefetched = []
+      if let cacheName {
+        FeedCache.clearPrefetch(cacheName)
+        FeedCache.save(cacheName, items, limit: cacheLimit)
+      }
+      hasMore = true
+      hasLoaded = true
+      isShowingCache = true
+      CommentPrefetchCache.shared.prefetch(posts: items)
+      schedulePrefetch(fresh: true)
+      return
+    }
     await refresh()
     // 首载被转场/分页取消时 hasLoaded 仍假、列表纯空白：
     // 脱离已取消上下文补拉一次（话题页同族修法）。
@@ -214,7 +233,7 @@ final class UnifiedFeedModel {
     // 预缓存秒开：本地存的整批直接换上，不等网络；随即
     // 后台预存下一批（fresh 拉最新一批存着，不打断阅读，
     // 下次刷新/滑到底再整批换上）。无预存才走网络刷新。
-    if prefetchEnabled, !prefetched.isEmpty, !items.isEmpty {
+    if prefetchEnabled, !prefetched.isEmpty {
       generation += 1
       items = prefetched.unifiedFiltered
       prefetched = []
@@ -240,11 +259,19 @@ final class UnifiedFeedModel {
     isLoading = true
     defer { if gen == generation { isLoading = false; hasLoaded = true } }
     do {
-      let result = try await fetchPageWithTimeout { try await self.fetch(nil) }
+      // 外层超时只作兜底，必须大于多源截止（10 秒）与单源
+      // 降级重试（知乎 home 失败再拉发现流两段请求）：此前
+      // 外层与单源同为 12 秒竞速，任一源慢/重试时外层先
+      // 抛超时，已成功源的结果也整批丢弃，首页刷不出来
+      // （#129 真机）。多源层自己到点先上屏（见 run 截止）。
+      let result = try await fetchPageWithTimeout(seconds: 25) {
+        try await self.fetch(nil)
+      }
       guard gen == generation else { return }
       errors = result.errors
-      // 全失败且已有内容（缓存或上次结果）时保留展示，不清屏。
-      if !(result.allFailed && !items.isEmpty) {
+      // 全失败/空结果且已有内容（缓存或上次结果）时保留
+      // 展示，不清屏。
+      if !((result.allFailed || result.page.items.isEmpty) && !items.isEmpty) {
         items = normalize(result.page.items).unifiedFiltered
         cursor = result.page.nextCursor
         sourceExhausted = !result.page.hasMore
@@ -279,8 +306,10 @@ final class UnifiedFeedModel {
     if prefetchEnabled {
       if prefetched.isEmpty, let task = prefetchTask {
         // 等待期间置 isLoading 防末行 onAppear 重复触发分页。
+        // 等待限时 6 秒：预取挂住时不能把分页一起拖死，
+        // 超时落到下方网络分页（invalidatePrefetch 作废它）。
         isLoading = true
-        await task.value
+        _ = try? await fetchPageWithTimeout(seconds: 6) { await task.value }
         isLoading = false
       }
       if !prefetched.isEmpty {
@@ -314,7 +343,9 @@ final class UnifiedFeedModel {
     do {
       // 推荐源耗尽后 cursor 已无意义：拉新鲜一批去重追加，
       // 而不是停在「没有更多了」。
-      let result = try await fetchPageWithTimeout { try await self.fetch(self.sourceExhausted ? nil : self.cursor) }
+      let result = try await fetchPageWithTimeout(seconds: 25) {
+        try await self.fetch(self.sourceExhausted ? nil : self.cursor)
+      }
       guard gen == generation else { return }
       errors.merge(result.errors) { _, new in new }
       var seen = Set(items.map(\.id.key))
@@ -393,8 +424,11 @@ final class UnifiedFeedModel {
       var batch: [UnifiedPost] = []
       var batchSeen = Set<String>()
       for _ in 0..<4 {
+        let cursorForFetch = nextCursor
         guard seq == self.prefetchSeq,
-          let result = try? await self.fetch(nextCursor),
+          let result = try? await fetchPageWithTimeout(seconds: 15) {
+            try await self.fetch(cursorForFetch)
+          },
           seq == self.prefetchSeq, !result.allFailed
         else { break }
         let seen = Set(self.items.map(\.id.key))
@@ -609,8 +643,18 @@ final class MultiSourceFeedModel {
     guard !jobs.isEmpty else { return }
     let fetchPage = self.fetchPage
     await withTaskGroup(
-      of: (UnifiedPlatform, Int, Result<UnifiedPage, Error>).self
+      of: (UnifiedPlatform?, Int, Result<UnifiedPage, Error>).self
     ) { group in
+      // 多源截止 10 秒先上屏（#129 首页刷不出来根因）：
+      // 此前等全部源落定，知乎聚合首拉失败重试两段请求、
+      // 微博节流队列任一源超过外层 12 秒，整批结果被超时
+      // 丢弃，已成功的源也刷不出来。到点取消未回的源
+      // （其内层超时随取消立即落定为「加载超时」横幅，
+      // 可单独重试），已到结果照常混排上屏。
+      group.addTask {
+        try? await Task.sleep(for: .seconds(10))
+        return (nil, 0, .failure(FeedFetchTimeout()))
+      }
       for job in jobs {
         group.addTask {
           do {
@@ -636,8 +680,20 @@ final class MultiSourceFeedModel {
           }
         }
       }
+      var remaining = jobs.count
       for await (platform, requestID, result) in group {
+        guard let platform else {
+          // 截止到点：取消未回的源，排空其落定结果后返回，
+          // 不再等慢源。被取消源的内层超时立即以超时失败
+          // 落定（apply 记横幅），迟到真结果被 requestID
+          // 与已落定状态丢弃。
+          group.cancelAll()
+          continue
+        }
         apply(platform: platform, requestID: requestID, result: result)
+        remaining -= 1
+        // 全部源已落定：取消截止任务，不空等满 10 秒。
+        if remaining == 0 { group.cancelAll() }
       }
     }
   }
