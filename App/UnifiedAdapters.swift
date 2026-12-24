@@ -377,7 +377,7 @@ extension ZhihuUnifiedAdapter {
     // 知乎完全打不开兜底（2026-12-23 真机）：home 首屏
     // 失败/空结果时降级发现流，先能看内容，错误不吞给
     // 整页空白；分页（cursor 非空）不降级免混序。
-    let page: ZhihuAggregatePage
+    var page: ZhihuAggregatePage
     do {
       page = try await ZhihuEntry.feedPage(surface: surface, cursor: cursor)
       if surface == .home, cursor == nil, page.items.isEmpty {
